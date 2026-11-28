@@ -1356,6 +1356,8 @@ private fun NotesListScreen(
             )
         },
     ) {
+    // Where the floating buttons start, so the last card can scroll clear of them (#131).
+    var fabTop by remember { mutableStateOf<Float?>(null) }
     Box(modifier = Modifier.fillMaxSize().background(bgBrush)) {
     Scaffold(
         containerColor = Color.Transparent,
@@ -1550,7 +1552,7 @@ private fun NotesListScreen(
         },
         floatingActionButton = {
             // No folder yet: nothing can be saved, and the welcome screen's own buttons stay clear. Also while the cloud choice is open.
-            if (state != NotesUiState.NoVault && state != NotesUiState.CloudChoice) Column(horizontalAlignment = Alignment.End) {
+            if (state != NotesUiState.NoVault && state != NotesUiState.CloudChoice) Column(horizontalAlignment = Alignment.End, modifier = Modifier.onGloballyPositioned { fabTop = it.boundsInRoot().top }) {
                 // Voicememo-knop bovenaan de stack. Tijdens opname switcht het
                 // icoon naar Stop + krijgt een rode container — vormverschil
                 // (mic ↔ stop) is de primaire feedback, niet alleen kleur.
@@ -1750,6 +1752,7 @@ private fun NotesListScreen(
                                         cardActions = cardActionsFor(folder),
                                         onCardAction = onCardAction,
                                         archived = folder == NoteFolder.ARCHIVE,
+                                        fabTop = fabTop,
                                     )
                                 }
                                 PullToRefreshContainer(state = pullState, modifier = Modifier.align(Alignment.TopCenter))
@@ -2072,6 +2075,7 @@ private fun NotesGrid(
     cardActions: List<CardAction>,
     onCardAction: (NoteSummary, CardAction) -> Unit,
     archived: Boolean,
+    fabTop: Float?,
 ) {
     val dark = isSystemInDarkTheme()
     // Vast 2 kolommen in portrait (Google Keep-style), 4 in landscape voor tablets/
@@ -2224,11 +2228,14 @@ private fun NotesGrid(
         onDragCancel = handleDragCancel,
     ) else Modifier
 
-    BoxWithConstraints(Modifier.fillMaxSize().then(gridGesture)) {
+    // The last card can scroll clear of the floating buttons (#131): room below it from the top of the buttons down, plus 8dp.
+    var gridBottom by remember { mutableStateOf<Float?>(null) }
+    val fabRoom = with(density) { ((gridBottom ?: 0f) - (fabTop ?: Float.MAX_VALUE)).coerceAtLeast(0f).toDp() }
+    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { gridBottom = it.boundsInRoot().bottom }.then(gridGesture)) {
     val previewBoardHeight = maxHeight
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(columnCount),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 10.dp, bottom = 8.dp + fabRoom),
         verticalItemSpacing = 10.dp,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         state = gridState,
