@@ -206,7 +206,12 @@ const errorText = (error) => {
   else if (error?.code === 'plus-required') offerPlus(error.status === 413 ? filePlus : 'JotDrop Plus keeps every version and deleted note.');
   return errorMessage(error);
 };
-const errorMessage = (error) => activeSpace && error?.status === 401 ? 'You no longer have access to this group.' : error?.status === 401 ?'This device no longer has access. Lock the workspace and reconnect using another device or your recovery code.' : error?.message || 'The operation failed. Your local files have not been changed.';
+// This browser's device was signed out somewhere else: revoked on another device, replaced at the device limit, or
+// signed out with a new password. Unlocking opens the same refused connection, so the way out is Log out, which then
+// works with changes waiting (they can never go up from this device) and says what stays behind.
+const SIGNED_OUT = 'This browser was signed out of your cloud. Log out and log in again to go on. Changes you made here stay encrypted on this browser and go up after you log in here again.';
+let signedOut = false;
+const errorMessage = (error) => activeSpace && error?.status === 401 ? 'You no longer have access to this group.' : error?.status === 401 ? SIGNED_OUT : error?.message || 'The operation failed. Your local files have not been changed.';
 const message = (text = '') => { $('workspace-message').textContent = text; };
 
 // Undo, like Keep: after archive, trash, restore or pin a toast offers Undo for 10 seconds. Only the last action, only on
@@ -2043,10 +2048,10 @@ async function sync(force = false) {
     if (pageSession && error?.status === 401) {
       if (!activeSpace || error.code === 'session-ended') { lock(SESSION_ENDED); return; }
       void ownClient.call('/devices/session').catch(sessionLost);
-    }
+    } else if (error?.status === 401 && !activeSpace) signedOut = true;
     // Removed from a group or the group went read-only: that goes for this group only.
     if (activeSpace && (error.status === 401 || error.code === 'space-frozen' || error.code === 'space-unfinished')) void refreshSpaces();
-    $('sync-status').textContent = syncPaused ? 'Sync paused. Encrypted drafts stay on this browser. Select Resume sync to continue.' : 'Cloud unavailable. Encrypted drafts stay on this browser.';
+    $('sync-status').textContent = syncPaused ? 'Sync paused. Encrypted drafts stay on this browser. Select Resume sync to continue.' : signedOut ? 'This browser is signed out. Encrypted drafts stay on this browser.' : 'Cloud unavailable. Encrypted drafts stay on this browser.';
     if (!syncPaused) message(errorText(error));
     render();
   }).finally(() => {
@@ -2924,6 +2929,7 @@ async function openWorkspace(connected) {
   spaces.clear();
   goneSpaces.clear();
   syncPaused = false;
+  signedOut = false;
   resetHold();
   $('sync').textContent = 'Sync now';
   generation++;
@@ -3544,10 +3550,10 @@ $('lock').addEventListener('click', () => lock());
 $('log-out').addEventListener('click', async () => {
   try {
     const waiting = (await store('entries', pendingPrefix())).length;
-    // On hold they cannot go up, so logging out must still be possible: it says first what stays behind.
-    if (waiting && !onHold) throw new Error('Some changes are still waiting to upload. Sync them first, then log out.');
+    // On hold or signed out they cannot go up, so logging out must still be possible: it says first what stays behind.
+    if (waiting && !onHold && !signedOut) throw new Error('Some changes are still waiting to upload. Sync them first, then log out.');
     const left = waiting === 1 ? '1 change made on this browser has not reached the cloud. It stays encrypted on this browser and goes' : `${waiting} changes made on this browser have not reached the cloud. They stay encrypted on this browser and go`;
-    if (!confirm(waiting ? `Log out of this browser? Sync is on hold here, so ${left} up only if you log in here again. Your other notes stay in the cloud.` : 'Log out of this browser? Your notes stay in the cloud. To come back, log in again.')) return;
+    if (!confirm(waiting ? `Log out of this browser? ${signedOut ? 'This browser was signed out' : 'Sync is on hold here'}, so ${left} up only if you log in here again. Your other notes stay in the cloud.` : 'Log out of this browser? Your notes stay in the cloud. To come back, log in again.')) return;
     // A page session forgets only itself: another tab may be a remembered browser.
     if (!pageSession) {
       await store('delete', 'connection');
