@@ -2810,9 +2810,9 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           requireAccess(vaultId, deviceId);
           const target = one('SELECT * FROM devices WHERE vaultId=? AND id=?', vaultId, revoke[1]);
           if (!target) fail(404, 'Device not found');
-          // The only device may sign itself out when it is a page session, or a web browser of a cloud with an account
-          // (Log out): the browser forgets its data anyway, and the account can always sign in again (ontwerp #80, rule 4).
-          const mayLeave = target.id === deviceId && (one('SELECT 1 FROM page_sessions WHERE deviceId=?', target.id) || target.app === 'web' && one('SELECT 1 FROM accounts WHERE vaultId=?', vaultId));
+          // The only device may sign itself out when it is a page session, or any device of a cloud with an account (Log
+          // out, Disconnect): the account can always sign in again (ontwerp #80, rule 4; ontwerp A6, part 4, point 5).
+          const mayLeave = target.id === deviceId && (one('SELECT 1 FROM page_sessions WHERE deviceId=?', target.id) || one('SELECT 1 FROM accounts WHERE vaultId=?', vaultId));
           if (!target.revoked && !mayLeave && one('SELECT COUNT(*) AS count FROM devices WHERE vaultId=? AND revoked=0', vaultId).count <= 1) fail(409, 'Cannot revoke the only active device');
           signOut(target, deviceId);
         });

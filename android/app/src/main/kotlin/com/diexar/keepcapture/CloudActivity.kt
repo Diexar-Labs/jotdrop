@@ -151,6 +151,8 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     var compared by remember { mutableStateOf<Pair<Int, List<CloudVersionDiff.Line>?>?>(null) }
     var confirmEnable by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
+    // What Disconnect did: the screen shows the sign-in form right after, so say it in a dialog.
+    var disconnected by remember { mutableStateOf<String?>(null) }
     var revoke by remember { mutableStateOf<JSONObject?>(null) }
     var restore by remember { mutableStateOf<Int?>(null) }
     var resolveAll by remember { mutableStateOf(false) }
@@ -524,11 +526,13 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
         confirmButton = { TextButton(onClick = { confirmEnable = false; run { CloudSyncManager.setEnabled(context, true) } }) { Text("Enable cloud sync") } },
         dismissButton = { TextButton(onClick = { confirmEnable = false }) { Text("Cancel") } })
     if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false }, title = { Text("Disconnect this device?") },
-        text = { Text("Sync will stop. Local notes and recovery copies are kept. This does not revoke the device on the server; revoke it from another connected device if needed.") },
-        confirmButton = { TextButton(onClick = { confirmDisconnect = false; run { CloudSyncManager.disconnect(context); files = emptyList(); devices = emptyList(); selected = null; generated = null } }) { Text("Disconnect") } },
+        text = { Text("Sync will stop and this phone leaves the cloud's device list. Local notes and recovery copies are kept.") },
+        confirmButton = { TextButton(onClick = { confirmDisconnect = false; run { disconnected = CloudSyncManager.disconnect(context, signOut = true); files = emptyList(); devices = emptyList(); selected = null; generated = null } }) { Text("Disconnect") } },
         dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text("Cancel") } })
+    disconnected?.let { said -> AlertDialog(onDismissRequest = { disconnected = null }, title = { Text("Disconnected") }, text = { Text(said) },
+        confirmButton = { TextButton(onClick = { disconnected = null }) { Text("OK") } }) }
     revoke?.let { device -> AlertDialog(onDismissRequest = { revoke = null }, title = { Text("Revoke ${device.getString("name") }?") },
-        text = { Text("This stops future cloud access, not access to files or keys already downloaded. This device cannot revoke itself.") },
+        text = { Text("This stops future cloud access, not access to files or keys already downloaded. To take this phone off the list, use Disconnect.") },
         confirmButton = { TextButton(onClick = { revoke = null; run { val client = cloud(); withContext(Dispatchers.IO) { client.revokeDevice(device.getString("id")) }; devices = emptyList() } }) { Text("Revoke access") } },
         dismissButton = { TextButton(onClick = { revoke = null }) { Text("Cancel") } }) }
     generated?.let { (code, expires) -> AlertDialog(onDismissRequest = { generated = null }, title = { Text("Pair another device") },

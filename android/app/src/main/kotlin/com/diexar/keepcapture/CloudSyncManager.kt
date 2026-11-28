@@ -251,10 +251,15 @@ object CloudSyncManager {
         WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
     }
 
-    suspend fun disconnect(context: Context, message: String = "Disconnected. Local notes, conflicts and recovery copies were kept.") {
+    /**
+     * Stops sync and forgets the keys; the notes stay. With [signOut] (the Disconnect button) the phone then also leaves the
+     * cloud's device list, after it is disconnected here, so a lost connection never keeps it half signed out (ontwerp A6, part 4, point 5).
+     * Returns what happened, for the person; without [signOut] that is [message].
+     */
+    suspend fun disconnect(context: Context, message: String = "Disconnected. Local notes, conflicts and recovery copies were kept.", signOut: Boolean = false): String {
         pauseRequested.set(true)
         cancel(context)
-        serialized {
+        return serialized {
         val store = CloudPreviewStore(context)
         val client = client(context)
         if (client != null && store.hasUploads(client.credentials.deviceId)) {
@@ -271,6 +276,21 @@ object CloudSyncManager {
         store.saveSettings(settings)
         store.disconnect()
         cancel(context)
+        if (!signOut || client == null) return@serialized message
+        val left = try {
+            client.signOut(); "This phone is off the cloud's device list."
+        } catch (error: CloudRequestException) {
+            when (error.status) {
+                401 -> "This phone was already signed out of the cloud."
+                // An older server answers 409 for the last device of a cloud with an account too.
+                409 -> "This phone stays on the cloud's device list, because the cloud keeps its last device."
+                else -> null
+            }
+        } catch (_: Exception) { null }
+        val said = (left ?: "The cloud could not be reached, so this phone may still be on its device list. Remove it there from another device.") +
+            " Local notes, conflicts and recovery copies were kept."
+        store.saveSettings(settings.put("message", "Disconnected. $said"))
+        said
         }
     }
 
