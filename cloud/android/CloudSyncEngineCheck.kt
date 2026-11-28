@@ -30,6 +30,10 @@ private class CheckRemote : CloudSyncRemote {
 private class CheckLocal : CloudSyncLocal {
     val files = linkedMapOf<String, ByteArray>()
     val copies = linkedMapOf<String, ByteArray>()
+    // What left the notes for this device's trash: versions a choice gave up, and conflict copies after it.
+    val trash = mutableListOf<ByteArray>()
+    // Attachments have no trash, like in CloudVaultAdapter: a version given up stays beside the file.
+    val beside = mutableListOf<ByteArray>()
     var race = false
     var reads = 0
     // Each new content is a new array, so its identity stands in for a modification time.
@@ -44,6 +48,19 @@ private class CheckLocal : CloudSyncLocal {
         return true
     }
     override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray) { copies["$path:$remoteRevision"] = remoteBytes.copyOf() }
+    override fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean {
+        if (!compareAndSet(path, expected, replacement)) return false
+        (if (path.startsWith("notes/")) trash else beside) += expected.copyOf()
+        return true
+    }
+    // Like CloudVaultAdapter: a copy equal to [kept] goes, a note's other copies go to the trash, an attachment's stay.
+    override fun settle(path: String, kept: ByteArray?) {
+        for (key in copies.keys.filter { it.substringBeforeLast(':') == path }) {
+            val copy = copies.getValue(key)
+            if (kept != null && copy.contentEquals(kept)) copies.remove(key)
+            else if (path.startsWith("notes/")) { copies.remove(key); trash += copy }
+        }
+    }
 }
 
 // A synthetic file carries its own recipe in its first line, so neither side has to keep 300 MB around.
@@ -100,6 +117,9 @@ private class ScaleDevice(val cloud: ScaleCloud) {
             return true
         }
         override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray) = set("$path.cloud-conflict-r$remoteRevision", recipeOf(remoteBytes))
+        // The scale check makes no choices.
+        override fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean = error("No choice is made here")
+        override fun settle(path: String, kept: ByteArray?): Unit = error("No choice is made here")
     }
     fun sync(stop: () -> Unit = {}): CloudSyncReport {
         val remote = object : CloudSyncRemote {
@@ -123,6 +143,282 @@ private class ScaleDevice(val cloud: ScaleCloud) {
         return CloudSyncEngine.sync(remote, local, tracked, stop, seen) { savedTracked = it; savedSeen = seen.toMap() }
     }
     fun restart() { tracked = savedTracked.toMutableMap(); seen = savedSeen.toMutableMap(); index = copy(savedIndex) }
+}
+
+/** A phone and another device on one cloud, for the choices on a file changed in two places. */
+private class ChoiceBench {
+    val remote = CheckRemote()
+    val phone = CheckLocal()
+    val other = CheckLocal()
+    private val phoneBase = mutableMapOf<String, CloudSyncBase>()
+    private val otherBase = mutableMapOf<String, CloudSyncBase>()
+    fun syncOther() = CloudSyncEngine.sync(remote, other, otherBase) {}
+    fun syncPhone(decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote) = CloudSyncEngine.sync(cloud, phone, phoneBase, decisions = decisions) {}
+    /** The choice for conflicts as a sync reported them, like the app passes it on. */
+    fun choose(choice: CloudSyncChoice, vararg conflicts: CloudSyncConflict, cloud: CloudSyncRemote = remote) =
+        syncPhone(conflicts.associate { it.path to CloudSyncDecision(choice, it.revision, it.onPhone) }, cloud)
+    /** The cloud with the connection gone from the [count]th upload or deletion on. */
+    fun offlineFrom(count: Int): CloudSyncRemote {
+        var sent = 0
+        return object : CloudSyncRemote by remote {
+            override fun write(path: String, bytes: ByteArray, baseRevision: Int): CloudSyncObject {
+                check(++sent < count) { "Offline" }
+                return remote.write(path, bytes, baseRevision)
+            }
+            override fun delete(path: String, baseRevision: Int): CloudSyncObject {
+                check(++sent < count) { "Offline" }
+                return remote.delete(path, baseRevision)
+            }
+        }
+    }
+    /** Both devices have the file; then each changes it its own way (null deletes it) and the phone's sync finds the conflict. */
+    fun conflict(path: String, mine: String?, theirs: String?): CloudSyncConflict {
+        other.files[path] = "start".toByteArray()
+        syncOther()
+        syncPhone()
+        if (theirs == null) other.files.remove(path) else other.files[path] = theirs.toByteArray()
+        syncOther()
+        if (mine == null) phone.files.remove(path) else phone.files[path] = mine.toByteArray()
+        return syncPhone().conflictFiles.single { it.path == path }
+    }
+    fun text(side: CheckLocal, path: String): String? = side.files[path]?.let { String(it) }
+    fun cloud(path: String): CloudSyncObject = remote.files.getValue(path)
+    fun copied(): List<String> = phone.copies.values.map { String(it) }
+    fun trashed(): List<String> = phone.trash.map { String(it) }.sorted()
+}
+
+/**
+ * The choices for a file changed in two places (design A6, part 5): this phone's version, the cloud's or both, one
+ * file or all at once. Each choice runs as a sync with that choice, the way the app runs it.
+ */
+private fun checkChoices() {
+    val note = "notes/Plan.md"
+    val twin = "notes/Plan (cloud version).md"
+    val quiet = CloudSyncReport()
+    val phoneWins = CloudSyncChoice.PHONE
+    val cloudWins = CloudSyncChoice.CLOUD
+    val both = CloudSyncChoice.BOTH
+
+    // 1. A conflict keeps both versions. Without a choice every sync finds it again, and a copy thrown away comes back.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        check(found == CloudSyncConflict(note, 2, cloudDeleted = false, onPhone = true))
+        check(text(phone, note) == "phone" && copied() == listOf("cloud") && String(cloud(note).bytes) == "cloud")
+        phone.copies.clear()
+        check(syncPhone().let { it.conflicts == 1 && it.conflictPaths == listOf(note) && it.conflictFiles == listOf(found) })
+        check(copied() == listOf("cloud") && trashed().isEmpty() && text(phone, note) == "phone")
+    }
+
+    // 2. This phone's version: it goes on top of the cloud's, the copy goes to the trash, and nothing comes back.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        val report = choose(phoneWins, found)
+        check(report == CloudSyncReport(uploaded = 1) && report.uploadedPaths == listOf(note) && report.conflictFiles.isEmpty())
+        check(cloud(note).let { it.revision == 3 && !it.deleted && String(it.bytes) == "phone" } && text(phone, note) == "phone")
+        check(phone.copies.isEmpty() && trashed() == listOf("cloud"))
+        check(syncPhone() == quiet && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+        // The cloud's version stays in the cloud's history, and the other device gets the phone's.
+        check(String(remote.history.getValue(note to 2)) == "cloud")
+        check(syncOther() == CloudSyncReport(downloaded = 1) && text(other, note) == "phone" && other.copies.isEmpty())
+    }
+    // What is on the phone at that moment goes up, also when it was changed again after the conflict was found.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        phone.files[note] = "phone, later".toByteArray()
+        check(choose(phoneWins, found) == CloudSyncReport(uploaded = 1) && String(cloud(note).bytes) == "phone, later" && syncPhone() == quiet)
+    }
+
+    // 3. The cloud's version: the phone gets it, and the phone's own version, which no cloud has, goes to the trash.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        check(choose(cloudWins, found) == CloudSyncReport(downloaded = 1))
+        check(text(phone, note) == "cloud" && cloud(note).let { it.revision == 2 && String(it.bytes) == "cloud" })
+        // The copy is the same as the note now: it goes, and is not kept a second time in the trash.
+        check(phone.copies.isEmpty() && trashed() == listOf("phone"))
+        check(syncPhone() == quiet && phone.copies.isEmpty() && syncOther() == quiet && text(other, note) == "cloud")
+    }
+
+    // 4. Both: the note here stays and goes up, the cloud's version becomes a note of its own, and both are in the cloud.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        val report = choose(both, found)
+        check(report == CloudSyncReport(uploaded = 2) && report.uploadedPaths == listOf(note, twin))
+        check(text(phone, note) == "phone" && text(phone, twin) == "cloud" && phone.files.size == 2)
+        check(cloud(note).let { it.revision == 3 && String(it.bytes) == "phone" } && cloud(twin).let { it.revision == 1 && !it.deleted && String(it.bytes) == "cloud" })
+        check(phone.copies.isEmpty() && trashed().isEmpty())
+        check(syncPhone() == quiet && phone.files.size == 2)
+        check(syncOther() == CloudSyncReport(downloaded = 2) && text(other, note) == "phone" && text(other, twin) == "cloud")
+    }
+    // A name that is taken, on the phone or in the cloud (also by a note in the cloud's trash), is passed over.
+    ChoiceBench().run {
+        val second = "notes/Plan (cloud version 2).md"
+        val third = "notes/Plan (cloud version 3).md"
+        other.files[twin] = "taken".toByteArray()
+        other.files[second] = "gone".toByteArray()
+        syncOther()
+        syncPhone()
+        other.files.remove(second)
+        syncOther()
+        syncPhone()
+        val found = conflict(note, "phone", "cloud")
+        check(choose(both, found).uploadedPaths == listOf(note, third))
+        check(text(phone, third) == "cloud" && text(phone, twin) == "taken" && second !in phone.files && cloud(second).deleted && syncPhone() == quiet)
+    }
+    // The connection drops after the note went up: the cloud's version is a note here already, and the next sync takes it up.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        check(runCatching { choose(both, found, cloud = offlineFrom(2)) }.isFailure)
+        check(text(phone, twin) == "cloud" && phone.copies.isEmpty() && twin !in remote.files && String(cloud(note).bytes) == "phone")
+        check(syncPhone() == CloudSyncReport(uploaded = 1) && String(cloud(twin).bytes) == "cloud" && phone.files.size == 2 && syncPhone() == quiet)
+    }
+
+    // 5. Throwing the copy's card away and saying yes is the choice for this phone's version, also when the copy is gone already.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        phone.copies.clear()
+        check(choose(phoneWins, found) == CloudSyncReport(uploaded = 1) && String(cloud(note).bytes) == "phone")
+        check(phone.copies.isEmpty() && syncPhone() == quiet && phone.copies.isEmpty())
+    }
+
+    // 6. "Resolve all": three notes at once, either way.
+    val three = listOf("notes/A.md", "notes/B.md", "notes/Sub/C.md")
+    for (choice in listOf(phoneWins, cloudWins)) ChoiceBench().run {
+        val found = three.map { conflict(it, "phone $it", "cloud $it") }
+        check(syncPhone().let { it.conflicts == 3 && it.conflictFiles == found })
+        val kept = if (choice == phoneWins) "phone" else "cloud"
+        val givenUp = if (choice == phoneWins) "cloud" else "phone"
+        check(choose(choice, *found.toTypedArray()) == if (choice == phoneWins) CloudSyncReport(uploaded = 3) else CloudSyncReport(downloaded = 3))
+        for (path in three) check(text(phone, path) == "$kept $path" && String(cloud(path).bytes) == "$kept $path")
+        check(phone.copies.isEmpty() && trashed() == three.map { "$givenUp $it" }.sorted())
+        check(syncPhone() == quiet && phone.copies.isEmpty())
+    }
+    // The connection drops after the first of three: that one is settled, copy and all, and the other two still wait.
+    ChoiceBench().run {
+        val (a, b, c) = three
+        val found = three.map { conflict(it, "phone $it", "cloud $it") }
+        check(runCatching { choose(phoneWins, *found.toTypedArray(), cloud = offlineFrom(2)) }.isFailure)
+        check(String(cloud(a).bytes) == "phone $a" && String(cloud(b).bytes) == "cloud $b" && trashed() == listOf("cloud $a") && copied() == listOf("cloud $b", "cloud $c"))
+        check(syncPhone().let { it.conflictPaths == listOf(b, c) && it.uploaded == 0 } && trashed() == listOf("cloud $a"))
+    }
+    // A note that changes while the person chooses stays a conflict and is named; the others are settled.
+    ChoiceBench().run {
+        val (a, b, c) = three
+        val found = three.map { conflict(it, "phone $it", "cloud $it") }
+        // Meanwhile the cloud gets a newer version of B, and A is thrown away on the phone.
+        other.files[b] = "cloud again".toByteArray()
+        syncOther()
+        phone.files.remove(a)
+        val report = choose(phoneWins, *found.toTypedArray())
+        check(report.uploaded == 1 && report.uploadedPaths == listOf(c) && report.deleted == 0 && report.downloaded == 0)
+        check(report.conflicts == 2 && report.conflictPaths == listOf(a, b))
+        check(report.conflictFiles == listOf(CloudSyncConflict(a, 2, cloudDeleted = false, onPhone = false), CloudSyncConflict(b, 3, cloudDeleted = false, onPhone = true)))
+        // Nothing was decided for them: A is still in the cloud, B is as it was on both sides, and their copies are there.
+        check(cloud(a).let { !it.deleted && String(it.bytes) == "cloud $a" } && text(phone, b) == "phone $b" && String(cloud(b).bytes) == "cloud again")
+        check(copied().sorted() == listOf("cloud again", "cloud $a", "cloud $b") && trashed() == listOf("cloud $c"))
+        // The choice for what the person sees now settles them. For A that is its deletion.
+        check(choose(phoneWins, *report.conflictFiles.toTypedArray()) == CloudSyncReport(uploaded = 1, deleted = 1))
+        check(cloud(a).deleted && String(cloud(b).bytes) == "phone $b" && phone.copies.isEmpty())
+        check(trashed() == listOf("cloud again", "cloud $a", "cloud $b", "cloud $c") && syncPhone() == quiet)
+    }
+    // The note is saved again at the moment of the choice (an editor, another app): nothing is replaced, the conflict stays.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        phone.race = true
+        val report = choose(cloudWins, found)
+        check(report.conflicts == 1 && report.downloaded == 0 && text(phone, note) == "racing edit" && trashed().isEmpty() && copied() == listOf("cloud"))
+    }
+
+    // 7. Deleted on the phone and changed in the cloud: this phone's version is the deletion, and that goes to the cloud.
+    ChoiceBench().run {
+        val found = conflict(note, null, "cloud")
+        check(found == CloudSyncConflict(note, 2, cloudDeleted = false, onPhone = false) && copied() == listOf("cloud"))
+        check(choose(phoneWins, found) == CloudSyncReport(deleted = 1))
+        check(cloud(note).let { it.deleted && it.revision == 3 } && note !in phone.files && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+        check(syncPhone() == quiet && syncOther() == CloudSyncReport(deleted = 1) && note !in other.files)
+    }
+    // Two such notes and the connection drops after the first: that one is gone from the cloud and its copy is settled, the other still waits.
+    ChoiceBench().run {
+        val (a, b) = three
+        val found = listOf(a, b).map { conflict(it, null, "cloud $it") }
+        check(runCatching { choose(phoneWins, *found.toTypedArray(), cloud = offlineFrom(2)) }.isFailure)
+        check(cloud(a).deleted && !cloud(b).deleted && trashed() == listOf("cloud $a") && copied() == listOf("cloud $b"))
+    }
+    // The cloud's version, or both, brings the note back.
+    for (choice in listOf(cloudWins, both)) ChoiceBench().run {
+        val found = conflict(note, null, "cloud")
+        check(choose(choice, found) == CloudSyncReport(downloaded = 1) && text(phone, note) == "cloud" && phone.files.size == 1)
+        check(phone.copies.isEmpty() && trashed().isEmpty() && syncPhone() == quiet && !cloud(note).deleted)
+    }
+    // The other way round, deleted in the cloud and changed on the phone: the cloud's version is the deletion.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", null)
+        check(found == CloudSyncConflict(note, 2, cloudDeleted = true, onPhone = true) && copied() == listOf("start"))
+        check(choose(cloudWins, found) == CloudSyncReport(deleted = 1))
+        check(note !in phone.files && cloud(note).let { it.deleted && it.revision == 2 } && phone.copies.isEmpty() && trashed() == listOf("phone", "start"))
+        check(syncPhone() == quiet)
+    }
+    for (choice in listOf(phoneWins, both)) ChoiceBench().run {
+        val found = conflict(note, "phone", null)
+        check(choose(choice, found) == CloudSyncReport(uploaded = 1))
+        check(cloud(note).let { !it.deleted && it.revision == 3 && String(it.bytes) == "phone" } && phone.files.size == 1)
+        check(phone.copies.isEmpty() && trashed() == listOf("start") && syncPhone() == quiet)
+        check(syncOther() == CloudSyncReport(downloaded = 1) && text(other, note) == "phone")
+    }
+
+    // The answer to the upload gets lost. The next sync finds the note in the cloud; the choice, asked again, clears the copy.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        remote.loseWrite = true
+        check(runCatching { choose(phoneWins, found) }.isFailure && copied() == listOf("cloud") && trashed().isEmpty())
+        check(syncPhone() == quiet && copied() == listOf("cloud") && String(cloud(note).bytes) == "phone")
+        check(choose(phoneWins, found) == quiet && phone.copies.isEmpty() && trashed() == listOf("cloud") && cloud(note).revision == 3)
+    }
+    // A leftover copy of a note that is the same on both sides again: the choice only clears the copy.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        phone.files[note] = "cloud".toByteArray()
+        check(syncPhone() == quiet && copied() == listOf("cloud"))
+        check(choose(phoneWins, found) == quiet && phone.copies.isEmpty() && trashed().isEmpty() && cloud(note).revision == 2)
+    }
+    // A choice counts for what the person saw, also where the sync alone would not ask: a change made here that has not
+    // gone up yet is given up for the cloud's version only on that choice, and then it is in the trash.
+    ChoiceBench().run {
+        other.files[note] = "cloud".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.files[note] = "phone".toByteArray()
+        check(choose(cloudWins, CloudSyncConflict(note, 1, cloudDeleted = false, onPhone = true)) == CloudSyncReport(downloaded = 1))
+        check(text(phone, note) == "cloud" && trashed() == listOf("phone") && cloud(note).revision == 1 && syncPhone() == quiet)
+    }
+    // An attachment changed in two places, such as a drawing, takes the same choices. It has no trash: the version
+    // given up stays beside the file, and a copy that is not the file itself stays where it is. Neither syncs.
+    val drawing = "attachments/drawing.png"
+    ChoiceBench().run {
+        val found = conflict(drawing, "phone lines", "cloud lines")
+        check(choose(cloudWins, found) == CloudSyncReport(downloaded = 1) && text(phone, drawing) == "cloud lines")
+        check(phone.beside.map { String(it) } == listOf("phone lines") && trashed().isEmpty() && phone.copies.isEmpty() && syncPhone() == quiet)
+    }
+    ChoiceBench().run {
+        val found = conflict(drawing, "phone lines", "cloud lines")
+        check(choose(phoneWins, found) == CloudSyncReport(uploaded = 1) && String(cloud(drawing).bytes) == "phone lines")
+        check(copied() == listOf("cloud lines") && trashed().isEmpty() && phone.beside.isEmpty() && syncPhone() == quiet && copied() == listOf("cloud lines"))
+    }
+    // A shared group's note is never settled from the own cloud.
+    ChoiceBench().run {
+        val shared = "notes/Shared/3f2a1c9e-8b7d-4e6f-a5c4-1d2e3f4a5b6c/List.md"
+        phone.copies["$shared:2"] = "from the group".toByteArray()
+        check(syncPhone(mapOf(shared to CloudSyncDecision(phoneWins, 2, true))) == quiet && phone.copies.size == 1 && trashed().isEmpty())
+    }
+
+    // Which note a copy belongs to, like conflictOriginal in cloud/shared/sync.mjs, and the name "both" gives the cloud's version.
+    check(CloudSyncEngine.conflictOriginal("notes/Plan.cloud-conflict-r5.md") == note)
+    check(CloudSyncEngine.conflictOriginal("notes/Sub/a.b.cloud-conflict-r12-3f2a1c9e-8b7d-4e6f-a5c4-1d2e3f4a5b6c.md") == "notes/Sub/a.b.md")
+    check(CloudSyncEngine.conflictOriginal("attachments/scan.cloud-conflict-r2") == "attachments/scan")
+    for (path in listOf(note, "notes/Plan.cloud-recovery-0123456789ab.md", "notes/Plan.cloud-conflict-rx.md", "notes/Plan.cloud-conflict-r5/x.md", "notes/Plan.cloud-conflict-r5-abc.md")) {
+        check(CloudSyncEngine.conflictOriginal(path) == null) { path }
+    }
+    check(CloudSyncEngine.twinName("notes/Sub/a.b.md", 1) == "notes/Sub/a.b (cloud version).md" && CloudSyncEngine.twinName("attachments/v1.2/scan", 2) == "attachments/v1.2/scan (cloud version 2)")
+    println("Native choice checks passed: a conflict without a choice comes back, this phone's version, the cloud's version, both, a copy thrown away first, three at once either way, a note that changes while choosing stays, deletions on either side, lost answers, leftover copies, attachments, shared groups left alone")
 }
 
 /** Undo of an archive puts the note back on its old path: one note, its history goes on, no copy. Before a sync the cloud sees nothing. */
@@ -633,5 +929,6 @@ fun main() {
     println("Native sync checks passed: two devices,binary attachments, offline conflicts, CAS races, delete/recreate/restore, lost responses, persisted baselines and fail-closed limits")
     checkMerge()
     checkUndoMove()
+    checkChoices()
     checkScale()
 }

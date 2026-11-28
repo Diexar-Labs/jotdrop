@@ -15,10 +15,18 @@ data class CloudSyncObject(val path: String, val bytes: ByteArray, val revision:
 /** A cloud file as the sync sees it; [bytes] downloads it only when it is needed. */
 class CloudSyncEntry(val path: String, val revision: Int, val deleted: Boolean, val hash: String, val bad: Boolean = false, val bytes: () -> ByteArray)
 data class CloudSyncBase(val revision: Int, val hash: String, val deleted: Boolean = false)
+/** A file changed in two places, as a sync left it: the cloud version it was compared with, and whether the file was on this device. */
+data class CloudSyncConflict(val path: String, val revision: Int, val cloudDeleted: Boolean, val onPhone: Boolean)
+/** What the person chose for a file changed in two places. */
+enum class CloudSyncChoice { PHONE, CLOUD, BOTH }
+/** A choice for the conflict the person saw: it counts only while the cloud still has that version and the file is still here, or still gone. */
+data class CloudSyncDecision(val choice: CloudSyncChoice, val revision: Int, val onPhone: Boolean)
 /** [skipped]: files over the maximum per file, left alone on this device. */
 data class CloudSyncReport(var uploaded: Int = 0, var downloaded: Int = 0, var deleted: Int = 0, var conflicts: Int = 0, val skipped: MutableList<String> = mutableListOf(), val conflictPaths: MutableList<String> = mutableListOf()) {
     /** The paths this sync stored in the cloud, for the "Sealed" stamp on a new card; not part of comparing reports. */
     val uploadedPaths: MutableList<String> = mutableListOf()
+    /** [conflictPaths] with what a choice needs to know; not part of comparing reports. */
+    val conflictFiles: MutableList<CloudSyncConflict> = mutableListOf()
 }
 /** A local file without reading it. */
 data class CloudLocalFile(val size: Long, val modified: Long)
@@ -46,6 +54,13 @@ interface CloudSyncLocal {
     fun read(path: String): ByteArray
     fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean
     fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray)
+    /** [compareAndSet] for a version the person chose to give up. No cloud has it, so it stays on this device, out of the notes: in the trash. */
+    fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean
+    /**
+     * The conflict on this file is settled: its conflict copies leave the notes. A copy equal to [kept] is a note
+     * here already and goes; any other moves to this device's trash.
+     */
+    fun settle(path: String, kept: ByteArray?)
 }
 
 /**
@@ -74,11 +89,29 @@ object CloudSyncEngine {
         return value
     }
 
+    private val conflictCopy = Regex("^(.*)\\.cloud-conflict-r\\d+(?:-[0-9a-f-]{36})?(\\.[^./]*)?$")
+    /** The original of a ".cloud-conflict" copy, or null for any other path; the same as conflictOriginal in cloud/shared/sync.mjs. */
+    fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[2] }
+
+    /** "Keep both": the name for the cloud's version as a note of its own. "Plan.md" gives "Plan (cloud version).md", then "Plan (cloud version 2).md". */
+    fun twinName(path: String, number: Int): String {
+        val label = if (number == 1) " (cloud version)" else " (cloud version $number)"
+        val dot = path.lastIndexOf('.').takeIf { it > path.lastIndexOf('/') }
+        return if (dot != null) path.substring(0, dot) + label + path.substring(dot) else path + label
+    }
+
+    /**
+     * [decisions], Android only: what the person chose for files changed in two places, by path. A choice goes
+     * instead of the comparison, and only for the conflict the person saw; the other apps settle a conflict outside
+     * their sync.
+     */
     fun sync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
         seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), progress: (Int, Int) -> Unit = { _, _ -> },
-        maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong(), persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
+        maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong(), decisions: Map<String, CloudSyncDecision> = emptyMap(),
+        persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
         checkActive()
         val result = CloudSyncReport()
+        val choices = decisions.filterKeys { !isSpacePath(it) }
         val files = local.list().filterKeys { !isSpacePath(it) }
         val entries = remote.list().filter { !isSpacePath(it.path) }
         tracked.keys.removeAll { isSpacePath(it) }
@@ -125,6 +158,7 @@ object CloudSyncEngine {
         fun conflict(entry: CloudSyncEntry, bytes: ByteArray? = null) {
             result.conflicts++
             result.conflictPaths += entry.path
+            result.conflictFiles += CloudSyncConflict(entry.path, entry.revision, entry.deleted, entry.path in files)
             local.conflict(entry.path, entry.revision, bytes ?: entry.bytes())
         }
         fun upload(name: String, read: ByteArray?, baseRevision: Int) {
@@ -167,6 +201,62 @@ object CloudSyncEngine {
             return true
         }
         val removals = mutableListOf<() -> Unit>()
+        // A note deleted here is deleted in the cloud, once it is certain that it is still gone here.
+        fun erase(entry: CloudSyncEntry): Boolean {
+            if (!local.compareAndSet(entry.path, null, null)) { conflict(entry); return false }
+            val saved = remote.delete(entry.path, entry.revision)
+            require(saved.path == entry.path && saved.deleted && saved.revision == entry.revision + 1 && saved.hash == entry.hash) { "Invalid cloud delete acknowledgment" }
+            remember(saved)
+            result.deleted++
+            return true
+        }
+        val settled = mutableSetOf<String>()
+        fun settle(name: String, kept: ByteArray?) {
+            local.settle(name, kept)
+            settled += name
+        }
+        // The person chose for this file, changed in two places. Whatever the choice gives up stays somewhere: the
+        // cloud's version in the cloud's history, this device's version in its trash. A file that changed again
+        // under the choice stays a conflict.
+        fun decide(entry: CloudSyncEntry, choice: CloudSyncChoice, localHash: String?, read: ByteArray?) {
+            val name = entry.path
+            // One side has no version: "both" is then the side that has one.
+            val side = when {
+                choice != CloudSyncChoice.BOTH -> choice
+                localHash == null -> CloudSyncChoice.CLOUD
+                entry.deleted -> CloudSyncChoice.PHONE
+                else -> CloudSyncChoice.BOTH
+            }
+            when {
+                // Nothing differs any more: only the copies are left.
+                localHash == null && entry.deleted -> { remember(entry); settle(name, null) }
+                localHash == entry.hash && !entry.deleted -> { remember(entry); settle(name, unchanged(name, entry.hash, read)) }
+                side == CloudSyncChoice.PHONE && localHash != null -> { upload(name, read, entry.revision); settle(name, null) }
+                side == CloudSyncChoice.PHONE -> removals.add { if (erase(entry)) settle(name, null) }
+                side == CloudSyncChoice.CLOUD && entry.deleted -> removals.add {
+                    val mine = unchanged(name, localHash!!)
+                    if (mine != null && local.discard(name, mine, null)) { remember(entry); result.deleted++; settle(name, null) }
+                    else conflict(entry)
+                }
+                side == CloudSyncChoice.CLOUD -> {
+                    val theirs = entry.bytes()
+                    val done = if (localHash == null) local.compareAndSet(name, null, theirs)
+                        else unchanged(name, localHash, read)?.let { local.discard(name, it, theirs) } == true
+                    if (done) { remember(entry); result.downloaded++; settle(name, theirs) }
+                    else conflict(entry, theirs)
+                }
+                else -> {
+                    // Both: this device's version goes on top in the cloud, the cloud's version becomes a note of its own.
+                    // The upload comes first: when it fails nothing has changed, and whatever fails after it a later sync finishes.
+                    val theirs = entry.bytes()
+                    val twin = path(generateSequence(1) { it + 1 }.map { twinName(name, it) }.first { it !in files && it !in clouds && it !in next })
+                    upload(name, read, entry.revision)
+                    check(local.compareAndSet(twin, null, theirs)) { "The cloud's version could not be saved as a note of its own. It is still in its conflict copy" }
+                    settle(name, theirs)
+                    upload(twin, theirs, 0)
+                }
+            }
+        }
         // Upload/download destinations before removing sources of archive/trash moves.
         val names = (files.keys + clouds.keys - result.skipped.toSet()).sortedWith(compareBy<String> { !it.startsWith("attachments/") }.thenBy { it })
         try {
@@ -187,6 +277,11 @@ object CloudSyncEngine {
                     if (localHash != null) upload(name, bytes, 0)
                     continue
                 }
+                val decision = choices[name]?.takeIf { it.revision == entry.revision && it.onPhone == (localHash != null) }
+                if (decision != null) {
+                    decide(entry, decision.choice, localHash, bytes)
+                    continue
+                }
                 if (entry.deleted) {
                     when {
                         localHash == null -> remember(entry)
@@ -204,13 +299,7 @@ object CloudSyncEngine {
                         if (local.compareAndSet(name, null, entry.bytes())) { remember(entry); result.downloaded++ }
                         else conflict(entry)
                     } else if (base.revision == entry.revision && base.hash == entry.hash) {
-                        removals.add {
-                            if (!local.compareAndSet(name, null, null)) { conflict(entry); return@add }
-                            val saved = remote.delete(name, entry.revision)
-                            require(saved.path == name && saved.deleted && saved.revision == entry.revision + 1 && saved.hash == entry.hash) { "Invalid cloud delete acknowledgment" }
-                            remember(saved)
-                            result.deleted++
-                        }
+                        removals.add { erase(entry) }
                     } else conflict(entry)
                     continue
                 }
@@ -228,6 +317,8 @@ object CloudSyncEngine {
                 }
             }
             removals.forEach { checkActive(); it() }
+            // A file the person chose for that is in no conflict now, whatever settled it, leaves no copy behind.
+            for (name in choices.keys) if (name !in settled && name !in result.conflictPaths && name !in result.skipped) settle(name, null)
             progress(names.size, names.size)
         } catch (error: Throwable) {
             // Keep what was done; the error that stopped the sync is the one to report.

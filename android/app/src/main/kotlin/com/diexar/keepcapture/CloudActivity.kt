@@ -613,7 +613,15 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
         confirmButton = { TextButton(onClick = {
             val file = selected ?: return@TextButton
             resolveLocal = null
-            run { CloudSyncManager.resolve(context, file.path, keepLocal); selected = null; files = emptyList() }
+            run {
+                // The choice is for the cloud version shown here. A note with a newer cloud version since, or open in an editor, asks again.
+                val listed = status?.conflictFiles?.firstOrNull { it.path == file.path }
+                    ?: throw CloudSyncException("${file.path.substringAfterLast('/')} is not waiting for a choice. Sync again.")
+                val result = CloudSyncManager.resolve(context, listOf(listed.copy(revision = file.revision, cloudDeleted = file.deleted)), if (keepLocal) CloudSyncChoice.PHONE else CloudSyncChoice.CLOUD)
+                selected = null
+                files = emptyList()
+                if (result.left.isNotEmpty()) throw CloudSyncException("The cloud has a newer version by now, or the note is open in an editor. Close it and compare again.")
+            }
         }, enabled = !busy) { Text("Confirm choice") } }, dismissButton = { TextButton(onClick = { resolveLocal = null }) { Text("Cancel") } }) }
 }
 
