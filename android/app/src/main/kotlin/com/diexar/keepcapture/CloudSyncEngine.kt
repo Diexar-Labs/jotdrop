@@ -15,18 +15,26 @@ data class CloudSyncObject(val path: String, val bytes: ByteArray, val revision:
 /** A cloud file as the sync sees it; [bytes] downloads it only when it is needed. */
 class CloudSyncEntry(val path: String, val revision: Int, val deleted: Boolean, val hash: String, val bad: Boolean = false, val bytes: () -> ByteArray)
 data class CloudSyncBase(val revision: Int, val hash: String, val deleted: Boolean = false)
-/** A file changed in two places, as a sync left it: the cloud version it was compared with, and whether the file was on this device. */
-data class CloudSyncConflict(val path: String, val revision: Int, val cloudDeleted: Boolean, val onPhone: Boolean)
+/**
+ * A file changed in two places, as a sync left it: the cloud version it was compared with, and whether the file was on
+ * this device. [phoneHash] is set only by the comparison, which showed the file's text: its [CloudSyncEngine.hash].
+ */
+data class CloudSyncConflict(val path: String, val revision: Int, val cloudDeleted: Boolean, val onPhone: Boolean, val phoneHash: String? = null)
 /** What the person chose for a file changed in two places. */
 enum class CloudSyncChoice { PHONE, CLOUD, BOTH }
-/** A choice for the conflict the person saw: it counts only while the cloud still has that version and the file is still here, or still gone. */
-data class CloudSyncDecision(val choice: CloudSyncChoice, val revision: Int, val onPhone: Boolean)
+/**
+ * A choice for the conflict the person saw: it counts only while the cloud still has that version and the file is still
+ * here, or still gone. With [phoneHash], from a screen that showed the file's text, also only while the file is that text.
+ */
+data class CloudSyncDecision(val choice: CloudSyncChoice, val revision: Int, val onPhone: Boolean, val phoneHash: String? = null)
 /** [skipped]: files over the maximum per file, left alone on this device. */
 data class CloudSyncReport(var uploaded: Int = 0, var downloaded: Int = 0, var deleted: Int = 0, var conflicts: Int = 0, val skipped: MutableList<String> = mutableListOf(), val conflictPaths: MutableList<String> = mutableListOf()) {
     /** The paths this sync stored in the cloud, for the "Sealed" stamp on a new card; not part of comparing reports. */
     val uploadedPaths: MutableList<String> = mutableListOf()
     /** [conflictPaths] with what a choice needs to know; not part of comparing reports. */
     val conflictFiles: MutableList<CloudSyncConflict> = mutableListOf()
+    /** The paths a choice was applied to; a choice for a file that had changed since, or was in no conflict, is not among them. Not part of comparing reports. */
+    val decidedPaths: MutableList<String> = mutableListOf()
 }
 /** A local file without reading it. */
 data class CloudLocalFile(val size: Long, val modified: Long)
@@ -89,15 +97,34 @@ object CloudSyncEngine {
         return value
     }
 
-    private val conflictCopy = Regex("^(.*)\\.cloud-conflict-r\\d+(?:-[0-9a-f-]{36})?(\\.[^./]*)?$")
+    private val conflictCopy = Regex("^(.*)\\.cloud-conflict-r(\\d+)(?:-[0-9a-f-]{36})?(\\.[^./]*)?$")
     /** The original of a ".cloud-conflict" copy, or null for any other path; the same as conflictOriginal in cloud/shared/sync.mjs. */
-    fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[2] }
+    fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[3] }
+    /** The cloud version a ".cloud-conflict" copy holds, or null for any other path. */
+    fun conflictRevision(path: String): Int? = conflictCopy.find(path)?.groupValues?.get(2)?.toIntOrNull()
 
-    /** "Keep both": the name for the cloud's version as a note of its own. "Plan.md" gives "Plan (cloud version).md", then "Plan (cloud version 2).md". */
-    fun twinName(path: String, number: Int): String {
-        val label = if (number == 1) " (cloud version)" else " (cloud version $number)"
+    /**
+     * "Keep both": the name for the cloud's version as a note of its own. "Plan.md" gives "Plan (cloud version).md", then
+     * "Plan (cloud version 2).md". [phone]: the same for a version this phone gave up, "Plan (phone version).md".
+     */
+    fun twinName(path: String, number: Int, phone: Boolean = false): String {
+        val side = if (phone) "phone" else "cloud"
+        val label = if (number == 1) " ($side version)" else " ($side version $number)"
         val dot = path.lastIndexOf('.').takeIf { it > path.lastIndexOf('/') }
         return if (dot != null) path.substring(0, dot) + label + path.substring(dot) else path + label
+    }
+
+    /**
+     * A preserved copy of a note that becomes a note of its own (restored from the trash): the file name it gets, so it
+     * syncs like any other note instead of staying on this phone unseen. Every name the sync skips gets one, whatever
+     * was added to it since: a conflict copy the cloud's, a recovery copy this phone's. Null for any other name.
+     */
+    fun ownName(name: String, number: Int): String? {
+        val cloud = name.indexOf(".cloud-conflict-")
+        val phone = name.indexOf(".cloud-recovery-")
+        if (cloud < 0 && phone < 0) return null
+        val isPhone = cloud < 0 || phone in 0 until cloud
+        return twinName(name.substring(0, if (isPhone) phone else cloud) + if (name.endsWith(".md", true)) name.takeLast(3) else "", number, isPhone)
     }
 
     /**
@@ -220,6 +247,7 @@ object CloudSyncEngine {
         // under the choice stays a conflict.
         fun decide(entry: CloudSyncEntry, choice: CloudSyncChoice, localHash: String?, read: ByteArray?) {
             val name = entry.path
+            result.decidedPaths += name
             // One side has no version: "both" is then the side that has one.
             val side = when {
                 choice != CloudSyncChoice.BOTH -> choice
@@ -277,7 +305,7 @@ object CloudSyncEngine {
                     if (localHash != null) upload(name, bytes, 0)
                     continue
                 }
-                val decision = choices[name]?.takeIf { it.revision == entry.revision && it.onPhone == (localHash != null) }
+                val decision = choices[name]?.takeIf { it.revision == entry.revision && it.onPhone == (localHash != null) && (it.phoneHash == null || it.phoneHash == localHash) }
                 if (decision != null) {
                     decide(entry, decision.choice, localHash, bytes)
                     continue

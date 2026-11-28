@@ -193,6 +193,18 @@ class CloudVaultAdapter(
         }
     }
 
+    /** A file as it is here now: [bytes] only when it is at most the asked size. */
+    class Current(val bytes: ByteArray?, val size: Long, val saved: Long)
+
+    /** The file as it is here now and when it was saved, or null when it is not here: for comparing a file changed in two places. Its content comes along up to [maxBytes]. */
+    fun current(path: String, maxBytes: Int): Current? = runBlocking {
+        Storage.noteWriteMutex.withLock {
+            synchronized(Storage.cloudFileLock) {
+                find(path)?.let { file -> file.length().let { size -> Current(if (size <= maxBytes) read(file) else null, size, file.lastModified()) } }
+            }
+        }
+    }
+
     private fun writeNew(path: String, bytes: ByteArray): DocumentFile {
         val mapped = localPath(path)
         val parent = folder(mapped.substringBeforeLast('/'), true) ?: error("Local folder is unavailable")

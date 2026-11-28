@@ -41,6 +41,34 @@ object CloudVersionDiff {
         return out
     }
 
+    /** A line of one of two versions shown under each other. [differs]: the other version does not have it. [gap] above zero: that many lines, the same in both, folded away from line [at]. */
+    data class Shown(val text: String = "", val differs: Boolean = false, val gap: Int = 0, val at: Int = 0)
+
+    /** A stretch that is the same in both versions folds when it is longer than this, down to [SIDE_KEEP] lines at each end. */
+    const val SIDE_FOLD = 8
+    const val SIDE_KEEP = 2
+
+    /**
+     * One of the two versions of [lines] (`lines(first, second)`), whole and in its own order, for a note changed in
+     * two places: the lines the other version does not have are marked, and a long stretch both have folds until its
+     * place is in [open].
+     */
+    fun side(lines: List<Line>, second: Boolean, open: Set<Int> = emptySet()): List<Shown> {
+        val own = lines.filter { it.kind == Kind.SAME || it.kind == (if (second) Kind.ADDED else Kind.REMOVED) }
+        val out = mutableListOf<Shown>()
+        var index = 0
+        while (index < own.size) {
+            if (own[index].kind != Kind.SAME) { out += Shown(own[index].text, differs = true); index++; continue }
+            var end = index
+            while (end < own.size && own[end].kind == Kind.SAME) end++
+            val same = own.subList(index, end).map { Shown(it.text) }
+            if (same.size <= SIDE_FOLD || index in open) out += same
+            else { out += same.take(SIDE_KEEP); out += Shown(gap = same.size - 2 * SIDE_KEEP, at = index); out += same.takeLast(SIDE_KEEP) }
+            index = end
+        }
+        return out
+    }
+
     /** Keeps a few lines around each change and folds the rest. */
     fun fold(lines: List<Line>, around: Int = 2): List<Line> {
         val keep = HashSet<Int>()

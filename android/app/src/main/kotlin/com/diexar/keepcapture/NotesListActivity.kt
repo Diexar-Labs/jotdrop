@@ -1115,6 +1115,21 @@ private fun NotesListScreen(
     // top-bar (op Scaffold-niveau) toegang heeft tot het gefilterde aantal voor
     // "Alles selecteren".
     val loadedNotes = (state as? NotesUiState.Loaded)?.notes.orEmpty()
+    // Conflict copies whose note still waits for a choice (design A6): their card opens the comparison, and throwing
+    // one away is choosing the version on this phone. Any other copy is a note like the rest.
+    // Read again after every sync, also when the list itself did not change, and once more at the moment a copy is thrown away.
+    val readWaitingCopies: suspend () -> Map<Uri, CloudSyncConflict> = {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val copies = loadedNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) }
+                val waiting = if (copies.isEmpty()) emptyList() else CloudSyncManager.conflicts(context)
+                copies.mapNotNull { note -> CloudSyncManager.conflictOfCopy(context, note.uri, waiting)?.let { note.uri to it } }.toMap()
+            }.getOrDefault(emptyMap())
+        }
+    }
+    val syncTick by CloudSyncManager.changes.collectAsState()
+    var waitingCopies by remember { mutableStateOf(emptyMap<Uri, CloudSyncConflict>()) }
+    LaunchedEffect(loadedNotes, syncTick) { waitingCopies = readWaitingCopies() }
     val tagsByFrequency = remember(loadedNotes) {
         loadedNotes.flatMap { it.meta.allTags }
             .groupingBy { it }.eachCount()
@@ -1238,12 +1253,9 @@ private fun NotesListScreen(
     val onChipTag: (String) -> Unit = { tag ->
         selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
     }
-    // The conflict copy's card opens the comparison of the note it belongs to.
+    // The conflict copy's card opens the comparison of the note it belongs to: by its whole path, so a note of the same name in another folder is never taken for it.
     val onResolveConflict: (NoteSummary) -> Unit = { note ->
-        context.startActivity(
-            Intent(context, CloudActivity::class.java)
-                .putExtra(CloudActivity.EXTRA_RESOLVE, conflictOriginalName(note.filename)),
-        )
+        waitingCopies[note.uri]?.let { context.startActivity(Intent(context, CloudActivity::class.java).putExtra(CloudActivity.EXTRA_RESOLVE, it.path)) }
     }
     // Attach file from the card's menu: the files go into the note without opening it, like the plugin and the website.
     var attachTarget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1749,6 +1761,8 @@ private fun NotesListScreen(
                                         onLabelClick = onChipLabel,
                                         onTagClick = onChipTag,
                                         onResolveConflict = onResolveConflict,
+                                        // In the trash a copy is what a choice gave up; there is nothing left to resolve from there.
+                                        resolvable = if (folder == NoteFolder.TRASH) emptySet() else waitingCopies.keys,
                                         cardActions = cardActionsFor(folder),
                                         onCardAction = onCardAction,
                                         archived = folder == NoteFolder.ARCHIVE,
@@ -1822,23 +1836,48 @@ private fun NotesListScreen(
         // A note with a live list link (one card, not in the trash yet): end the link too, or keep it, before the note goes.
         val knownLinks by CloudSyncManager.listLinks.collectAsState()
         val linked = remember(cardTarget, knownLinks) { cardTarget?.takeIf { folder != NoteFolder.TRASH }?.let { CloudSyncManager.listLinksOf(context, it) }.orEmpty() }
+        // Conflict copies whose note still waits for a choice: throwing one away is choosing the version on this phone (design A6, part 4, point 2).
+        val copies = actionUris.mapNotNull { uri -> waitingCopies[uri]?.let { uri to it } }
         val deleteNow = {
             showBulkDeleteDialog = false
             val toDelete = actionUris.toList()
+            val chosen = copies.map { it.second }.distinctBy { it.path }
             scope.launch {
-                val (ok, fail) = bulkPerform(toDelete) { uri ->
+                // What waits may have changed since the question was put (a sync ended, sync was turned off): then the right question comes first.
+                val now = readWaitingCopies()
+                if (toDelete.mapNotNull { uri -> now[uri]?.let { uri to it } } != copies) {
+                    waitingCopies = now
+                    showBulkDeleteDialog = true
+                    return@launch
+                }
+                // The choice comes first: only the copy of a settled note may go, or the next sync would put it back.
+                // Once started it finishes, also when the screen turns meanwhile.
+                val left = if (chosen.isEmpty()) emptyList() else try {
+                    withContext(NonCancellable) { CloudSyncManager.resolve(context, chosen, CloudSyncChoice.PHONE) }.left
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Toast.makeText(context, context.getString(R.string.conflict_discard_failed, cloudProblem(error)), Toast.LENGTH_LONG).show()
+                    finishAction()
+                    onRefresh()
+                    return@launch
+                }
+                // Outside the trash the choice moved its copy there already. A copy whose note still waits stays where it is.
+                val stay = copies.filter { folder != NoteFolder.TRASH || it.second.path in left }.map { it.first }.toSet()
+                val (ok, fail) = bulkPerform(toDelete - stay) { uri ->
                     ReminderScheduler.cancel(context, uri)
                     withContext(Dispatchers.IO) {
                         Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri) }
                     }
                 }
-                val msg = if (fail == 0) {
-                    if (toDelete.size == 1) context.getString(R.string.toast_deleted)
-                    else context.getString(R.string.toast_bulk_deleted, ok)
-                } else {
-                    context.getString(R.string.toast_bulk_partial, ok, fail)
+                val msg = when {
+                    left.isNotEmpty() -> context.getString(R.string.conflict_discard_left)
+                    fail > 0 -> context.getString(R.string.toast_bulk_partial, ok, fail)
+                    toDelete.size == 1 && stay.isNotEmpty() -> context.getString(if (copies.first().second.onPhone) R.string.conflict_discard_done else R.string.conflict_discard_done_gone)
+                    toDelete.size == 1 -> context.getString(R.string.toast_deleted)
+                    else -> context.getString(R.string.toast_bulk_deleted, ok + stay.size)
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, msg, if (copies.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                 finishAction()
                 onRefresh()
             }
@@ -1859,6 +1898,34 @@ private fun NotesListScreen(
             },
             dismissButton = { TextButton(onClick = deleteNow) { Text("Keep the link") } },
         )
+        // In the trash the question is the usual one: the copy goes for good, and the note keeps the version on this phone.
+        else if (copies.isNotEmpty() && folder != NoteFolder.TRASH) {
+            val first = copies.first().second
+            val alone = actionUris.size == 1
+            val gone = copies.count { !it.second.onPhone }
+            AlertDialog(
+                onDismissRequest = { showBulkDeleteDialog = false; cardTarget = null },
+                title = { Text(if (alone) stringResource(if (first.onPhone) R.string.conflict_discard_title else R.string.conflict_discard_title_gone) else stringResource(R.string.bulk_delete_title, actionUris.size)) },
+                text = {
+                    Text(if (alone) stringResource(if (first.onPhone) R.string.conflict_discard_message else R.string.conflict_discard_gone, first.path.substringAfterLast('/').removeSuffix(".md"))
+                        else listOfNotNull(
+                            pluralStringResource(R.plurals.conflict_discard_bulk, copies.size, copies.size),
+                            if (gone > 0) pluralStringResource(R.plurals.conflict_discard_bulk_gone, gone, gone) else null,
+                            if (copies.size < actionUris.size) stringResource(R.string.conflict_discard_rest) else null,
+                        ).joinToString(" "))
+                },
+                confirmButton = {
+                    TextButton(onClick = deleteNow) {
+                        Text(stringResource(if (!alone) R.string.action_delete else if (first.onPhone) R.string.conflict_discard_confirm else R.string.conflict_discard_confirm_gone))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBulkDeleteDialog = false; cardTarget = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
         else AlertDialog(
             onDismissRequest = { showBulkDeleteDialog = false; cardTarget = null },
             title = { Text(if (single) stringResource(R.string.delete_title) else stringResource(R.string.bulk_delete_title, actionUris.size)) },
@@ -2072,6 +2139,7 @@ private fun NotesGrid(
     onLabelClick: (String) -> Unit,
     onTagClick: (String) -> Unit,
     onResolveConflict: (NoteSummary) -> Unit,
+    resolvable: Set<Uri>,
     cardActions: List<CardAction>,
     onCardAction: (NoteSummary, CardAction) -> Unit,
     archived: Boolean,
@@ -2270,6 +2338,7 @@ private fun NotesGrid(
                     onLabelClick = onLabelClick,
                     onTagClick = onTagClick,
                     onResolveConflict = { onResolveConflict(note) },
+                    resolvable = note.uri in resolvable,
                     cardActions = cardActions,
                     onCardAction = { action -> onCardAction(note, action) },
                     archived = archived,
@@ -2303,6 +2372,7 @@ private fun NotesGrid(
                 onLabelClick = onLabelClick,
                 onTagClick = onTagClick,
                 onResolveConflict = { onResolveConflict(note) },
+                resolvable = note.uri in resolvable,
                 cardActions = cardActions,
                 onCardAction = { action -> onCardAction(note, action) },
                 archived = archived,
@@ -3111,6 +3181,7 @@ private fun NoteCard(
     onLabelClick: (String) -> Unit = {},
     onTagClick: (String) -> Unit = {},
     onResolveConflict: () -> Unit = {},
+    resolvable: Boolean = false,
     cardActions: List<CardAction> = emptyList(),
     onCardAction: (CardAction) -> Unit = {},
     archived: Boolean = false,
@@ -3262,8 +3333,8 @@ private fun NoteCard(
                             fontWeight = FontWeight.Medium,
                             color = fg,
                         )
-                        // In a group the other version is simply a note here; the comparison only knows the own cloud.
-                        if (note.space == null) OutlinedButton(
+                        // Only while its note waits for a choice. In a group the other version is simply a note here; the comparison only knows the own cloud.
+                        if (resolvable) OutlinedButton(
                             onClick = if (selectionMode) onClick else onResolveConflict,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.padding(top = 4.dp).heightIn(min = 32.dp),
@@ -3405,10 +3476,6 @@ private fun NoteCard(
 
 /** A copy the cloud kept because the note changed in two places (`CloudVaultAdapter.conflict`). */
 private const val CLOUD_CONFLICT_MARK = ".cloud-conflict-"
-
-/** The note a conflict copy belongs to: "Note.cloud-conflict-r5.md" -> "Note.md". */
-internal fun conflictOriginalName(filename: String): String =
-    filename.replace(Regex("\\.cloud-conflict-r\\d+(?:-[0-9a-fA-F-]+)?(?=\\.[^.]*$|$)"), "")
 
 /** What a card's own menu can do, depending on the folder it is shown in. */
 internal enum class CardAction { COLOR, LABELS, EXPIRES, ATTACH, ARCHIVE, RESTORE, MOVE, COPY, DELETE, SHARE, LINK, GROUP, MOVE_TO_MINE, ASK, SUMMARIZE, TRANSCRIBE, READ_PHOTO, RECEIPT }

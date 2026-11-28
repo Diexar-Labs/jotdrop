@@ -35,10 +35,21 @@ data class CloudSyncStatus(val connected: Boolean, val enabled: Boolean, val ser
     /** The files changed in two places as the last sync left them, with what a choice needs to know. */
     val conflictFiles: List<CloudSyncConflict> = emptyList())
 class CloudSyncException(message: String) : Exception(message)
-/** What a choice did: [resolved] files are settled; [left] changed since the choice was offered, or are open in an editor, and still wait for one. */
-data class CloudResolveResult(val resolved: List<String>, val left: List<String>)
+/**
+ * What a choice did: [resolved] files are settled, [applied] of them by this choice itself (the others needed none any
+ * more); [left] changed since the choice was offered, or are open in an editor, and still wait for one.
+ */
+data class CloudResolveResult(val resolved: List<String>, val left: List<String>, val applied: List<String> = emptyList())
 /** A cloud file without its content, for the Files tab. */
 data class CloudListedFile(val id: String, val path: String, val revision: Int, val deleted: Boolean)
+/**
+ * Both versions of a file changed in two places, as they are now. [conflict] is what was read, and so what a choice is
+ * for. A side's text is null when that side deleted the file, and for a file that is not a note or is too long to show
+ * here: then only its size is known. [lines]: the two texts compared, or null when one is missing or they are too long
+ * to compare line by line. [phoneSaved] in milliseconds, [cloudSaved] as the cloud gives it.
+ */
+class CloudComparison(val conflict: CloudSyncConflict, val phone: String?, val phoneSize: Long?, val phoneSaved: Long?,
+    val cloud: String?, val cloudSize: Long?, val cloudSaved: String?, val lines: List<CloudVersionDiff.Line>?)
 
 object CloudSyncManager {
     private val mutex = Mutex()
@@ -80,9 +91,12 @@ object CloudSyncManager {
             credentials?.url.orEmpty(), credentials?.vaultId.orEmpty(), Storage.getVaultUri(context)?.toString(),
             settings.optString("lastSynced").takeIf { it.isNotBlank() }, settings.optString("message", "Cloud sync is off. Local notes remain available."), settings.optInt("conflicts"),
             credentials != null && runCatching { oldUploadScopes(store, CloudClient(credentials), CloudVaultAdapter.binding(context)).isNotEmpty() }.getOrDefault(false),
-            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings),
-            settings.optJSONArray("conflictFiles")?.let { files -> List(files.length()) { index -> files.getJSONObject(index).let { CloudSyncConflict(it.getString("path"), it.getInt("revision"), it.getBoolean("cloudDeleted"), it.getBoolean("onPhone")) } } }.orEmpty())
+            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings), storedConflicts(settings))
     }
+
+    private fun storedConflicts(settings: JSONObject): List<CloudSyncConflict> = settings.optJSONArray("conflictFiles")?.let { files ->
+        List(files.length()) { index -> files.getJSONObject(index).let { CloudSyncConflict(it.getString("path"), it.getInt("revision"), it.getBoolean("cloudDeleted"), it.getBoolean("onPhone")) } }
+    }.orEmpty()
 
     /** plan.sync as the last sync saw it, for the line on the board; null when sync is off or everything syncs. */
     fun syncPlan(context: Context): CloudSyncPlan? {
@@ -337,6 +351,52 @@ object CloudSyncManager {
     }
 
     /**
+     * The files changed in two places as the last sync left them, for the notes list: only while this phone syncs,
+     * because a choice runs as a sync. Without that a conflict copy is a file like any other.
+     */
+    fun conflicts(context: Context): List<CloudSyncConflict> {
+        val store = CloudPreviewStore(context)
+        val settings = store.settings()
+        return if (settings.optBoolean("enabled") && store.credentials() != null) storedConflicts(settings) else emptyList()
+    }
+
+    /**
+     * The conflict a conflict copy's file stands for: its note is among [waiting], for the cloud version this copy holds.
+     * Null for any other file: a group's copy, and an older copy of a note that waits on a newer version by now.
+     */
+    fun conflictOfCopy(context: Context, copy: Uri, waiting: List<CloudSyncConflict>): CloudSyncConflict? {
+        if (waiting.isEmpty()) return null
+        val path = CloudListLinks.cloudPath(context, copy, allowPreserved = true) ?: return null
+        val original = CloudSyncEngine.conflictOriginal(path) ?: return null
+        return waiting.firstOrNull { it.path == original && it.revision == CloudSyncEngine.conflictRevision(path) }
+    }
+
+    /**
+     * Both versions of [path] as they are now, read for the comparison. The choice made there is for the cloud version
+     * read here and, where the text of this phone's file was read too, for that text.
+     */
+    suspend fun compare(context: Context, path: String): CloudComparison = withContext(Dispatchers.IO) {
+        require(!CloudSyncEngine.isSpacePath(CloudSyncEngine.path(path))) { "A shared group's note is not compared here" }
+        val client = client(context) ?: throw CloudSyncException("Pair this device first")
+        // Text only for a note, and up to the size that also merges; anything else is told by its size, without reading it into memory.
+        val shown = if (path.startsWith("notes/")) CloudSyncEngine.MERGE_BYTES else 0
+        val here = CloudVaultAdapter(context).current(path, shown)
+        val id = CloudCrypto.objectId(client.credentials.vaultKey, path)
+        val manifest = client.manifestOrNull(id) ?: throw CloudSyncException("${path.substringAfterLast('/')} is no longer in the cloud. Sync again.")
+        // Only for the line that says when the cloud got this version: without it the comparison still shows.
+        val saved = runCatching {
+            val versions = client.history(id).getJSONArray("versions")
+            (0 until versions.length()).map(versions::getJSONObject).firstOrNull { it.optInt("revision") == manifest.revision }?.text("updatedAt")
+        }.getOrNull()
+        val mine = here?.bytes?.takeIf { shown > 0 }
+        val theirs = if (shown == 0 || manifest.deleted || manifest.size > shown) null else client.readPieces(manifest)
+        val phone = mine?.let { String(it, Charsets.UTF_8) }
+        val cloud = theirs?.let { String(it, Charsets.UTF_8) }
+        CloudComparison(CloudSyncConflict(path, manifest.revision, manifest.deleted, here != null, mine?.let(CloudSyncEngine::hash)), phone, here?.size, here?.saved?.takeIf { it > 0 },
+            cloud, manifest.size.toLong().takeIf { !manifest.deleted }, saved, if (phone != null && cloud != null) CloudVersionDiff.lines(phone, cloud) else null)
+    }
+
+    /**
      * The person's choice for files changed in two places, each as the last sync or the comparison showed it: this
      * phone's version, the cloud's, or both. One file, or all of them at once ("Resolve all"). The choice runs as a
      * sync, so everything a sync guards holds here too. A file that is in no conflict (any more) only loses its copies.
@@ -344,10 +404,10 @@ object CloudSyncManager {
     suspend fun resolve(context: Context, conflicts: List<CloudSyncConflict>, choice: CloudSyncChoice): CloudResolveResult {
         // Comparing looks in the own cloud; choosing a side for a group's note there would remove it for everyone.
         for (conflict in conflicts) require(!CloudSyncEngine.isSpacePath(CloudSyncEngine.path(conflict.path))) { "A shared group's note is not compared here" }
-        val report = syncWith(context, true, conflicts.associate { it.path to CloudSyncDecision(choice, it.revision, it.onPhone) })
-            ?: throw CloudSyncException(CloudPreviewStore(context).settings().optString("message", "Sync is on hold on this phone."))
+        val report = syncWith(context, true, conflicts.associate { it.path to CloudSyncDecision(choice, it.revision, it.onPhone, it.phoneHash) })
+            ?: throw CloudSyncException(withContext(Dispatchers.IO) { CloudPreviewStore(context).settings().optString("message", "Sync is on hold on this phone.") })
         val (left, resolved) = conflicts.map { it.path }.distinct().partition { it in report.conflictPaths }
-        return CloudResolveResult(resolved, left)
+        return CloudResolveResult(resolved, left, resolved.filter { it in report.decidedPaths })
     }
 
     /**

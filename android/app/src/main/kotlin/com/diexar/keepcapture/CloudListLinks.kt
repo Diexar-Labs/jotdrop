@@ -38,15 +38,18 @@ object CloudListLinks {
         return Parts(front + title.value, title.groupValues[1], rest.substring(title.value.length))
     }
 
-    /** The cloud path of a note in the local vault, as the sync names it, or null for a note outside the synced folder. */
-    fun cloudPath(context: Context, note: Uri): String? {
+    /**
+     * The cloud path of a note in the local vault, as the sync names it, or null for a note outside the synced folder.
+     * [allowPreserved]: also for a conflict or recovery copy, which never syncs, to find the note it belongs to.
+     */
+    fun cloudPath(context: Context, note: Uri, allowPreserved: Boolean = false): String? {
         val vault = Storage.getVaultUri(context) ?: return null
         val id = runCatching { DocumentsContract.getDocumentId(note) }.getOrNull() ?: return null
         val tree = runCatching { DocumentsContract.getTreeDocumentId(vault) }.getOrNull() ?: return null
         val folder = Storage.getSubfolder(context).trim('/') + "/"
         val relative = id.removePrefix("$tree/").takeIf { it != id } ?: return null
         if (!relative.startsWith(folder) || !relative.endsWith(".md", true)) return null
-        return runCatching { CloudSyncEngine.path("notes/" + relative.removePrefix(folder)) }.getOrNull()
+        return runCatching { CloudSyncEngine.path("notes/" + relative.removePrefix(folder), allowPreserved) }.getOrNull()
     }
 
     private fun address(url: String, id: String, key: String) = "${url.trimEnd('/')}/l/$id#$key"

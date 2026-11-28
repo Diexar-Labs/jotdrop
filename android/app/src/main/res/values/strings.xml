@@ -347,6 +347,26 @@
     <string name="reminder_day_overdue">%1$d d overdue</string>
     <string name="card_conflict_text">Changed in two places: this is the other version.</string>
     <string name="card_conflict_resolve">Resolve now</string>
+    <!-- A conflict copy thrown away is the choice for this phone's version (design A6). -->
+    <string name="conflict_discard_title">Keep the version on this phone?</string>
+    <string name="conflict_discard_title_gone">Delete in the cloud too?</string>
+    <string name="conflict_discard_message">Keep the version on this phone and remove the cloud\'s version of \"%1$s\"? The cloud\'s version goes to Trash on this phone and stays in the cloud\'s history.</string>
+    <string name="conflict_discard_gone">\"%1$s\" was deleted on this phone. Removing the cloud\'s version deletes the note in the cloud too, on all your devices. The cloud keeps it in its trash and history.</string>
+    <string name="conflict_discard_confirm">Keep this phone\'s version</string>
+    <string name="conflict_discard_confirm_gone">Delete in the cloud too</string>
+    <plurals name="conflict_discard_bulk">
+        <item quantity="one">%d of these is the cloud\'s version of a note changed in two places. Deleting it keeps the version on this phone; the cloud\'s version goes to Trash on this phone and stays in the cloud\'s history.</item>
+        <item quantity="other">%d of these are the cloud\'s version of a note changed in two places. Deleting them keeps the version on this phone; the cloud\'s versions go to Trash on this phone and stay in the cloud\'s history.</item>
+    </plurals>
+    <plurals name="conflict_discard_bulk_gone">
+        <item quantity="one">%d of those notes was deleted on this phone and is deleted in the cloud too.</item>
+        <item quantity="other">%d of those notes were deleted on this phone and are deleted in the cloud too.</item>
+    </plurals>
+    <string name="conflict_discard_rest">The other notes move to Trash. You can restore them there.</string>
+    <string name="conflict_discard_done">Kept the version on this phone. The cloud\'s version is in Trash.</string>
+    <string name="conflict_discard_done_gone">Deleted in the cloud too.</string>
+    <string name="conflict_discard_left">The note changed again meanwhile, or is open in the editor, so its other version stays. Tap Resolve now to compare.</string>
+    <string name="conflict_discard_failed">That did not finish. %1$s</string>
     <string name="chip_more">+%1$d</string>
     <string name="chip_more_description">Open the note to see all %1$d more labels and tags</string>
     <string name="card_menu">Note actions</string>

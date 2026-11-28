@@ -335,6 +335,25 @@
     <string name="reminder_day_overdue">%1$d d verlopen</string>
     <string name="card_conflict_text">Op twee plekken gewijzigd: dit is de andere versie.</string>
     <string name="card_conflict_resolve">Nu oplossen</string>
+    <string name="conflict_discard_title">De versie op deze telefoon houden?</string>
+    <string name="conflict_discard_title_gone">Ook in de cloud verwijderen?</string>
+    <string name="conflict_discard_message">De versie op deze telefoon houden en de versie uit de cloud van \"%1$s\" weghalen? De versie uit de cloud gaat naar de prullenbak op deze telefoon en blijft in de geschiedenis van de cloud staan.</string>
+    <string name="conflict_discard_gone">\"%1$s\" is op deze telefoon verwijderd. Haal je de versie uit de cloud weg, dan wordt de notitie ook in de cloud verwijderd, op al je apparaten. De cloud bewaart hem in zijn prullenbak en geschiedenis.</string>
+    <string name="conflict_discard_confirm">Versie van deze telefoon houden</string>
+    <string name="conflict_discard_confirm_gone">Ook in de cloud verwijderen</string>
+    <plurals name="conflict_discard_bulk">
+        <item quantity="one">%d hiervan is de versie uit de cloud van een notitie die op twee plekken is gewijzigd. Verwijder je die, dan blijft de versie op deze telefoon; de versie uit de cloud gaat naar de prullenbak op deze telefoon en blijft in de geschiedenis van de cloud staan.</item>
+        <item quantity="other">%d hiervan zijn de versie uit de cloud van een notitie die op twee plekken is gewijzigd. Verwijder je die, dan blijven de versies op deze telefoon; de versies uit de cloud gaan naar de prullenbak op deze telefoon en blijven in de geschiedenis van de cloud staan.</item>
+    </plurals>
+    <plurals name="conflict_discard_bulk_gone">
+        <item quantity="one">%d van die notities is op deze telefoon verwijderd en wordt ook in de cloud verwijderd.</item>
+        <item quantity="other">%d van die notities zijn op deze telefoon verwijderd en worden ook in de cloud verwijderd.</item>
+    </plurals>
+    <string name="conflict_discard_rest">De andere notities gaan naar de prullenbak. Je kunt ze daar terugzetten.</string>
+    <string name="conflict_discard_done">De versie op deze telefoon is gehouden. De versie uit de cloud staat in de prullenbak.</string>
+    <string name="conflict_discard_done_gone">Ook in de cloud verwijderd.</string>
+    <string name="conflict_discard_left">De notitie is intussen weer gewijzigd, of staat open in de editor, dus de andere versie blijft staan. Tik op Nu oplossen om te vergelijken.</string>
+    <string name="conflict_discard_failed">Dat is niet afgemaakt. %1$s</string>
     <string name="chip_more">+%1$d</string>
     <string name="chip_more_description">Open de notitie om nog %1$d labels en tags te zien</string>
     <string name="card_menu">Notitieacties</string>

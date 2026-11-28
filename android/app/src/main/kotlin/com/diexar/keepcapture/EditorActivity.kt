@@ -129,6 +129,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -1946,22 +1947,44 @@ private fun EditorScreen(
         )
     }
 
+    // A conflict copy whose note still waits for a choice: deleting it is choosing the version on this phone, as on its
+    // card (design A6). Looked up when the note opens, so the question is right the moment it shows.
+    val readCopyOf: suspend () -> CloudSyncConflict? = {
+        currentUri?.takeIf { it.contains(".cloud-conflict-") }?.let { uri ->
+            withContext(Dispatchers.IO) { runCatching { CloudSyncManager.conflictOfCopy(context, Uri.parse(uri), CloudSyncManager.conflicts(context)) }.getOrNull() }
+        }
+    }
+    val syncTick by CloudSyncManager.changes.collectAsState()
+    var copyOf by remember { mutableStateOf<CloudSyncConflict?>(null) }
+    LaunchedEffect(currentUri, syncTick) { copyOf = readCopyOf() }
     if (showDeleteDialog) {
+        val conflict = copyOf
         ConfirmDialog(
-            title = stringResource(R.string.delete_title),
-            message = stringResource(if (Storage.deletesForEveryone(initialUri)) R.string.shared_delete_message else R.string.delete_message),
-            confirmLabel = stringResource(R.string.action_delete),
+            title = stringResource(if (conflict == null) R.string.delete_title else if (conflict.onPhone) R.string.conflict_discard_title else R.string.conflict_discard_title_gone),
+            message = if (conflict != null) stringResource(if (conflict.onPhone) R.string.conflict_discard_message else R.string.conflict_discard_gone, conflict.path.substringAfterLast('/').removeSuffix(".md"))
+                else stringResource(if (Storage.deletesForEveryone(initialUri)) R.string.shared_delete_message else R.string.delete_message),
+            confirmLabel = stringResource(if (conflict == null) R.string.action_delete else if (conflict.onPhone) R.string.conflict_discard_confirm else R.string.conflict_discard_confirm_gone),
             onConfirm = {
                 showDeleteDialog = false
                 val uri = currentUri ?: return@ConfirmDialog
                 scope.launch {
                     val parsedUri = Uri.parse(uri)
+                    // What waits may have changed since the question was put: then the right question comes first.
+                    val now = readCopyOf()
+                    if (now != conflict) { copyOf = now; showDeleteDialog = true; return@launch }
+                    // The choice comes first, or the next sync would put the copy back. It leaves a copy that is open here alone, so the lines below remove it.
+                    if (conflict != null) {
+                        val left = try { withContext(NonCancellable) { CloudSyncManager.resolve(context, listOf(conflict), CloudSyncChoice.PHONE) }.left }
+                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (error: Exception) { Toast.makeText(context, context.getString(R.string.conflict_discard_failed, cloudProblem(error)), Toast.LENGTH_LONG).show(); return@launch }
+                        if (left.isNotEmpty()) { Toast.makeText(context, R.string.conflict_discard_left, Toast.LENGTH_LONG).show(); return@launch }
+                    }
                     ReminderScheduler.cancel(context, parsedUri)
                     val res = withContext(Dispatchers.IO) {
                         Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, parsedUri) }
                     }
                     res.onSuccess {
-                        Toast.makeText(context, R.string.toast_deleted, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (conflict == null) R.string.toast_deleted else if (conflict.onPhone) R.string.conflict_discard_done else R.string.conflict_discard_done_gone, Toast.LENGTH_SHORT).show()
                         onClose()
                     }.onFailure { err ->
                         Toast.makeText(context, context.getString(R.string.toast_error, err.message ?: ""), Toast.LENGTH_LONG).show()
