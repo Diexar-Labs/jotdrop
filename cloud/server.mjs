@@ -250,7 +250,7 @@ async function body(req, maximum = MAX_BODY) {
 }
 
 /** Loopback-only server behind a trusted HTTPS proxy. Accounts need a mailer; no billing or provider credentials. `quotaBytes` and `freeDeviceLimit` are the free plan's limits. */
-export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED }) {
+export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED }) {
   if (!dataDir || (enrollmentToken !== undefined && !validToken(enrollmentToken)) || [quotaBytes, plusQuotaBytes, freeDeviceLimit].some((value) => !Number.isSafeInteger(value) || value < 1)) throw new Error('Provide a data directory, random 32-byte enrollment token and positive quota.');
   if (mailer !== undefined && typeof mailer !== 'function') throw new Error('Provide the mailer as a function.');
   // Google Play reviewers cannot receive email codes: this one address confirms with a fixed code and gets no mail. The password stays required.
@@ -3065,10 +3065,11 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
+  // Page sessions first: one that is over is no device for the mails and the sync pause below.
+  sweepSessions();
   sweepSpaces();
   sweepTrials();
   sweepSyncPauses();
-  sweepSessions();
   // The privacy policy promises votes go when their idea leaves the list (roadmap.mjs changes need a restart anyway).
   run(`DELETE FROM roadmap_votes WHERE itemId NOT IN (${roadmap.map(() => '?').join(',')})`, ...roadmapIds);
   await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
@@ -3076,16 +3077,20 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const sweep = setInterval(() => {
     run('DELETE FROM signup_addresses WHERE createdAt<=?', clock() - DAY);
     run('DELETE FROM signups WHERE expiresAt<=?', clock());
+    sweepSessions();
     sweepSpaces();
     sweepTrials();
     sweepSyncPauses();
-    sweepSessions();
     void fillBilling();
   }, sweepEvery);
   sweep.unref();
+  // The privacy policy says the key of a closed page goes about two minutes later, so page sessions do not wait for the hour.
+  const sessionSweep = setInterval(sweepSessions, sessionSweepEvery);
+  sessionSweep.unref();
   let closing;
   return { server, port: server.address().port, dbPath: join(dataDir, 'cloud.db'), close() {
     clearInterval(sweep);
+    clearInterval(sessionSweep);
     if (!closing) closing = new Promise((done, reject) => { server.close((error) => { db.close(); error ? reject(error) : done(); }); server.closeAllConnections(); });
     return closing;
   } };

@@ -314,3 +314,35 @@ test('a new password that signs out the other devices, deleting the cloud and an
   await owner.client.call('/account/delete', 'POST', { confirm: 'DELETE MY CLOUD', currentAuthKey: next.authKey });
   assert.equal(cloud.sql('SELECT COUNT(*) AS n FROM page_sessions WHERE vaultId=?', owner.vaultId)[0].n, 0);
 });
+
+test('a closed page loses its key minutes later: page sessions do not wait for the hourly sweep or for another request', async (t) => {
+  const cloud = await fixture(t, { sweepEvery: HOUR, sessionSweepEvery: 10 });
+  const { client: phone } = await cloud.create();
+  const browser = await cloud.pair(phone);
+  const session = await startSession(browser);
+  await leave(browser);
+  cloud.advance(RETURN - SECOND);
+  await cloud.sweep();
+  assert.ok(sessionRow(cloud, session.deviceId));
+  cloud.advance(2 * SECOND);
+  await cloud.sweep();
+  assert.equal(sessionRow(cloud, session.deviceId), undefined);
+  assert.equal(revoked(cloud, session.deviceId), true);
+  assert.equal(revoked(cloud, phone.credentials.deviceId), false);
+});
+
+test('a page session that is over is no device when the hourly sweep looks who has more devices than the plan syncs', async (t) => {
+  // Only the hourly sweep runs here. Plus ends and the session is over in the same tick: sessions must end first.
+  const cloud = await fixture(t, { freeDeviceLimit: 2, syncPauseFrom: Date.parse('2026-10-01T00:00:00Z'), sessionSweepEvery: HOUR });
+  const owner = await signUp(cloud, 'lee');
+  setPlusUntil(cloud.dbPath, owner.vaultId, cloud.now() + MINUTE);
+  await cloud.pair(owner.client, 'Phone');
+  const browser = await cloud.pair(owner.client);
+  await startSession(browser);
+  await leave(browser);
+  cloud.advance(RETURN + SECOND);
+  await cloud.sweep();
+  assert.equal(revoked(cloud, browser.credentials.deviceId), true);
+  assert.equal(cloud.sql('SELECT COUNT(*) AS n FROM sync_pauses WHERE vaultId=?', owner.vaultId)[0].n, 0);
+  assert.equal(cloud.mails.filter((mail) => mail.kind === 'sync-pausing').length, 0);
+});
