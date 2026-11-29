@@ -344,6 +344,44 @@ test('the promise of the old trial mail: recorded once from the trial mails befo
   assert.throws(() => setDevicePromise(empty, 'x@example.test', 3), /Start the server with sync on hold once first/);
 });
 
+test('every account from before the choice of 29 Nov 2026 keeps the devices it had then: recorded once, its own limit, no mail', async (t) => {
+  // In this test the moment of the choice is an hour after START; the accounts below are made at START or later.
+  const C = START + HOUR;
+  const cloud = await fixture(t, { devicesKeptBefore: C });
+  const ann = await account(cloud, 'ann', FOUR, { plus: true });
+  const bob = await account(cloud, 'bob', FOUR.slice(0, 2), { plus: true });
+  const eve = await account(cloud, 'eve', FOUR.slice(0, 2), { plus: true });
+  const pia = await account(cloud, 'pia', FOUR, { plus: true });
+  // Pia already has the promise of the old trial mail, for more devices than she has: that stays.
+  setDevicePromise(cloud.dbPath, pia.email, 5);
+  cloud.advance(2 * HOUR);
+  // After the moment: Eve's third device, and Nina, a new account with three.
+  eve.clients.C = await CloudClient.claim({ pairingCode: (await eve.client.makePairing('C')).pairingCode });
+  const nina = await account(cloud, 'nina', FOUR.slice(0, 3), { plus: true });
+  await cloud.stop();
+  // A database from before this version: the round has not run yet.
+  cloud.sql('DROP TABLE IF EXISTS device_promise_rounds');
+  for (const who of [ann, bob, eve, pia, nina]) setPlusUntil(cloud.dbPath, who.vaultId, 0);
+  await cloud.start();
+  assert.deepEqual(cloud.sql('SELECT vaultId,devices FROM device_promises ORDER BY devices').map((row) => ({ ...row })), [{ vaultId: ann.vaultId, devices: 4 }, { vaultId: pia.vaultId, devices: 5 }]);
+  await cloud.sweep();
+  cloud.advance(7 * DAY + MINUTE);
+  await cloud.sweep();
+  // Ann keeps all four, and hears nothing about a pause; Eve and Nina, with a device from after the moment, are on hold above 2.
+  for (const client of Object.values(ann.clients)) await syncs(client);
+  assert.deepEqual((await ann.client.status()).plan.sync, { limit: 4, state: 'all', pauseAt: null, thisDevice: 'syncing', changeAt: null });
+  assert.deepEqual(syncMails(cloud, ann.email), []);
+  assert.deepEqual(syncMails(cloud, bob.email), []);
+  assert.deepEqual(syncMails(cloud, eve.email), ['sync-pausing']);
+  assert.deepEqual(syncMails(cloud, nina.email), ['sync-pausing']);
+  assert.equal((await nina.client.status()).plan.sync.limit, 2);
+  // Recorded once: a restart with the round in place adds nothing back.
+  await cloud.stop();
+  cloud.sql('DELETE FROM device_promises');
+  await cloud.start();
+  assert.equal(cloud.sql('SELECT COUNT(*) AS count FROM device_promises')[0].count, 0);
+});
+
 test('a switch date ahead: the grace lasts until that date, with a reminder 3 days before', async (t) => {
   const cloud = await fixture(t, { syncPauseFrom: START + 40 * DAY });
   const owner = await account(cloud, 'quinn', FOUR), { D } = owner.clients;
