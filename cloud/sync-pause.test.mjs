@@ -382,6 +382,24 @@ test('every account from before the choice of 29 Nov 2026 keeps the devices it h
   assert.equal(cloud.sql('SELECT COUNT(*) AS count FROM device_promises')[0].count, 0);
 });
 
+test('a cloud with a promise signs devices in again up to its promise; without one Free stays at 2', async (t) => {
+  const cloud = await fixture(t);
+  const ann = await account(cloud, 'ann', FOUR, { plus: true });
+  const bob = await account(cloud, 'bob', FOUR.slice(0, 2), { plus: true });
+  setDevicePromise(cloud.dbPath, ann.email, 4);
+  for (const who of [ann, bob]) setPlusUntil(cloud.dbPath, who.vaultId, 0);
+  // Ann signs one phone out (Disconnect, or a new install): its place comes back.
+  cloud.sql('UPDATE devices SET revoked=1 WHERE id=?', ann.id('D'));
+  ann.clients.E = await CloudClient.claim({ pairingCode: (await ann.client.makePairing('E')).pairingCode });
+  await syncs(ann.clients.E);
+  assert.equal(cloud.sql('SELECT COUNT(*) AS count FROM devices WHERE vaultId=? AND revoked=0', ann.vaultId)[0].count, 4);
+  // At four, a fifth is refused, with her own number.
+  await assert.rejects(ann.client.makePairing('F'), (error) => error.status === 403 && error.code === 'device-limit' && /Your plan includes 4 devices/.test(error.message));
+  // Bob has no promise: Free stays at two.
+  await assert.rejects(bob.client.makePairing('C'), (error) => error.status === 403 && error.code === 'device-limit' && /The free plan includes 2 devices/.test(error.message));
+  assert.equal((await bob.client.status()).plan.deviceLimit, 2);
+});
+
 test('a switch date ahead: the grace lasts until that date, with a reminder 3 days before', async (t) => {
   const cloud = await fixture(t, { syncPauseFrom: START + 40 * DAY });
   const owner = await account(cloud, 'quinn', FOUR), { D } = owner.clients;
