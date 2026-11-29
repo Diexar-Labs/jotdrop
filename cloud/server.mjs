@@ -128,6 +128,9 @@ const PAUSED_ROUTES = [/^\/status$/, /^\/devices(?:\/|$)/, /^\/account(?:\/|$)/,
 // When the trial mail stopped saying "They all keep working" on production: 20 Nov 2026 15:51:01 CET. A cloud that got a
 // trial mail before then keeps its devices (ontwerp deel 6).
 const TRIAL_PROMISE_ENDED = Date.parse('2026-11-20T14:51:01Z');
+// Eric's choice of 29 Nov 2026 10:58 CET: every account that existed then keeps the devices it had then. Only accounts
+// from after it are held to the free plan's devices.
+const DEVICES_KEPT_BEFORE = Date.parse('2026-11-29T09:58:00Z');
 
 /** QR code as rows of "1" (dark) and "0", so every client can draw it without a QR library of its own. */
 function qrRows(text) {
@@ -250,7 +253,7 @@ async function body(req, maximum = MAX_BODY) {
 }
 
 /** Loopback-only server behind a trusted HTTPS proxy. Accounts need a mailer; no billing or provider credentials. `quotaBytes` and `freeDeviceLimit` are the free plan's limits. */
-export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED }) {
+export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED, devicesKeptBefore = DEVICES_KEPT_BEFORE }) {
   if (!dataDir || (enrollmentToken !== undefined && !validToken(enrollmentToken)) || [quotaBytes, plusQuotaBytes, freeDeviceLimit].some((value) => !Number.isSafeInteger(value) || value < 1)) throw new Error('Provide a data directory, random 32-byte enrollment token and positive quota.');
   if (mailer !== undefined && typeof mailer !== 'function') throw new Error('Provide the mailer as a function.');
   // Google Play reviewers cannot receive email codes: this one address confirms with a fixed code and gets no mail. The password stays required.
@@ -413,6 +416,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       // devices than Free now keeps the number it has now.
       if (!promisesKnown) run(`INSERT INTO device_promises(vaultId,devices,grantedAt) SELECT vaultId,active,? FROM (SELECT t.vaultId,(SELECT COUNT(*) FROM devices d WHERE d.vaultId=t.vaultId AND d.revoked=0) AS active
         FROM trials t JOIN accounts a ON a.vaultId=t.vaultId WHERE t.mail>=1 AND t.trialUntil-?<=?) WHERE active>?`, clock(), 3 * DAY, trialPromiseEnded + 60 * 60 * 1000, freeDeviceLimit);
+      // The same promise for every account from before DEVICES_KEPT_BEFORE with more devices than Free then: the number of
+      // its devices from before that moment that are still signed in. Once, at the first start with this code; a higher
+      // promise of the old trial mail stays. An older server never reads the new table.
+      db.exec('CREATE TABLE IF NOT EXISTS device_promise_rounds(name TEXT PRIMARY KEY, doneAt INTEGER NOT NULL);');
+      if (!one("SELECT 1 FROM device_promise_rounds WHERE name='existing-accounts'")) {
+        const before = new Date(devicesKeptBefore).toISOString();
+        run(`INSERT INTO device_promises(vaultId,devices,grantedAt) SELECT vaultId,active,? FROM (SELECT a.vaultId,(SELECT COUNT(*) FROM devices d WHERE d.vaultId=a.vaultId AND d.revoked=0 AND d.createdAt<?) AS active
+          FROM accounts a WHERE a.createdAt<?) WHERE active>? ON CONFLICT(vaultId) DO UPDATE SET devices=MAX(devices,excluded.devices)`, clock(), before, before, freeDeviceLimit);
+        run("INSERT INTO device_promise_rounds(name,doneAt) VALUES('existing-accounts',?)", clock());
+      }
       run("INSERT INTO secrets VALUES('fake-salt',?) ON CONFLICT(name) DO NOTHING", randomBytes(32).toString('base64url'));
       const legacy = all('PRAGMA table_info(revisions)').some((column) => column.name === 'envelope');
       db.exec(`CREATE TABLE IF NOT EXISTS ${legacy ? 'revisions_migrated' : 'revisions'}(vaultId TEXT NOT NULL REFERENCES vaults(id), id TEXT NOT NULL, revision INTEGER NOT NULL, envelopeHash TEXT NOT NULL, deleted INTEGER NOT NULL, size INTEGER NOT NULL, updatedAt TEXT NOT NULL, deviceId TEXT NOT NULL, PRIMARY KEY(vaultId,id,revision), FOREIGN KEY(vaultId,id,envelopeHash) REFERENCES envelopes(vaultId,id,envelopeHash));`);
