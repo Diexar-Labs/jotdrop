@@ -72,14 +72,20 @@ class CloudActivity : ThemedComponentActivity() {
             openDevices = intent.getStringExtra(EXTRA_DEVICES)
         }
         val welcome = intent.getBooleanExtra(EXTRA_WELCOME, false)
-        val resolve = intent.getStringExtra(EXTRA_RESOLVE)
+        // Only on a fresh start: after a turn of the screen the one that came by onNewIntent must stay.
+        if (savedInstanceState == null) openResolve = intent.getStringExtra(EXTRA_RESOLVE)
         // From a card's menu: sharing gets a page of its own, not dialogs on top of the cloud screen.
         val sharing = (intent.getStringExtra(EXTRA_SHARE) ?: intent.getStringExtra(EXTRA_LINK))?.let(Uri::parse)
         val startWithLink = intent.getStringExtra(EXTRA_SHARE) == null
         setContent { JotDropTheme {
             var share by rememberSaveable { mutableStateOf(sharing != null) }
-            if (share && sharing != null) ShareNoteScreen(sharing, startWithLink, onOpenCloud = { share = false }, onClose = { finish() })
-            else CloudScreen(welcome, resolve, onBack = { finish() }, onSignedIn = {
+            // A note changed in two places is compared on a page of its own. Opened from a card, it closes back to the notes.
+            var comparing by rememberSaveable { mutableStateOf<String?>(null) }
+            val fromCard = openResolve
+            val compared = fromCard ?: comparing
+            if (compared != null) key(compared) { ConflictScreen(compared, onClose = { if (fromCard != null) { openResolve = null; finish() } else comparing = null }) }
+            else if (share && sharing != null) ShareNoteScreen(sharing, startWithLink, onOpenCloud = { share = false }, onClose = { finish() })
+            else CloudScreen(welcome, onCompare = { comparing = it }, onBack = { finish() }, onSignedIn = {
                 // Also from Settings: whoever just signed in wants to write a note.
                 startActivity(Intent(this, NotesListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 finish()
@@ -92,7 +98,7 @@ class CloudActivity : ThemedComponentActivity() {
         const val EXTRA_WELCOME = "welcome"
         /** From the welcome screen: "google" or "github", whose sign-in opens at once, or "signup" or "signin" for that email form. */
         const val EXTRA_PROVIDER = "provider"
-        /** From a conflict copy's card: the file name of the note it belongs to, whose comparison opens at once. */
+        /** From a conflict copy's card: the cloud path of the note it belongs to, whose comparison opens at once. */
         const val EXTRA_RESOLVE = "resolve"
         /** From a card's menu: the note to share. */
         const val EXTRA_SHARE = "share"
@@ -103,12 +109,15 @@ class CloudActivity : ThemedComponentActivity() {
         const val DEVICES_HERE = "here"
         /** The Devices page to open, until the screen has opened it; this activity is singleTask, so it also comes by onNewIntent. */
         internal var openDevices by mutableStateOf<String?>(null)
+        /** The note of [EXTRA_RESOLVE] while its comparison is open; like [openDevices] it can also come by onNewIntent. */
+        internal var openResolve by mutableStateOf<String?>(null)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeProviderReturn(intent)
         intent.getStringExtra(EXTRA_DEVICES)?.let { openDevices = it }
+        intent.getStringExtra(EXTRA_RESOLVE)?.let { openResolve = it }
     }
 
     /** Google or GitHub sends the browser back to jotdrop-cloud://oauth?oauth=<ticket>, the person check to jotdrop-cloud://human?token=<token>. */
@@ -123,7 +132,7 @@ class CloudActivity : ThemedComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, onSignedIn: () -> Unit, onSettings: () -> Unit) {
+private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: () -> Unit, onSignedIn: () -> Unit, onSettings: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<CloudSyncStatus?>(null) }
@@ -142,9 +151,11 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
     var compared by remember { mutableStateOf<Pair<Int, List<CloudVersionDiff.Line>?>?>(null) }
     var confirmEnable by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
+    // What Disconnect did: the screen shows the sign-in form right after, so say it in a dialog.
+    var disconnected by remember { mutableStateOf<String?>(null) }
     var revoke by remember { mutableStateOf<JSONObject?>(null) }
     var restore by remember { mutableStateOf<Int?>(null) }
-    var resolveLocal by remember { mutableStateOf<Boolean?>(null) }
+    var resolveAll by remember { mutableStateOf(false) }
     // Time machine: the steps, the slider position (last step = now) and the moment shown, read-only.
     var moments by remember { mutableStateOf<List<String>>(emptyList()) }
     var step by remember { mutableStateOf(0f) }
@@ -285,18 +296,6 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
         snapshotFlow { busy }.first { !it }
         loadDevices()
     }
-    // From a conflict copy's card: straight into the comparison of its note, like "Resolve now" on the card in Obsidian.
-    var resolveOpened by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(status?.connected) {
-        if (resolve == null || resolveOpened || status?.connected != true) return@LaunchedEffect
-        resolveOpened = true
-        snapshotFlow { busy }.first { !it }
-        run {
-            files = CloudSyncManager.cloudFiles(context).sortedBy { it.path }
-            showHistory(files.firstOrNull { !it.deleted && (it.path == resolve || it.path.endsWith("/$resolve")) }
-                ?: throw CloudSyncException("$resolve is no longer in the cloud. Sync again."))
-        }
-    }
     val list = rememberLazyListState()
     // Errors show at the top; a form further down would otherwise seem to do nothing.
     LaunchedEffect(error) { if (error != null) list.animateScrollToItem(0) }
@@ -425,12 +424,11 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
                         }
                         accountEmail?.let { Text("Signed in as $it", style = MaterialTheme.typography.bodyMedium) }
                         status!!.lastSynced?.let { Text("Last sync: ${runCatching { momentLabel(it) }.getOrDefault(it)}", style = MaterialTheme.typography.bodySmall) }
-                        // A note changed in two places opens straight into its comparison.
-                        status!!.conflictPaths.firstOrNull()?.let { path ->
-                            Button(onClick = { run {
-                                files = CloudSyncManager.cloudFiles(context).sortedBy { it.path }
-                                showHistory(files.firstOrNull { it.path == path } ?: throw CloudSyncException("$path is no longer in the cloud. Sync again."))
-                            } }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resolve now") }
+                        // A note changed in two places opens straight into its comparison; two or more can also go in one choice.
+                        val waiting = status!!.conflictFiles
+                        waiting.firstOrNull()?.let { first ->
+                            Button(onClick = { onCompare(first.path) }, enabled = !busy && status!!.enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resolve now") }
+                            if (waiting.size > 1) OutlinedButton(onClick = { resolveAll = true }, enabled = !busy && status!!.enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resolve all") }
                         }
                         if (status!!.oldUpload) {
                             Text("An unfinished upload from a previously chosen local vault is waiting. It blocks sync and disconnecting until it is kept as a local copy.",
@@ -528,11 +526,13 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
         confirmButton = { TextButton(onClick = { confirmEnable = false; run { CloudSyncManager.setEnabled(context, true) } }) { Text("Enable cloud sync") } },
         dismissButton = { TextButton(onClick = { confirmEnable = false }) { Text("Cancel") } })
     if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false }, title = { Text("Disconnect this device?") },
-        text = { Text("Sync will stop. Local notes and recovery copies are kept. This does not revoke the device on the server; revoke it from another connected device if needed.") },
-        confirmButton = { TextButton(onClick = { confirmDisconnect = false; run { CloudSyncManager.disconnect(context); files = emptyList(); devices = emptyList(); selected = null; generated = null } }) { Text("Disconnect") } },
+        text = { Text("Sync will stop and this phone leaves the cloud's device list. Local notes and recovery copies are kept.") },
+        confirmButton = { TextButton(onClick = { confirmDisconnect = false; run { disconnected = CloudSyncManager.disconnect(context, signOut = true); files = emptyList(); devices = emptyList(); selected = null; generated = null } }) { Text("Disconnect") } },
         dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text("Cancel") } })
+    disconnected?.let { said -> AlertDialog(onDismissRequest = { disconnected = null }, title = { Text("Disconnected") }, text = { Text(said) },
+        confirmButton = { TextButton(onClick = { disconnected = null }) { Text("OK") } }) }
     revoke?.let { device -> AlertDialog(onDismissRequest = { revoke = null }, title = { Text("Revoke ${device.getString("name") }?") },
-        text = { Text("This stops future cloud access, not access to files or keys already downloaded. This device cannot revoke itself.") },
+        text = { Text("This stops future cloud access, not access to files or keys already downloaded. To take this phone off the list, use Disconnect.") },
         confirmButton = { TextButton(onClick = { revoke = null; run { val client = cloud(); withContext(Dispatchers.IO) { client.revokeDevice(device.getString("id")) }; devices = emptyList() } }) { Text("Revoke access") } },
         dismissButton = { TextButton(onClick = { revoke = null }) { Text("Cancel") } }) }
     generated?.let { (code, expires) -> AlertDialog(onDismissRequest = { generated = null }, title = { Text("Pair another device") },
@@ -541,11 +541,6 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
     selected?.let { file -> AlertDialog(onDismissRequest = { if (!busy) selected = null }, title = { Text("History: ${file.path}") },
         text = { LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             preview?.let { item { Text(it, style = MaterialTheme.typography.bodySmall) } }
-            item {
-                Text("Choose a source only after comparing the original and its conflict copy.", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { resolveLocal = true }, enabled = !busy && status?.enabled == true) { Text("Keep saved local version") }
-                TextButton(onClick = { resolveLocal = false }, enabled = !busy && status?.enabled == true) { Text("Use current cloud version") }
-            }
             items(versions, key = { it.getInt("revision") }) { version ->
                 val revision = version.getInt("revision")
                 Text("Revision $revision | ${version.optString("updatedAt")}${if (version.optBoolean("deleted")) " | Deleted" else ""}")
@@ -607,14 +602,17 @@ private fun CloudScreen(welcome: Boolean, resolve: String?, onBack: () -> Unit, 
                 step = (moments.size - 1).coerceAtLeast(0).toFloat()
             }
         }, enabled = !busy) { Text("Restore") } }, dismissButton = { TextButton(onClick = { confirmMoment = false }) { Text("Cancel") } }) }
-    resolveLocal?.let { keepLocal -> AlertDialog(onDismissRequest = { resolveLocal = null }, title = { Text(if (keepLocal) "Keep the saved local version?" else "Use the current cloud version?") },
-        text = { Text(if (keepLocal) "The saved local file, or its deletion, becomes the current cloud version. Unsaved editor text is not included. Cloud history remains available."
-            else "The latest cloud version, or its deletion, is applied locally. A verified recovery copy is kept before changing an existing file.") },
-        confirmButton = { TextButton(onClick = {
-            val file = selected ?: return@TextButton
-            resolveLocal = null
-            run { CloudSyncManager.resolve(context, file.path, keepLocal); selected = null; files = emptyList() }
-        }, enabled = !busy) { Text("Confirm choice") } }, dismissButton = { TextButton(onClick = { resolveLocal = null }) { Text("Cancel") } }) }
+    if (resolveAll) ResolveAllDialog(status?.conflictFiles.orEmpty(), onChoose = { choice ->
+        resolveAll = false
+        // Each choice is for the cloud version the last sync saw. A note with a newer one since, or open in the editor, still waits.
+        val waiting = status?.conflictFiles.orEmpty()
+        run {
+            // Once started it finishes, also when the screen turns meanwhile.
+            val result = withContext(kotlinx.coroutines.NonCancellable) { CloudSyncManager.resolve(context, waiting, choice) }
+            if (result.left.isNotEmpty()) throw CloudSyncException("${result.resolved.size} settled. ${if (result.left.size == 1) "1 note" else "${result.left.size} notes"} changed again meanwhile, " +
+                "or ${if (result.left.size == 1) "is" else "are"} open in the editor, and still ${if (result.left.size == 1) "waits" else "wait"}: tap Resolve now to compare.")
+        }
+    }, onDismiss = { resolveAll = false })
 }
 
 private data class MomentEntry(val id: String, val path: String, val preview: String?)
@@ -676,7 +674,7 @@ private fun VersionDiff(lines: List<CloudVersionDiff.Line>?) {
 
 private data class TimeMoment(val at: String, val then: List<CloudMomentFile>, val files: List<MomentEntry>, val trashed: Int, val locked: Int, val cleared: Int)
 
-private fun momentLabel(at: String): String = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(at))
+internal fun momentLabel(at: String): String = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(at))
 private fun dayLabel(at: String?): String = at?.let { runCatching { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(it)) }.getOrNull() } ?: "soon"
 
 private val APP_NAMES = mapOf("android" to "Android app", "web" to "web app", "obsidian" to "Obsidian", "joplin" to "Joplin", "clipper" to "Web Clipper", "mcp" to "AI agent")

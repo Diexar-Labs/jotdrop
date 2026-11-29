@@ -249,7 +249,7 @@ test('a free cloud at its limit: a page that greeted or is quiet makes room, one
   assert.equal(revoked(cloud, greeted.credentials.deviceId), false);
 });
 
-test('signing yourself out as the only device: a page session and a web browser with an account may, the rest may not', async (t) => {
+test('signing yourself out as the only device: a page session and any device of a cloud with an account may, the rest may not', async (t) => {
   const cloud = await fixture(t);
   const { client: phone } = await cloud.create();
   const browser = await cloud.pair(phone);
@@ -261,10 +261,15 @@ test('signing yourself out as the only device: a page session and a web browser 
 
   const web = await signUp(cloud, 'wendy');
   assert.equal((await as(cloud, web.client, 'web', `/devices/${web.client.credentials.deviceId}`, 'DELETE')).status, 200);
+  assert.equal(revoked(cloud, web.client.credentials.deviceId), true);
   const android = await signUp(cloud, 'andy');
-  assert.equal((await as(cloud, android.client, 'android', `/devices/${android.client.credentials.deviceId}`, 'DELETE')).status, 409);
+  assert.equal((await as(cloud, android.client, 'android', `/devices/${android.client.credentials.deviceId}`, 'DELETE')).status, 200);
+  assert.equal(revoked(cloud, android.client.credentials.deviceId), true);
   const { client: alone } = await cloud.create();
   assert.equal((await as(cloud, alone, 'web', `/devices/${alone.credentials.deviceId}`, 'DELETE')).status, 409);
+  const { client: aloneAndroid } = await cloud.create();
+  assert.equal((await as(cloud, aloneAndroid, 'android', `/devices/${aloneAndroid.credentials.deviceId}`, 'DELETE')).status, 409);
+  assert.equal(revoked(cloud, aloneAndroid.credentials.deviceId), false);
 });
 
 test('a page session that ends gives its sync place to the next device, as signing it out does', async (t) => {

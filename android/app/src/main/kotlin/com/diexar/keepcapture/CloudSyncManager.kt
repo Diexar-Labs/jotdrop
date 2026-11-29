@@ -31,10 +31,25 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class CloudSyncStatus(val connected: Boolean, val enabled: Boolean, val server: String, val vaultId: String,
     val localVault: String?, val lastSynced: String?, val message: String, val conflicts: Int, val oldUpload: Boolean = false, val conflictPaths: List<String> = emptyList(),
-    val plan: CloudSyncPlan? = null)
+    val plan: CloudSyncPlan? = null,
+    /** The files changed in two places as the last sync left them, with what a choice needs to know. */
+    val conflictFiles: List<CloudSyncConflict> = emptyList())
 class CloudSyncException(message: String) : Exception(message)
+/**
+ * What a choice did: [resolved] files are settled, [applied] of them by this choice itself (the others needed none any
+ * more); [left] changed since the choice was offered, or are open in an editor, and still wait for one.
+ */
+data class CloudResolveResult(val resolved: List<String>, val left: List<String>, val applied: List<String> = emptyList())
 /** A cloud file without its content, for the Files tab. */
 data class CloudListedFile(val id: String, val path: String, val revision: Int, val deleted: Boolean)
+/**
+ * Both versions of a file changed in two places, as they are now. [conflict] is what was read, and so what a choice is
+ * for. A side's text is null when that side deleted the file, and for a file that is not a note or is too long to show
+ * here: then only its size is known. [lines]: the two texts compared, or null when one is missing or they are too long
+ * to compare line by line. [phoneSaved] in milliseconds, [cloudSaved] as the cloud gives it.
+ */
+class CloudComparison(val conflict: CloudSyncConflict, val phone: String?, val phoneSize: Long?, val phoneSaved: Long?,
+    val cloud: String?, val cloudSize: Long?, val cloudSaved: String?, val lines: List<CloudVersionDiff.Line>?)
 
 object CloudSyncManager {
     private val mutex = Mutex()
@@ -76,8 +91,12 @@ object CloudSyncManager {
             credentials?.url.orEmpty(), credentials?.vaultId.orEmpty(), Storage.getVaultUri(context)?.toString(),
             settings.optString("lastSynced").takeIf { it.isNotBlank() }, settings.optString("message", "Cloud sync is off. Local notes remain available."), settings.optInt("conflicts"),
             credentials != null && runCatching { oldUploadScopes(store, CloudClient(credentials), CloudVaultAdapter.binding(context)).isNotEmpty() }.getOrDefault(false),
-            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings))
+            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings), storedConflicts(settings))
     }
+
+    private fun storedConflicts(settings: JSONObject): List<CloudSyncConflict> = settings.optJSONArray("conflictFiles")?.let { files ->
+        List(files.length()) { index -> files.getJSONObject(index).let { CloudSyncConflict(it.getString("path"), it.getInt("revision"), it.getBoolean("cloudDeleted"), it.getBoolean("onPhone")) } }
+    }.orEmpty()
 
     /** plan.sync as the last sync saw it, for the line on the board; null when sync is off or everything syncs. */
     fun syncPlan(context: Context): CloudSyncPlan? {
@@ -232,10 +251,15 @@ object CloudSyncManager {
         WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
     }
 
-    suspend fun disconnect(context: Context, message: String = "Disconnected. Local notes, conflicts and recovery copies were kept.") {
+    /**
+     * Stops sync and forgets the keys; the notes stay. With [signOut] (the Disconnect button) the phone then also leaves the
+     * cloud's device list, after it is disconnected here, so a lost connection never keeps it half signed out (ontwerp A6, part 4, point 5).
+     * Returns what happened, for the person; without [signOut] that is [message].
+     */
+    suspend fun disconnect(context: Context, message: String = "Disconnected. Local notes, conflicts and recovery copies were kept.", signOut: Boolean = false): String {
         pauseRequested.set(true)
         cancel(context)
-        serialized {
+        return serialized {
         val store = CloudPreviewStore(context)
         val client = client(context)
         if (client != null && store.hasUploads(client.credentials.deviceId)) {
@@ -252,6 +276,21 @@ object CloudSyncManager {
         store.saveSettings(settings)
         store.disconnect()
         cancel(context)
+        if (!signOut || client == null) return@serialized message
+        val left = try {
+            client.signOut(); "This phone is off the cloud's device list."
+        } catch (error: CloudRequestException) {
+            when (error.status) {
+                401 -> "This phone was already signed out of the cloud."
+                // An older server answers 409 for the last device of a cloud with an account too.
+                409 -> "This phone stays on the cloud's device list, because the cloud keeps its last device."
+                else -> null
+            }
+        } catch (_: Exception) { null }
+        val said = (left ?: "The cloud could not be reached, so this phone may still be on its device list. Remove it there from another device.") +
+            " Local notes, conflicts and recovery copies were kept."
+        store.saveSettings(settings.put("message", "Disconnected. $said"))
+        said
         }
     }
 
@@ -331,39 +370,64 @@ object CloudSyncManager {
         return requireNotNull(finishUpload(store, scope, client, state, checkActive, bytes, holder = holder))
     }
 
-    suspend fun resolve(context: Context, path: String, keepLocal: Boolean) {
-        serialized {
-            CloudSyncEngine.path(path)
-            val store = CloudPreviewStore(context)
-            val settings = store.settings()
-            check(settings.optBoolean("enabled")) { "Enable cloud sync before resolving conflicts" }
-            val client = requireNotNull(client(context))
-            val initial = CloudVaultAdapter(context)
-            check(settings.optString("binding") == initial.binding) { "Local vault settings changed" }
-            val scope = scope(client, initial.binding)
-            val state = store.syncState(scope) ?: JSONObject()
-            check(!state.has("pending")) { "Recover the interrupted local write before resolving conflicts" }
-            check(store.upload(scope, client.credentials.deviceId) == null) { "Run sync to resume or recover the interrupted encrypted upload before resolving conflicts" }
-            val coroutine = currentCoroutineContext()
-            val checkActive = {
-                coroutine.ensureActive()
-                check(!pauseRequested.get()) { "Cloud sync paused. Local files and encrypted uploads were kept." }
-                initial.validateBinding()
-            }
-            val adapter = CloudVaultAdapter(context, { name, original, replacement ->
-                state.put("pending", JSONObject().put("path", name).put("original", original.orEmpty()).put("replacement", replacement.orEmpty()))
-                store.saveSyncState(scope, state)
-            }, { state.remove("pending"); store.saveSyncState(scope, state) })
-            val bytes = if (path in adapter.list()) adapter.read(path) else null
-            val remote = client.read(CloudCrypto.objectId(client.credentials.vaultKey, path))
-            if (keepLocal) {
-                if (bytes == null) { if (!remote.deleted) client.remove(remote.id, remote.revision) }
-                else if (remote.deleted || !bytes.contentEquals(remote.bytes)) writeUpload(store, scope, client, state, path, bytes, remote.revision, checkActive)
-            } else {
-                if (!adapter.compareAndSet(path, bytes, if (remote.deleted) null else remote.bytes)) throw CloudSyncException("The local file changed or is open in an editor. Close it and compare again")
-            }
-        }
-        sync(context)
+    /**
+     * The files changed in two places as the last sync left them, for the notes list: only while this phone syncs,
+     * because a choice runs as a sync. Without that a conflict copy is a file like any other.
+     */
+    fun conflicts(context: Context): List<CloudSyncConflict> {
+        val store = CloudPreviewStore(context)
+        val settings = store.settings()
+        return if (settings.optBoolean("enabled") && store.credentials() != null) storedConflicts(settings) else emptyList()
+    }
+
+    /**
+     * The conflict a conflict copy's file stands for: its note is among [waiting], for the cloud version this copy holds.
+     * Null for any other file: a group's copy, and an older copy of a note that waits on a newer version by now.
+     */
+    fun conflictOfCopy(context: Context, copy: Uri, waiting: List<CloudSyncConflict>): CloudSyncConflict? {
+        if (waiting.isEmpty()) return null
+        val path = CloudListLinks.cloudPath(context, copy, allowPreserved = true) ?: return null
+        val original = CloudSyncEngine.conflictOriginal(path) ?: return null
+        return waiting.firstOrNull { it.path == original && it.revision == CloudSyncEngine.conflictRevision(path) }
+    }
+
+    /**
+     * Both versions of [path] as they are now, read for the comparison. The choice made there is for the cloud version
+     * read here and, where the text of this phone's file was read too, for that text.
+     */
+    suspend fun compare(context: Context, path: String): CloudComparison = withContext(Dispatchers.IO) {
+        require(!CloudSyncEngine.isSpacePath(CloudSyncEngine.path(path))) { "A shared group's note is not compared here" }
+        val client = client(context) ?: throw CloudSyncException("Pair this device first")
+        // Text only for a note, and up to the size that also merges; anything else is told by its size, without reading it into memory.
+        val shown = if (path.startsWith("notes/")) CloudSyncEngine.MERGE_BYTES else 0
+        val here = CloudVaultAdapter(context).current(path, shown)
+        val id = CloudCrypto.objectId(client.credentials.vaultKey, path)
+        val manifest = client.manifestOrNull(id) ?: throw CloudSyncException("${path.substringAfterLast('/')} is no longer in the cloud. Sync again.")
+        // Only for the line that says when the cloud got this version: without it the comparison still shows.
+        val saved = runCatching {
+            val versions = client.history(id).getJSONArray("versions")
+            (0 until versions.length()).map(versions::getJSONObject).firstOrNull { it.optInt("revision") == manifest.revision }?.text("updatedAt")
+        }.getOrNull()
+        val mine = here?.bytes?.takeIf { shown > 0 }
+        val theirs = if (shown == 0 || manifest.deleted || manifest.size > shown) null else client.readPieces(manifest)
+        val phone = mine?.let { String(it, Charsets.UTF_8) }
+        val cloud = theirs?.let { String(it, Charsets.UTF_8) }
+        CloudComparison(CloudSyncConflict(path, manifest.revision, manifest.deleted, here != null, mine?.let(CloudSyncEngine::hash)), phone, here?.size, here?.saved?.takeIf { it > 0 },
+            cloud, manifest.size.toLong().takeIf { !manifest.deleted }, saved, if (phone != null && cloud != null) CloudVersionDiff.lines(phone, cloud) else null)
+    }
+
+    /**
+     * The person's choice for files changed in two places, each as the last sync or the comparison showed it: this
+     * phone's version, the cloud's, or both. One file, or all of them at once ("Resolve all"). The choice runs as a
+     * sync, so everything a sync guards holds here too. A file that is in no conflict (any more) only loses its copies.
+     */
+    suspend fun resolve(context: Context, conflicts: List<CloudSyncConflict>, choice: CloudSyncChoice): CloudResolveResult {
+        // Comparing looks in the own cloud; choosing a side for a group's note there would remove it for everyone.
+        for (conflict in conflicts) require(!CloudSyncEngine.isSpacePath(CloudSyncEngine.path(conflict.path))) { "A shared group's note is not compared here" }
+        val report = syncWith(context, true, conflicts.associate { it.path to CloudSyncDecision(choice, it.revision, it.onPhone, it.phoneHash) })
+            ?: throw CloudSyncException(withContext(Dispatchers.IO) { CloudPreviewStore(context).settings().optString("message", "Sync is on hold on this phone.") })
+        val (left, resolved) = conflicts.map { it.path }.distinct().partition { it in report.conflictPaths }
+        return CloudResolveResult(resolved, left, resolved.filter { it in report.decidedPaths })
     }
 
     /**
@@ -672,7 +736,10 @@ object CloudSyncManager {
      * [check]: asked by the person (opening the app, Check again, Sync now). On hold (sync on hold above the plan's devices)
      * this phone stops trying: it asks /status only then or 30 minutes after the last time, and sends nothing else.
      */
-    suspend fun sync(context: Context, check: Boolean = false) = serialized {
+    suspend fun sync(context: Context, check: Boolean = false) { syncWith(context, check, emptyMap()) }
+
+    /** The sync itself, with the person's choices for files changed in two places ([resolve]). Null when this phone is on hold and nothing ran. */
+    private suspend fun syncWith(context: Context, check: Boolean, decisions: Map<String, CloudSyncDecision>): CloudSyncReport? = serialized {
         val coroutine = currentCoroutineContext()
         val checkActive = {
             coroutine.ensureActive()
@@ -683,7 +750,7 @@ object CloudSyncManager {
         val settings = store.settings()
         if (!settings.optBoolean("enabled")) throw CloudSyncException("Enable cloud sync first")
         val client = client(context) ?: throw CloudSyncException("Pair this device first")
-        if (!CloudSyncHold.mayAsk(check, CloudSyncHold.onHold(storedPlan(settings)), settings.optLong("holdCheckedAt"), System.currentTimeMillis())) return@serialized
+        if (!CloudSyncHold.mayAsk(check, CloudSyncHold.onHold(storedPlan(settings)), settings.optLong("holdCheckedAt"), System.currentTimeMillis())) return@serialized null
         val startedAt = System.nanoTime()
         var phase = CloudDiagnostics.Phase.VAULT_VALIDATION
         try {
@@ -710,7 +777,7 @@ object CloudSyncManager {
             // whether sealed mail waits (Mail to JotDrop).
             val cloudStatus = client.call("/status")
             val plan = syncPlanOf(cloudStatus)?.let { if (it.state == "ending") it.copy(goingOnHold = goingOnHold(client)) else it }
-            if (CloudSyncHold.onHold(plan)) { hold(store, settings, plan!!); return@serialized }
+            if (CloudSyncHold.onHold(plan)) { hold(store, settings, plan!!); return@serialized null }
             val before = settings.toString()
             keepPlan(settings, plan)
             if (settings.toString() != before) { store.saveSettings(settings); changed.value++ }
@@ -801,8 +868,8 @@ object CloudSyncManager {
                 }
             }
             phase = CloudDiagnostics.Phase.RECONCILE
-            fun engine(): CloudSyncReport = try {
-                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes) { values ->
+            fun engine(choices: Map<String, CloudSyncDecision> = emptyMap()): CloudSyncReport = try {
+                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices) { values ->
                     phase = CloudDiagnostics.Phase.STATE_SAVE
                     val next = JSONObject()
                     for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
@@ -815,7 +882,9 @@ object CloudSyncManager {
             } finally {
                 runCatching { saveIndex(store, client, index); saveSeen(store, scope, seen) }
             }
-            val report = engine()
+            // A choice counts once. The second run below must not give up what a list link just wrote into a note for the
+            // cloud's version again.
+            val report = engine(decisions)
             // Live list links: what guests ticked goes into the notes and up in this same run, and the check after that
             // moves the base and writes the notes' own ticks to the links.
             if (checkListLinks(client, adapter, tracked, checkActive)) {
@@ -823,13 +892,18 @@ object CloudSyncManager {
                 report.uploaded += again.uploaded
                 report.downloaded += again.downloaded
                 report.deleted += again.deleted
-                report.conflicts += again.conflicts
+                // The second run looked at every file again: its conflicts are the ones that are left, not more of them.
+                report.conflicts = again.conflicts
+                report.conflictPaths.clear()
                 report.conflictPaths += again.conflictPaths
+                report.conflictFiles.clear()
+                report.conflictFiles += again.conflictFiles
                 report.uploadedPaths += again.uploadedPaths
                 checkListLinks(client, adapter, tracked, checkActive)
             }
             phase = CloudDiagnostics.Phase.STATE_SAVE
             settings.put("lastSynced", Instant.now().toString()).put("conflicts", report.conflicts).put("conflictPaths", JSONArray(report.conflictPaths))
+                .put("conflictFiles", JSONArray(report.conflictFiles.map { JSONObject().put("path", it.path).put("revision", it.revision).put("cloudDeleted", it.cloudDeleted).put("onPhone", it.onPhone) }))
                 .put("message", "Uploaded ${report.uploaded}, downloaded ${report.downloaded}, deleted ${report.deleted}. " +
                     (if (report.conflicts > 0) "${if (report.conflicts == 1) "1 note was" else "${report.conflicts} notes were"} changed in two places. Both versions are kept: tap Resolve now." else "Sync complete. Recovery copies remain local.") +
                     report.skipped.takeIf { it.isNotEmpty() }?.let { big ->
@@ -857,12 +931,13 @@ object CloudSyncManager {
                 store.saveSettings(settings)
                 changed.value++
             }
+            report
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             // The pause started after the status above: not a failure, this phone stops trying until it may sync again.
             if (error is CloudRequestException && CloudSyncHold.refused(error.status, error.code)) {
                 hold(store, settings, storedPlan(settings)?.takeIf(CloudSyncHold::onHold) ?: CloudSyncHold.REFUSED)
-                return@serialized
+                return@serialized null
             }
             Log.w("JotDropCloud", CloudDiagnostics.failure(error, phase, (System.nanoTime() - startedAt) / 1_000_000))
             val message = when (error) {

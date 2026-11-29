@@ -193,6 +193,18 @@ class CloudVaultAdapter(
         }
     }
 
+    /** A file as it is here now: [bytes] only when it is at most the asked size. */
+    class Current(val bytes: ByteArray?, val size: Long, val saved: Long)
+
+    /** The file as it is here now and when it was saved, or null when it is not here: for comparing a file changed in two places. Its content comes along up to [maxBytes]. */
+    fun current(path: String, maxBytes: Int): Current? = runBlocking {
+        Storage.noteWriteMutex.withLock {
+            synchronized(Storage.cloudFileLock) {
+                find(path)?.let { file -> file.length().let { size -> Current(if (size <= maxBytes) read(file) else null, size, file.lastModified()) } }
+            }
+        }
+    }
+
     private fun writeNew(path: String, bytes: ByteArray): DocumentFile {
         val mapped = localPath(path)
         val parent = folder(mapped.substringBeforeLast('/'), true) ?: error("Local folder is unavailable")
@@ -235,7 +247,26 @@ class CloudVaultAdapter(
         }
     }
 
-    override fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean = runBlocking {
+    /**
+     * A copy leaves the notes for the trash, verified there before it goes here. A copy never syncs, so it stays on
+     * this phone. One that is in the trash already stays as it is.
+     */
+    private fun trash(file: DocumentFile, name: String, from: String) {
+        if (from == "notes/Trash") return
+        val bytes = read(file)
+        val target = "notes/Trash/$name"
+        val old = find(target)
+        if (old == null) writeNew(target, bytes)
+        else if (!read(old).contentEquals(bytes)) writeNew(copyName(target, "-${UUID.randomUUID()}"), bytes)
+        check(file.delete()) { "Local deletion failed. The copy was kept" }
+    }
+
+    override fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean = change(path, expected, replacement, false)
+
+    override fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean = change(path, expected, replacement, true)
+
+    /** [keep]: what was there is a version the person gave up and no cloud has; its recovery copy stays, for a note in the trash. */
+    private fun change(path: String, expected: ByteArray?, replacement: ByteArray?, keep: Boolean): Boolean = runBlocking {
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) {
             validate()
@@ -252,8 +283,28 @@ class CloudVaultAdapter(
             else files.forEach { write(it, replacement) }
             afterMutation()
             // The change is verified and no longer pending, so the copy has nothing left to guard; left behind, it shows as a duplicate note.
-            copy?.delete()
+            if (!keep) copy?.delete()
+            // Attachments have no trash: there the copy stays beside the file, where no screen shows it.
+            else if (path.startsWith("notes/")) copy?.let { trash(it, requireNotNull(it.name) { "Invalid local filename" }, path.substringBeforeLast('/')) }
             true
+            }
+        }
+    }
+
+    override fun settle(path: String, kept: ByteArray?): Unit = runBlocking {
+        Storage.noteWriteMutex.withLock {
+            synchronized(Storage.cloudFileLock) {
+            validate()
+            val parent = path.substringBeforeLast('/')
+            val places = listOf(localPath(path)) + if (path.startsWith("attachments/")) listOf("$legacyAssets/${path.removePrefix("attachments/")}") else emptyList()
+            for (place in places.map { it.substringBeforeLast('/') }.distinct()) {
+                for (child in folder(place, false)?.let(::children).orEmpty()) {
+                    // A copy open in an editor stays: the editor would save into a file that is gone.
+                    if (child.directory || CloudSyncEngine.conflictOriginal("$parent/${child.name}") != path || CloudSyncManager.isEditing(child.file.uri)) continue
+                    if (kept != null && read(child.file).contentEquals(kept)) check(child.file.delete()) { "Local deletion failed. The copy was kept" }
+                    else if (path.startsWith("notes/")) trash(child.file, child.name, parent)
+                }
+            }
             }
         }
     }

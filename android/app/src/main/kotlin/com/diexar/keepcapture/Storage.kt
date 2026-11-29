@@ -1681,8 +1681,8 @@ object Storage {
      * Verifies target output exists and matches source content BEFORE deleting
      * the source. If verification fails, source is retained and failure returned.
      */
-    private fun moveNoteToFolder(context: Context, uri: Uri, folder: NoteFolder): Result<Unit> =
-        moveNoteToPath(context, uri, folderPath(context, folder), keepSource = false, unique = true)
+    private fun moveNoteToFolder(context: Context, uri: Uri, folder: NoteFolder, ownName: Boolean = false): Result<Unit> =
+        moveNoteToPath(context, uri, folderPath(context, folder), keepSource = false, unique = true, ownName = ownName)
 
     /**
      * Verplaats of kopieer een notitie naar een gewone map in de vault, zoals
@@ -1693,7 +1693,8 @@ object Storage {
     fun moveNoteToVaultFolder(context: Context, uri: Uri, folderPath: String, copy: Boolean): Result<Unit> =
         moveNoteToPath(context, uri, folderPath, keepSource = copy, unique = false)
 
-    private fun moveNoteToPath(context: Context, uri: Uri, folderPath: String, keepSource: Boolean, unique: Boolean): Result<Unit> {
+    /** [ownName]: a conflict or recovery copy gets the name of a note of its own ([CloudSyncEngine.ownName]); any other note keeps its name. */
+    private fun moveNoteToPath(context: Context, uri: Uri, folderPath: String, keepSource: Boolean, unique: Boolean, ownName: Boolean = false): Result<Unit> {
         synchronized(cloudFileLock) {
         val content = readNote(context, uri).getOrElse { return Result.failure(it) }
 
@@ -1712,7 +1713,8 @@ object Storage {
         if (!unique && targetFolder.findFile(filename) != null) {
             return Result.failure(IllegalStateException(context.getString(R.string.error_target_exists)))
         }
-        val targetName = if (unique) uniqueFilename(targetFolder, filename) else filename
+        val targetName = if (ownName && CloudSyncEngine.ownName(filename, 1) != null) generateSequence(1) { it + 1 }.map { CloudSyncEngine.ownName(filename, it)!! }.first { targetFolder.findFile(it) == null }
+            else if (unique) uniqueFilename(targetFolder, filename) else filename
         val newFile = targetFolder.createFile("text/markdown", targetName)
             ?: return Result.failure(IllegalStateException("Bestand kon niet worden aangemaakt in doelmap."))
 
@@ -1759,8 +1761,14 @@ object Storage {
         return moveNoteToFolder(context, uri, NoteFolder.TRASH)
     }
 
+    /**
+     * From the trash a conflict copy or a version this phone gave up comes back as a note of its own, "Plan (cloud version)"
+     * or "Plan (phone version)": under its copy name it would never sync, a note only on this phone that looks like any other.
+     * From the archive a copy keeps its name, next to nothing as before: there its note can still wait for a choice.
+     */
     fun restoreNote(context: Context, uri: Uri): Result<Unit> {
-        return moveNoteToFolder(context, uri, NoteFolder.NOTES)
+        val copy = uri.toString().let { it.contains(".cloud-conflict-") || it.contains(".cloud-recovery-") }
+        return moveNoteToFolder(context, uri, NoteFolder.NOTES, ownName = copy && runCatching { isInFolder(context, uri, NoteFolder.TRASH) }.getOrDefault(false))
     }
 
     /**

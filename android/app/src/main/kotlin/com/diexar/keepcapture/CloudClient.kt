@@ -287,6 +287,10 @@ class CloudClient(val credentials: CloudCredentials) {
         require(validId(id) && id != credentials.deviceId) { "Use another device to revoke this device" }
         call("/devices/$id", "DELETE")
     }
+    /** Takes this device off the cloud's device list (Disconnect). The server keeps the only device of a cloud without an account (409). */
+    fun signOut() {
+        call("/devices/${credentials.deviceId}", "DELETE")
+    }
     fun makePairing(deviceName: String): Pair<String, String> {
         require(deviceName.isNotBlank() && deviceName.length <= 80 && deviceName.none { it.code < 32 }) { "Enter a device name of 1 to 80 characters" }
         val token = CloudCrypto.token()
