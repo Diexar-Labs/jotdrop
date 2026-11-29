@@ -620,21 +620,26 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   function devicesAtLimit(vaultId, replaceDeviceId) {
     endSessions(vaultId);
     if (isPlus(vaultId)) return [];
+    // A cloud with a device promise signs in up to its promise again, also after signing one out (Eric, 29 Nov 2026).
+    const limit = syncLimit(vaultId);
     const active = () => all('SELECT id,name,lastSeenAt FROM devices WHERE vaultId=? AND revoked=0 ORDER BY lastSeenAt', vaultId);
     let devices = active();
-    if (devices.length >= freeDeviceLimit && !devices.some((device) => device.id === replaceDeviceId)) {
+    if (devices.length >= limit && !devices.some((device) => device.id === replaceDeviceId)) {
       const spare = all('SELECT d.id,d.vaultId,d.keepSync,d.revoked FROM page_sessions s JOIN devices d ON d.id=s.deviceId WHERE d.vaultId=? AND d.revoked=0 AND (s.deadline IS NOT NULL OR d.lastSeenAt<?) ORDER BY d.lastSeenAt', vaultId, new Date(clock() - SESSION_QUIET).toISOString());
-      for (const device of spare.slice(0, devices.length - freeDeviceLimit + 1)) signOut(device);
+      for (const device of spare.slice(0, devices.length - limit + 1)) signOut(device);
       devices = active();
     }
-    return devices.length >= freeDeviceLimit ? devices : [];
+    return devices.length >= limit ? devices : [];
   }
   // A refusal that JotDrop Plus or the family plan lifts. The kind is counted for the dashboard and never sent.
   const planLimit = (kind, vaultId, status, message, extra = { code: 'plus-required' }) => { throw Object.assign(new Error(message), { status, extra, limit: { kind, vaultId } }); };
   const storageFull = (vaultId) => isPlus(vaultId) ? fail(507, 'Cloud storage is full. Your local files remain available.', { code: 'storage-full' }) : planLimit('storage', vaultId, 507, 'Cloud storage is full. Your local files remain available.', { code: 'storage-full' });
   // The sleeping switch JOTDROP_CLOUD_MCP_PLUS_ONLY: when on, jotdrop-mcp (an AI agent's device) needs Plus. Off by default.
   const requireMcpPlus = (client, vaultId) => { if (mcpPlusOnly && client?.app === 'mcp' && !isPlus(vaultId)) planLimit('mcp', vaultId, 403, 'JotDrop MCP needs JotDrop Plus.'); };
-  const deviceLimitReached = (vaultId, devices) => planLimit('devices', vaultId, 403, `The free plan includes ${freeDeviceLimit} devices. Sign out one of them, or try JotDrop Plus.`, { code: 'device-limit', deviceLimit: freeDeviceLimit, devices });
+  const deviceLimitReached = (vaultId, devices) => {
+    const limit = syncLimit(vaultId);
+    planLimit('devices', vaultId, 403, `${limit === freeDeviceLimit ? 'The free plan' : 'Your plan'} includes ${limit} devices. Sign out one of them, or try JotDrop Plus.`, { code: 'device-limit', deviceLimit: limit, devices });
+  };
   // Who already counted this week stays in memory only, so the database never links a limit to an account.
   let limitWeek = { start: 0, seen: new Set() };
   const weekStart = (time) => { const days = Math.floor(time / DAY); return (days - (days + 3) % 7) * DAY; };
