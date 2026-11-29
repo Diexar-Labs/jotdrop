@@ -33,8 +33,18 @@ data class CloudSyncStatus(val connected: Boolean, val enabled: Boolean, val ser
     val localVault: String?, val lastSynced: String?, val message: String, val conflicts: Int, val oldUpload: Boolean = false, val conflictPaths: List<String> = emptyList(),
     val plan: CloudSyncPlan? = null,
     /** The files changed in two places as the last sync left them, with what a choice needs to know. */
-    val conflictFiles: List<CloudSyncConflict> = emptyList())
+    val conflictFiles: List<CloudSyncConflict> = emptyList(),
+    /** The files gone from this phone that the last sync left in the cloud until the person answers. */
+    val missing: List<CloudMissingList> = emptyList())
 class CloudSyncException(message: String) : Exception(message)
+/**
+ * Files gone from this phone that the last sync left in the cloud because they were many ([CloudSyncEngine.asksFirst],
+ * design A10): they wait there for the person's answer. [space] and [group]: the shared group they are in, its id and
+ * its name; null for the own notes. [folderGone]: the notes folder itself was not there.
+ */
+data class CloudMissingList(val files: List<CloudSyncMissing>, val folderGone: Boolean = false, val space: String? = null, val group: String? = null)
+/** What an answer did: the files it was [applied] to, and how many of the files shown still wait ([left]). */
+data class CloudMissingResult(val applied: List<CloudSyncMissing>, val left: Int)
 /**
  * What a choice did: [resolved] files are settled, [applied] of them by this choice itself (the others needed none any
  * more); [left] changed since the choice was offered, or are open in an editor, and still wait for one.
@@ -87,16 +97,66 @@ object CloudSyncManager {
         val store = CloudPreviewStore(context)
         val credentials = store.credentials()
         val settings = store.settings()
-        return CloudSyncStatus(credentials != null, settings.optBoolean("enabled") && credentials != null,
+        val enabled = settings.optBoolean("enabled") && credentials != null
+        return CloudSyncStatus(credentials != null, enabled,
             credentials?.url.orEmpty(), credentials?.vaultId.orEmpty(), Storage.getVaultUri(context)?.toString(),
             settings.optString("lastSynced").takeIf { it.isNotBlank() }, settings.optString("message", "Cloud sync is off. Local notes remain available."), settings.optInt("conflicts"),
             credentials != null && runCatching { oldUploadScopes(store, CloudClient(credentials), CloudVaultAdapter.binding(context)).isNotEmpty() }.getOrDefault(false),
-            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings), storedConflicts(settings))
+            settings.optJSONArray("conflictPaths")?.let { paths -> List(paths.length()) { paths.getString(it) } }.orEmpty(), storedPlan(settings), storedConflicts(settings),
+            if (enabled) runCatching { storedMissing(store, settings) }.getOrDefault(emptyList()) else emptyList())
     }
 
     private fun storedConflicts(settings: JSONObject): List<CloudSyncConflict> = settings.optJSONArray("conflictFiles")?.let { files ->
         List(files.length()) { index -> files.getJSONObject(index).let { CloudSyncConflict(it.getString("path"), it.getInt("revision"), it.getBoolean("cloudDeleted"), it.getBoolean("onPhone")) } }
     }.orEmpty()
+
+    private fun missingJson(files: List<CloudSyncMissing>): JSONArray = JSONArray(files.map { JSONObject().put("path", it.path).put("revision", it.revision) })
+    private fun missingOf(files: JSONArray?): List<CloudSyncMissing> = files?.let { List(it.length()) { index -> it.getJSONObject(index).let { file -> CloudSyncMissing(file.getString("path"), file.getInt("revision")) } } }.orEmpty()
+
+    /** The files that wait for an answer as the last sync left them: the own notes first, then each shared group that is on this phone. */
+    private fun storedMissing(store: CloudPreviewStore, settings: JSONObject): List<CloudMissingList> {
+        val own = missingOf(settings.optJSONArray("missingFiles")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, settings.optBoolean("missingFolder")) }
+        val spaces = store.spaces()
+        return listOfNotNull(own) + spaces.keys().asSequence().toList().mapNotNull { id ->
+            val space = spaces.optJSONObject(id)?.takeIf { it.optString("key").isNotEmpty() && !it.optBoolean("gone") && !it.optBoolean("frozen") }
+            missingOf(space?.optJSONArray("missing")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, space = id, group = space?.optString("name").orEmpty()) }
+        }
+    }
+
+    /**
+     * The files gone from this phone that the last sync left in the cloud, for the card in the notes list: only while
+     * this phone syncs, because an answer runs as a sync.
+     */
+    fun missing(context: Context): List<CloudMissingList> {
+        val store = CloudPreviewStore(context)
+        val settings = store.settings()
+        return if (settings.optBoolean("enabled") && store.credentials() != null) storedMissing(store, settings) else emptyList()
+    }
+
+    /**
+     * The person's answer on its way through one sync. The sync of that folder (the own notes or the group) says what
+     * became of it: the paths it was [applied] to, and the files that wait when that sync is done ([waiting]).
+     */
+    private class MissingAnswer(val space: String?, val shown: List<CloudSyncMissing>, val restore: Boolean) {
+        var applied: Set<String>? = null
+        var waiting: List<CloudSyncMissing> = emptyList()
+        /** [report]: the engine run that carried the answer. A choice that ended as a conflict was not applied. */
+        fun took(report: CloudSyncReport) { applied = report.decidedPaths.toSet() - report.conflictPaths.toSet(); waiting = report.missing.toList() }
+    }
+
+    /**
+     * The person's answer for files a sync left in the cloud ([missing]): put them back on this phone, or delete them
+     * in the cloud too. It is for the files [shown] to the person, and of those only for the ones the last sync still
+     * asked about ([CloudMissing.answers]). The answer runs as a sync, so everything a sync guards holds here too.
+     */
+    suspend fun answerMissing(context: Context, shown: CloudMissingList, restore: Boolean): CloudMissingResult {
+        val answer = MissingAnswer(shown.space, shown.files, restore)
+        syncWith(context, true, emptyMap(), answer)
+            ?: throw CloudSyncException(withContext(Dispatchers.IO) { CloudPreviewStore(context).settings().optString("message", "Sync is on hold on this phone.") })
+        // A group that did not sync says so in the log only; part of the answer can be done already.
+        val applied = answer.applied ?: throw CloudSyncException("This did not finish. Sync again to see what is left to do.")
+        return CloudMissingResult(shown.files.filter { it.path in applied }, shown.files.count { it in answer.waiting })
+    }
 
     /** plan.sync as the last sync saw it, for the line on the board; null when sync is off or everything syncs. */
     fun syncPlan(context: Context): CloudSyncPlan? {
@@ -222,6 +282,10 @@ object CloudSyncManager {
             }
             settings.put("binding", adapter.binding)
         }
+        // Sync starts again, perhaps for another folder: the card of an earlier sync goes, and the next sync says what waits.
+        // The question itself stays, with the shared state of its folder (syncWith): turning sync off and on does not answer it.
+        settings.remove("missingFiles")
+        settings.remove("missingFolder")
         settings.put("enabled", enabled).put("message", if (enabled) "Ready to sync. Offline changes stay in your local vault until the next successful sync." else "Cloud sync paused. Local notes were kept.")
         store.saveSettings(settings)
         if (enabled) {
@@ -480,12 +544,12 @@ object CloudSyncManager {
      * Every shared space in its own folder, with its own state. Nothing here may stop the own vault's sync: a 401 means
      * this space, not this device, and a member's bad file is left out. Runs inside the sync's lock.
      */
-    private fun syncSpaces(context: Context, store: CloudPreviewStore, client: CloudClient, checkActive: () -> Unit) {
+    private fun syncSpaces(context: Context, store: CloudPreviewStore, client: CloudClient, checkActive: () -> Unit, answer: MissingAnswer?): List<String> {
         val known = store.spaces()
         val items = try { CloudSpaces.list(client) } catch (error: Exception) {
             // No account on this cloud has no spaces; anything else leaves what is known as it is.
             Log.i("JotDropCloud", "Shared spaces not read: ${error.javaClass.simpleName}")
-            return
+            return groupsSaid(store)
         }
         val listed = items.map { it.id }.toSet()
         for (item in items) {
@@ -514,7 +578,15 @@ object CloudSyncManager {
                 known.put(item.id, next)
                 store.saveSpaces(known)
                 if (item.frozen) rescueUnsent(context, store, client, item.id, key, checkActive)
-                else syncSpace(context, store, client, item.id, key, checkActive)
+                else {
+                    // Many notes of the group gone from this phone: they stay in the group and wait, like the own notes.
+                    val asked = missingOf(next.optJSONArray("missing"))
+                    val report = syncSpace(context, store, client, item.id, key, checkActive, asked, answer?.takeIf { it.space == item.id })
+                    if (report.missing != asked) {
+                        next.put("missing", missingJson(report.missing))
+                        store.saveSpaces(known)
+                    }
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 Log.w("JotDropCloud", "Shared space not synced: ${error.javaClass.simpleName}")
@@ -526,9 +598,18 @@ object CloudSyncManager {
         for (id in known.keys().asSequence().toList()) if (id !in listed) known.optJSONObject(id)?.let { if (it.optString("key").isEmpty()) known.remove(id) else known.put(id, it.put("gone", true)) }
         store.saveSpaces(known)
         changed.value++
+        return groupsSaid(store)
     }
 
-    private fun syncSpace(context: Context, store: CloudPreviewStore, own: CloudClient, spaceId: String, spaceKey: String, checkActive: () -> Unit) {
+    /**
+     * What the sync message says about each group whose missing notes wait for an answer, as stored (the same lists as
+     * the cards): also for a group that did not sync this time, so the message never says "complete" above such a card.
+     */
+    private fun groupsSaid(store: CloudPreviewStore): List<String> = storedMissing(store, JSONObject()).mapNotNull { CloudMissing.words(it.files, "", "", group = it.group)?.status }
+
+    /** [asked]: the group's files the last sync left in the cloud; [answer]: the person's answer for them, when this sync carries one. */
+    private fun syncSpace(context: Context, store: CloudPreviewStore, own: CloudClient, spaceId: String, spaceKey: String, checkActive: () -> Unit,
+        asked: List<CloudSyncMissing>, answer: MissingAnswer?): CloudSyncReport {
         val client = CloudSpaces.files(own, spaceId, spaceKey)
         val initial = CloudVaultAdapter(context, spaceId = spaceId)
         val scope = scope(client, initial.binding)
@@ -589,14 +670,17 @@ object CloudSyncManager {
                 catch (error: Exception) { if (error is CloudRequestException && error.status !in 400..499 || error is java.io.IOException) throw error else null }
             }
         }
-        try {
-            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes) { values ->
+        // After the state above started over for a folder that is gone, nothing is shared any more and no answer counts.
+        val choices = if (answer != null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
+        return try {
+            // A group whose folder is gone starts over above; here the flag only keeps an open question open.
+            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, folderMissing = CloudMissing.asksForAny(false, asked)) { values ->
                 val next = JSONObject()
                 for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
                 state.put("tracked", next)
                 store.saveSyncState(scope, state)
                 saveIndex(store, client, index)
-            }
+            }.also { answer?.took(it) }
         } finally { runCatching { saveIndex(store, client, index); saveSeen(store, scope, seen) } }
     }
 
@@ -738,8 +822,11 @@ object CloudSyncManager {
      */
     suspend fun sync(context: Context, check: Boolean = false) { syncWith(context, check, emptyMap()) }
 
-    /** The sync itself, with the person's choices for files changed in two places ([resolve]). Null when this phone is on hold and nothing ran. */
-    private suspend fun syncWith(context: Context, check: Boolean, decisions: Map<String, CloudSyncDecision>): CloudSyncReport? = serialized {
+    /**
+     * The sync itself, with the person's choices for files changed in two places ([resolve]) or their answer for files
+     * that are gone from this phone ([answerMissing]). Null when this phone is on hold and nothing ran.
+     */
+    private suspend fun syncWith(context: Context, check: Boolean, decisions: Map<String, CloudSyncDecision>, answer: MissingAnswer? = null): CloudSyncReport? = serialized {
         val coroutine = currentCoroutineContext()
         val checkActive = {
             coroutine.ensureActive()
@@ -868,8 +955,17 @@ object CloudSyncManager {
                 }
             }
             phase = CloudDiagnostics.Phase.RECONCILE
+            // What the last sync left in the cloud for the person to answer, and their answer when this sync carries one: only for those files.
+            // Read from the shared state of this folder, not from the settings (those hold the card's copy): a pause, or
+            // pairing this phone again, must not answer the question. The few that are left would be under the limit and go.
+            val asked = missingOf(state.optJSONArray("missing"))
+            val answered = if (answer != null && answer.space == null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
+            // The notes folder itself is gone, whatever took it: then one missing note is enough for the sync to ask first.
+            // The same while files still wait for an answer: nothing more goes without one.
+            var folderGone = false
             fun engine(choices: Map<String, CloudSyncDecision> = emptyMap()): CloudSyncReport = try {
-                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices) { values ->
+                folderGone = !adapter.hasFolder()
+                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, CloudMissing.asksForAny(folderGone, asked)) { values ->
                     phase = CloudDiagnostics.Phase.STATE_SAVE
                     val next = JSONObject()
                     for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
@@ -884,7 +980,8 @@ object CloudSyncManager {
             }
             // A choice counts once. The second run below must not give up what a list link just wrote into a note for the
             // cloud's version again.
-            val report = engine(decisions)
+            val report = engine(decisions + answered)
+            if (answer != null && answer.space == null) answer.took(report)
             // Live list links: what guests ticked goes into the notes and up in this same run, and the check after that
             // moves the base and writes the notes' own ticks to the links.
             if (checkListLinks(client, adapter, tracked, checkActive)) {
@@ -898,24 +995,43 @@ object CloudSyncManager {
                 report.conflictPaths += again.conflictPaths
                 report.conflictFiles.clear()
                 report.conflictFiles += again.conflictFiles
+                // The same for the files that are gone from this phone and wait for an answer.
+                report.missing.clear()
+                report.missing += again.missing
                 report.uploadedPaths += again.uploadedPaths
                 checkListLinks(client, adapter, tracked, checkActive)
             }
+            if (answer != null && answer.space == null) answer.waiting = report.missing.toList()
+            // Files that wait for an answer: the sync is not complete, and the message says what to do.
+            val waiting = CloudMissing.words(report.missing, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), folderGone)
+            // The same message once more after the groups: one of them can have notes that wait too.
+            fun said(groups: List<String> = emptyList()): String = "Uploaded ${report.uploaded}, downloaded ${report.downloaded}, deleted ${report.deleted}. " +
+                (listOfNotNull(if (report.conflicts > 0) "${if (report.conflicts == 1) "1 note was" else "${report.conflicts} notes were"} changed in two places. Both versions are kept: tap Resolve now." else null,
+                    waiting?.status) + groups).joinToString(" ").ifEmpty { "Sync complete. Recovery copies remain local." } +
+                report.skipped.takeIf { it.isNotEmpty() }?.let { big ->
+                    " ${if (big.size == 1) "1 file is" else "${big.size} files are"} larger than ${(maxFileBytes + 524288) / 1048576} MB, " +
+                        "${if (maxFileBytes < planMax) "this device's" else "your plan's"} maximum per file, and ${if (big.size == 1) "stays" else "stay"} only on this device: " +
+                        big.take(3).joinToString(", ") { it.substringAfterLast('/') } + (if (big.size > 3) " and ${big.size - 3} more." else ".")
+                }.orEmpty()
             phase = CloudDiagnostics.Phase.STATE_SAVE
+            if (asked != report.missing.toList()) {
+                if (report.missing.isEmpty()) state.remove("missing") else state.put("missing", missingJson(report.missing))
+                store.saveSyncState(scope, state)
+            }
             settings.put("lastSynced", Instant.now().toString()).put("conflicts", report.conflicts).put("conflictPaths", JSONArray(report.conflictPaths))
                 .put("conflictFiles", JSONArray(report.conflictFiles.map { JSONObject().put("path", it.path).put("revision", it.revision).put("cloudDeleted", it.cloudDeleted).put("onPhone", it.onPhone) }))
-                .put("message", "Uploaded ${report.uploaded}, downloaded ${report.downloaded}, deleted ${report.deleted}. " +
-                    (if (report.conflicts > 0) "${if (report.conflicts == 1) "1 note was" else "${report.conflicts} notes were"} changed in two places. Both versions are kept: tap Resolve now." else "Sync complete. Recovery copies remain local.") +
-                    report.skipped.takeIf { it.isNotEmpty() }?.let { big ->
-                        " ${if (big.size == 1) "1 file is" else "${big.size} files are"} larger than ${(maxFileBytes + 524288) / 1048576} MB, " +
-                            "${if (maxFileBytes < planMax) "this device's" else "your plan's"} maximum per file, and ${if (big.size == 1) "stays" else "stay"} only on this device: " +
-                            big.take(3).joinToString(", ") { it.substringAfterLast('/') } + (if (big.size > 3) " and ${big.size - 3} more." else ".")
-                    }.orEmpty())
+                .put("missingFiles", missingJson(report.missing)).put("missingFolder", folderGone)
+                .put("message", said())
             store.saveSettings(settings)
             uploaded.value = report.uploadedPaths.toSet()
             changed.value++
             // The own vault is done; a shared space that fails says so itself and never stops this.
-            syncSpaces(context, store, client, checkActive)
+            val groupsSaid = syncSpaces(context, store, client, checkActive, answer?.takeIf { it.space != null })
+            if (groupsSaid.isNotEmpty()) {
+                settings.put("message", said(groupsSaid))
+                store.saveSettings(settings)
+                changed.value++
+            }
             // Mail to JotDrop: waiting sealed mail becomes local notes; the next sync uploads them, and only then the items go.
             val mailSaved = convertMail(client, adapter, cloudStatus.optJSONObject("mail"), tracked, checkActive)
             if (mailSaved > 0) {

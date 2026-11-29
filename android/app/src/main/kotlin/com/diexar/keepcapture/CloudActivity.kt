@@ -156,6 +156,8 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     var revoke by remember { mutableStateOf<JSONObject?>(null) }
     var restore by remember { mutableStateOf<Int?>(null) }
     var resolveAll by remember { mutableStateOf(false) }
+    // Many notes gone from this phone (design A10): the list whose question is open.
+    var missingAsked by remember { mutableStateOf<CloudMissingList?>(null) }
     // Time machine: the steps, the slider position (last step = now) and the moment shown, read-only.
     var moments by remember { mutableStateOf<List<String>>(emptyList()) }
     var step by remember { mutableStateOf(0f) }
@@ -415,7 +417,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                 item(key = "sync") {
                     CloudCard(Icons.Filled.CloudSync, "Sync") {
                         val held = CloudSyncHold.onHold(status!!.plan)
-                        val synced = status!!.enabled && status!!.conflictPaths.isEmpty() && !status!!.oldUpload && !held
+                        val synced = status!!.enabled && status!!.conflictPaths.isEmpty() && status!!.missing.isEmpty() && !status!!.oldUpload && !held
                         // A sign and words, not only a colour.
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(if (synced) Icons.Filled.CheckCircle else Icons.Filled.Info, null, tint = if (synced) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -430,6 +432,8 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                             Button(onClick = { onCompare(first.path) }, enabled = !busy && status!!.enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resolve now") }
                             if (waiting.size > 1) OutlinedButton(onClick = { resolveAll = true }, enabled = !busy && status!!.enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resolve all") }
                         }
+                        // Many notes gone from this phone that the sync left in the cloud: the same question as on the notes list.
+                        MissingNotes(board = false, enabled = !busy && status!!.enabled, onReview = { missingAsked = it })
                         if (status!!.oldUpload) {
                             Text("An unfinished upload from a previously chosen local vault is waiting. It blocks sync and disconnecting until it is kept as a local copy.",
                                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -602,6 +606,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                 step = (moments.size - 1).coerceAtLeast(0).toFloat()
             }
         }, enabled = !busy) { Text("Restore") } }, dismissButton = { TextButton(onClick = { confirmMoment = false }) { Text("Cancel") } }) }
+    missingAsked?.let { list -> MissingDialog(list, onClose = { missingAsked = null }) }
     if (resolveAll) ResolveAllDialog(status?.conflictFiles.orEmpty(), onChoose = { choice ->
         resolveAll = false
         // Each choice is for the cloud version the last sync saw. A note with a newer one since, or open in the editor, still waits.

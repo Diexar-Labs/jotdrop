@@ -96,7 +96,7 @@ object CloudSyncEngine {
     fun isSpacePath(path: String): Boolean = spacePath.containsMatchIn(path)
 
     /** Deleted notes live here until they are deleted forever; a note that leaves it was thrown away before. */
-    private const val TRASH = "notes/Trash/"
+    const val TRASH = "notes/Trash/"
 
     /**
      * The brake on many deletions, the same as asksFirst in cloud/shared/sync.mjs. A sync deletes in the cloud what is
@@ -156,7 +156,7 @@ object CloudSyncEngine {
      * Files gone from this device that are too many to delete in the cloud without asking ([asksFirst]) stay in the
      * cloud and come back in [CloudSyncReport.missing]. The person's answer for them goes as a choice with `onPhone`
      * false: [CloudSyncChoice.CLOUD] brings the file back to this device, [CloudSyncChoice.PHONE] deletes it in the
-     * cloud after all. [folderMissing]: the notes folder itself is gone.
+     * cloud after all; [CloudMissing.answers] makes those choices. [folderMissing]: the notes folder itself is gone.
      */
     fun sync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
         seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), progress: (Int, Int) -> Unit = { _, _ -> },
@@ -459,6 +459,121 @@ object CloudSyncEngine {
                 }
             }
         }
+    }
+}
+
+/**
+ * The question a sync leaves when many files are gone from this device ([CloudSyncEngine.asksFirst], design A10): which
+ * answers may go to a sync, and what the app says about the files that wait.
+ */
+object CloudMissing {
+    /** The notes the question is about: the heading counts these. A note that was in the trash is not one of them. */
+    fun notes(files: List<CloudSyncMissing>): List<CloudSyncMissing> = files.filter { it.path.startsWith("notes/") && !it.path.startsWith(CloudSyncEngine.TRASH) }
+    fun attachments(files: List<CloudSyncMissing>): List<CloudSyncMissing> = files.filter { it.path.startsWith("attachments/") }
+    fun trashed(files: List<CloudSyncMissing>): List<CloudSyncMissing> = files.filter { it.path.startsWith(CloudSyncEngine.TRASH) }
+
+    /**
+     * The person's answer as choices for [CloudSyncEngine.sync]: [restore] brings the files back to this device,
+     * otherwise they are deleted in the cloud too. The engine cannot tell such a choice from one for a file changed in
+     * two places, and that one also counts for a file this device has no shared state of: there "delete in the cloud
+     * too" would delete a note that a sync would simply bring in. So an answer goes only for a file the person saw
+     * ([shown]) that the last sync still asked about in that cloud version ([asked]) and that this device still shares
+     * in that version ([tracked]).
+     */
+    fun answers(shown: List<CloudSyncMissing>, asked: List<CloudSyncMissing>, tracked: Map<String, CloudSyncBase>, restore: Boolean): Map<String, CloudSyncDecision> {
+        val waiting = asked.toSet()
+        return shown.filter { file -> file in waiting && tracked[file.path]?.let { !it.deleted && it.revision == file.revision } == true }
+            .associate { it.path to CloudSyncDecision(if (restore) CloudSyncChoice.CLOUD else CloudSyncChoice.PHONE, it.revision, onPhone = false) }
+    }
+
+    /**
+     * Whether the next sync asks for every lost note, whatever their number ([CloudSyncEngine.sync]'s `folderMissing`):
+     * the notes folder itself is gone ([folderGone]), or files still wait for an answer ([asked]: what the last sync
+     * left in the cloud). While a question is open nothing more goes without one. A few notes left over from "put them
+     * back" that was cut off, or gone since the person looked, are under the limit by themselves and would be deleted
+     * in the cloud after all.
+     */
+    fun asksForAny(folderGone: Boolean, asked: List<CloudSyncMissing>): Boolean = folderGone || asked.isNotEmpty()
+
+    /**
+     * What the app says about files that wait: [title] and [card] on the card in the notes list, [body], [names] and
+     * [also] in the window, [restore] and [delete] on its buttons, [status] in the sync message.
+     */
+    class Words(val title: String, val card: String, val body: String, val names: String, val also: String?, val restore: String, val delete: String, val status: String)
+
+    private fun some(count: Int, one: String, more: String): String = if (count == 1) "1 $one" else "$count $more"
+
+    /**
+     * [group]: the name of the shared group the files are in (empty when it has none), null for the own notes.
+     * [folderGone]: the notes folder itself was not there. Null when nothing waits.
+     */
+    fun words(files: List<CloudSyncMissing>, notesFolder: String, attachmentsFolder: String, folderGone: Boolean = false, group: String? = null): Words? {
+        if (files.isEmpty()) return null
+        val notes = notes(files)
+        val attached = attachments(files)
+        val trashed = trashed(files)
+        // The heading counts the notes. Without any it counts the attached files: a folder of attachments that is gone.
+        val onlyFiles = notes.isEmpty() && attached.isNotEmpty()
+        val main = if (notes.isNotEmpty()) notes else if (onlyFiles) attached else trashed
+        val count = main.size
+        val one = count == 1
+        val what = if (onlyFiles) some(count, "attached file", "attached files") else some(count, "note", "notes")
+        val are = if (one) "is" else "are"
+        val goneFolder = folderGone && group == null && notes.isNotEmpty()
+        val title = when {
+            group != null -> "$what of ${if (group.isEmpty()) "a shared group" else "\"$group\""} $are missing on this phone"
+            goneFolder -> "Your notes folder is missing on this phone"
+            else -> "$what $are missing on this phone"
+        }
+        val was = if (one) "It was" else "They were"
+        val still = if (one) "It is still" else "They are still"
+        // Said about the files that wait only: the same sync may have deleted other things in the cloud, as it should.
+        val safe = when {
+            group != null -> "$still in the group"
+            goneFolder -> "${if (one) "Your note is" else "Your $count notes are"} still in your cloud"
+            else -> "$still in your cloud"
+        }
+        val body = when {
+            group != null -> "$was in this group's folder at the last sync and $are not there now. $safe."
+            goneFolder -> "\"$notesFolder\" was there at the last sync and is gone now. $safe."
+            // Attachments alone: the notes are here and show them.
+            onlyFiles -> "$was in \"$attachmentsFolder\" at the last sync and $are not there now. $safe. Notes that show ${if (one) "it" else "them"} lose ${if (one) "it" else "them"} if you delete ${if (one) "it" else "them"}."
+            else -> "$was in \"$notesFolder\" at the last sync and $are not there now. $safe."
+        }
+        val names = main.take(5).joinToString(", ") { file -> file.path.substringAfterLast('/').let { if (file.path.startsWith("notes/") && it.endsWith(".md", true)) it.dropLast(3) else it } } +
+            if (count > 5) " and ${count - 5} more" else ""
+        // What waits with them, under the same answer: the attached files, and the notes that were in the trash.
+        val moreFiles = if (onlyFiles) 0 else attached.size
+        val moreTrashed = if (notes.isEmpty() && !onlyFiles) 0 else trashed.size
+        val more = listOfNotNull(moreFiles.takeIf { it > 0 }?.let { some(it, "attached file", "attached files") },
+            moreTrashed.takeIf { it > 0 }?.let { some(it, "note from the trash", "notes from the trash") })
+        val also = more.takeIf { it.isNotEmpty() }?.let { "Also missing: ${it.joinToString(" and ")}. The same choice goes for ${if (moreFiles + moreTrashed == 1) "it" else "them"}." }
+        // The number on the button is the number of files it deletes: with more waiting than the heading counts, all of them.
+        val number = if (more.isEmpty()) "$count" else "all ${files.size} files"
+        return Words(title, "$safe. Choose what should happen.", body, names, also,
+            if (files.size == 1) "Put it back on this phone" else "Put them back on this phone",
+            if (group != null) "Delete $number for everyone" else "Delete $number from the cloud too",
+            "$title. $safe: tap Review to choose.")
+    }
+
+    /**
+     * What an answer did, for the person: the files it was [applied] to, and how many of the files they saw still wait
+     * ([left]). [inGroup]: they are a shared group's. A free cloud brings a deleted file back for 30 days, a plan with
+     * more history for longer: 30 days is true for both.
+     */
+    fun done(applied: List<CloudSyncMissing>, restore: Boolean, inGroup: Boolean, left: Int = 0): String {
+        val waits = if (left > 0) " ${some(left, "file still waits", "files still wait")}: tap Review." else ""
+        if (applied.isEmpty()) return if (left > 0) "Nothing was changed.$waits" else "Nothing was changed: the files you saw do not wait for an answer any more."
+        val notes = notes(applied).size
+        val rest = applied.size - notes
+        val what = listOfNotNull(notes.takeIf { it > 0 }?.let { some(it, "note", "notes") },
+            rest.takeIf { it > 0 }?.let { if (notes > 0) some(it, "other file", "other files") else some(it, "file", "files") }).joinToString(" and ")
+        val one = applied.size == 1
+        return when {
+            restore -> "$what ${if (one) "is" else "are"} back on this phone."
+            inGroup -> "Deleted $what for everyone."
+            else -> "Deleted $what in the cloud too. You can bring ${if (one) "it" else "them"} back from the cloud's trash for 30 days."
+        } + waits
     }
 }
 
