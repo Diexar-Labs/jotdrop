@@ -2112,6 +2112,17 @@
   font-style: italic;
   color: var(--text-muted);
 }
+/* Notes that are gone from this device and wait in the cloud: the names, and the choice one under the other. */
+.jotdrop-missing-names {
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.jotdrop-missing-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
 .jotdrop-time-controls {
   display: flex;
   align-items: center;

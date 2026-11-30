@@ -699,12 +699,13 @@ private class BrakeBench(paths: List<String>) {
         for (path in paths) put(phone, path)
         check(sync().uploaded == paths.size)
     }
-    fun sync(decisions: Map<String, CloudSyncDecision> = emptyMap(), folderMissing: Boolean = false, cloud: CloudSyncRemote = remote) =
-        CloudSyncEngine.sync(cloud, phone, phoneBase, decisions = decisions, folderMissing = folderMissing) {}
+    /** [asked]: what the last sync left waiting, as the app keeps it next to the shared state: the question that is still open. */
+    fun sync(decisions: Map<String, CloudSyncDecision> = emptyMap(), folderMissing: Boolean = false, cloud: CloudSyncRemote = remote, asked: List<CloudSyncMissing> = emptyList()) =
+        CloudSyncEngine.sync(cloud, phone, phoneBase, decisions = decisions, folderMissing = folderMissing, asked = asked) {}
     fun syncOther() = CloudSyncEngine.sync(remote, other, otherBase) {}
     /** The person's answer for what a sync reported as missing, passed on like the app does: back on this phone, or deleted in the cloud too. */
-    fun answer(missing: List<CloudSyncMissing>, restore: Boolean, cloud: CloudSyncRemote = remote) =
-        sync(missing.associate { it.path to CloudSyncDecision(if (restore) CloudSyncChoice.CLOUD else CloudSyncChoice.PHONE, it.revision, onPhone = false) }, cloud = cloud)
+    fun answer(missing: List<CloudSyncMissing>, restore: Boolean, cloud: CloudSyncRemote = remote, asked: List<CloudSyncMissing> = emptyList()) =
+        sync(missing.associate { it.path to CloudSyncDecision(if (restore) CloudSyncChoice.CLOUD else CloudSyncChoice.PHONE, it.revision, onPhone = false) }, cloud = cloud, asked = asked)
     fun put(side: CheckLocal, path: String, text: String = "Text of $path") { side.files[path] = text.toByteArray() }
     fun remove(paths: List<String>) = paths.forEach { phone.files.remove(it) }
     fun move(from: String, to: String) { phone.files[to] = phone.files.remove(from)!! }
@@ -712,6 +713,13 @@ private class BrakeBench(paths: List<String>) {
     fun cloud(path: String): CloudSyncObject = remote.files.getValue(path)
     /** The paths the cloud has as a file now. */
     fun cloudPaths(): List<String> = remote.files.values.filter { !it.deleted }.map { it.path }.sorted()
+    /** The cloud with the connection gone after [count] downloads. */
+    fun offlineAfterDownloads(count: Int): CloudSyncRemote {
+        var left = count
+        return object : CloudSyncRemote by remote {
+            override fun list(): List<CloudSyncEntry> = remote.list().map { entry -> CloudSyncEntry(entry.path, entry.revision, entry.deleted, entry.hash, entry.bad) { check(left-- > 0) { "Offline" }; entry.bytes() } }
+        }
+    }
     /** The cloud with the connection gone after [count] deletions. */
     fun offlineAfter(count: Int): CloudSyncRemote {
         var left = count
@@ -970,10 +978,137 @@ private fun checkBrake() {
         check(syncOther().isJust(CloudSyncReport(deleted = 12)) && other.files.keys.sorted() == numbered(15).drop(12))
     }
 
-    // 11. 600 random scenarios follow the rule in the words of the design: the same ones as cloud/shared/sync.test.mjs,
+    // 11. What an open question asked about waits for its answer, whatever is left of it.
+    // 40 photos are gone at once, next to 3 notes. "Put them back" is cut off after 25: the 15 that are left are under the
+    // limit for attachments by themselves. Without the open question they are deleted in the cloud after all.
+    for (open in listOf(true, false)) BrakeBench(photos(40) + numbered(3)).run {
+        remove(photos(40))
+        val missing = sync().missing
+        check(missing == asked(photos(40)))
+        check(runCatching { answer(missing, restore = true, cloud = offlineAfterDownloads(25), asked = missing) }.exceptionOrNull()?.message == "Offline")
+        check(phone.files.size == 28 && cloudPaths() == photos(40) + numbered(3)) { "25 are back, nothing is deleted" }
+        val left = photos(40).drop(25)
+        if (open) {
+            check(sync(asked = missing).isJust(waiting = asked(left)) && cloudPaths() == photos(40) + numbered(3))
+            // The answer once more finishes it, and then nothing is open.
+            check(answer(asked(left), restore = true, asked = asked(left)).isJust(CloudSyncReport(downloaded = 15)) && sync().isJust())
+        } else check(sync().isJust(CloudSyncReport(deleted = 15)) && cloudPaths() == photos(40).take(25) + numbered(3))
+    }
+    // The same with what was in the trash: everything is gone, the 20 notes come back and the 6 from the trash are left.
+    for (open in listOf(true, false)) BrakeBench(twenty + numbered(6, "notes/Trash")).run {
+        phone.files.clear()
+        val missing = sync().missing
+        check(missing == asked(twenty + numbered(6, "notes/Trash")))
+        check(runCatching { answer(missing, restore = true, cloud = offlineAfterDownloads(20), asked = missing) }.exceptionOrNull()?.message == "Offline")
+        check(phone.files.keys.sorted() == twenty)
+        if (open) check(sync(asked = missing).isJust(waiting = asked(numbered(6, "notes/Trash"))) && cloudPaths() == twenty + numbered(6, "notes/Trash"))
+        else check(sync().isJust(CloudSyncReport(deleted = 6)) && cloudPaths() == twenty)
+    }
+    // 5 of 8 notes waited and 3 came back by themselves: the 2 that are left still wait, also after many syncs.
+    BrakeBench(numbered(8)).run {
+        remove(numbered(8).take(5))
+        val missing = sync().missing
+        for (path in numbered(8).take(3)) put(phone, path)
+        val second = sync(asked = missing)
+        check(second.isJust(waiting = asked(numbered(8).subList(3, 5))) && sync(asked = second.missing).isJust(waiting = second.missing) && cloudPaths() == numbered(8))
+        // All of them back: the question is gone by itself, and one note deleted after that is an ordinary deletion again.
+        for (path in numbered(8).subList(3, 5)) put(phone, path)
+        check(sync(asked = second.missing).isJust())
+        remove(listOf(numbered(8)[7]))
+        check(sync().isJust(CloudSyncReport(deleted = 1)))
+    }
+    // The question is about a cloud version. A file that waits under another version than the question named is a new loss.
+    BrakeBench(twenty + numbered(3, "notes/Trash")).run {
+        remove(numbered(3, "notes/Trash"))
+        check(sync(asked = asked(numbered(3, "notes/Trash"))).isJust(waiting = asked(numbered(3, "notes/Trash"))))
+        check(sync(asked = asked(numbered(3, "notes/Trash"), revision = 2)).isJust(CloudSyncReport(deleted = 3)) && cloudPaths() == twenty)
+        // And a note like that is counted as the new loss it is: with a question open, one is enough.
+        remove(twenty.take(1))
+        check(sync(asked = asked(twenty.take(1), revision = 2)).isJust(waiting = asked(twenty.take(1))) && cloudPaths() == twenty)
+    }
+    // A file the question is about whose content is here again under another name was moved: its old place goes as always.
+    BrakeBench(twenty).run {
+        remove(gone)
+        val missing = sync().missing
+        put(phone, "notes/Archive/Back.md", "Text of ${gone[0]}")
+        check(sync(asked = missing).isJust(CloudSyncReport(uploaded = 1, deleted = 1), asked(gone.drop(1))))
+        check(cloud(gone[0]).deleted && !cloud("notes/Archive/Back.md").deleted)
+    }
+
+    // 12. While a question is open one more lost note is enough, an attachment always joins it, and the trash goes on.
+    val mixed = photos(8) + twenty + numbered(5, "notes/Trash")
+    fun waiting(paths: List<String> = mixed, then: BrakeBench.(List<CloudSyncMissing>) -> Unit) = BrakeBench(paths).run {
+        remove(gone)
+        val missing = sync().missing
+        check(missing == asked(gone))
+        then(missing)
+    }
+    // The trash is emptied, and a note deleted forever takes its 2 photos along. The notes from the trash were thrown
+    // away before, so they go on. The photos join the question: the app drops a photo that no note on this device uses,
+    // and a note that is missing may be the one that does.
+    waiting { missing ->
+        remove(numbered(5, "notes/Trash") + photos(2))
+        val second = sync(asked = missing)
+        check(second.isJust(CloudSyncReport(deleted = 5), asked(photos(2) + gone)) && cloudPaths() == photos(8) + twenty)
+        // They wait on, and "put them back" brings the photos back with the notes.
+        check(sync(asked = second.missing).isJust(waiting = second.missing))
+        check(answer(second.missing, restore = true, asked = second.missing).isJust(CloudSyncReport(downloaded = 17)) && phone.files.keys.sorted() == photos(8) + twenty)
+    }
+    // One more note is gone: it joins the question, and what would go with it in that sync waits along.
+    waiting { missing ->
+        remove(listOf(photos(1)[0], twenty[19], "notes/Trash/Note 000.md"))
+        check(sync(asked = missing).isJust(waiting = asked(listOf(photos(1)[0]) + gone + twenty[19] + "notes/Trash/Note 000.md")) && cloudPaths() == mixed)
+    }
+    // An attachment gone meanwhile always joins the question, also a single one.
+    waiting { missing ->
+        remove(photos(1))
+        check(sync(asked = missing).isJust(waiting = asked(photos(1) + gone)) && cloudPaths() == mixed)
+    }
+    // 30 of 40 photos are gone, and then the last 10: counted by themselves those are under the limit for attachments.
+    BrakeBench(photos(40) + numbered(3)).run {
+        remove(photos(30))
+        val missing = sync().missing
+        check(missing == asked(photos(30)))
+        remove(photos(40).drop(30))
+        check(sync(asked = missing).isJust(waiting = asked(photos(40))) && cloudPaths() == photos(40) + numbered(3))
+    }
+    // At the limit for attachments the brake asks by itself, as it does without a question, and then an emptied trash
+    // waits too: with 10 of 20 photos the trash waits, with 9 of 20 it goes on.
+    for (count in listOf(10, 9)) waiting(photos(20) + twenty + numbered(5, "notes/Trash")) { missing ->
+        remove(photos(count) + numbered(5, "notes/Trash"))
+        val second = sync(asked = missing)
+        if (count == 10) check(second.isJust(waiting = asked(photos(10) + gone + numbered(5, "notes/Trash"))) && cloudPaths() == photos(20) + twenty + numbered(5, "notes/Trash"))
+        else check(second.isJust(CloudSyncReport(deleted = 5), asked(photos(9) + gone)) && cloudPaths() == photos(20) + twenty)
+    }
+    // Three more notes went missing after the window opened, and the answer is "delete": those three were never shown.
+    // Without the open question they are 3 of the 5 notes that are left, under the limit, and go too.
+    for (open in listOf(true, false)) waiting { missing ->
+        val later = twenty.subList(15, 18)
+        remove(later)
+        val report = answer(missing, restore = false, asked = if (open) missing else emptyList())
+        val notes = cloudPaths().filter { it.startsWith("notes/Note") }
+        if (open) check(report.isJust(CloudSyncReport(deleted = 15), asked(later)) && notes == twenty.drop(15))
+        else check(report.isJust(CloudSyncReport(deleted = 18)) && notes == twenty.drop(18))
+    }
+    // "Put them back" while 2 photos went missing after the window opened: the notes come back, and the photos, never
+    // shown, wait for an answer of their own.
+    waiting { missing ->
+        remove(photos(2))
+        check(answer(missing, restore = true, asked = missing).isJust(CloudSyncReport(downloaded = 15), asked(photos(2))) && cloudPaths() == mixed)
+        // That answer is "delete": then they go.
+        check(answer(asked(photos(2)), restore = false, asked = asked(photos(2))).isJust(CloudSyncReport(deleted = 2)) && cloudPaths() == mixed - photos(2).toSet())
+    }
+
+    // 13. 600 random scenarios follow the rule in the words of the design: the same ones as cloud/shared/sync.test.mjs,
     // from a generator that stays exact in a Long and in a JavaScript number.
     var seed = 20261129L
     fun next(below: Int): Int { seed = seed * 48271 % 2147483647; return (seed % below).toInt() }
+    // A second generator for what happens while a question is open, so the first one draws what it always drew.
+    var later = 20261130L
+    fun again(below: Int): Int { later = later * 48271 % 2147483647; return (later % below).toInt() }
+    var openRounds = 0
+    var joinedRounds = 0
+    var waitingTotal = 0
     fun movedName(path: String) = path.substringBeforeLast('/') + "/moved-" + path.substringAfterLast('/')
     var askedRounds = 0
     var vanishedTotal = 0
@@ -1004,13 +1139,41 @@ private fun checkBrake() {
                 check(answer(report.missing, restore).isJust(if (restore) CloudSyncReport(downloaded = vanished.size) else CloudSyncReport(deleted = vanished.size))) { "round $round" }
                 check(vanished.all { (it in phone.files) == restore && cloud(it).deleted == !restore }) { "round $round" }
             }
+            if (asks && round % 2 == 1) {
+                // The question stays open: of what waits some comes back by itself, and of the rest some vanishes meanwhile.
+                val back = mutableListOf<String>()
+                val more = mutableListOf<String>()
+                for (path in all) {
+                    if (path in moved) continue
+                    val what = again(10)
+                    if (path in vanished) { if (what < 3) { put(phone, path); back += path } }
+                    else if (what < round % 3) { phone.files.remove(path); more += path }
+                }
+                // The rule: what the question asked about waits. Of what is gone since, an attachment always joins it. One note
+                // is enough for all of it to wait, and so is the limit for attachments; if not, the notes from the trash go on.
+                val morePictures = more.count { it.startsWith("attachments/") }
+                val joins = more.any { it.startsWith("notes/") && !it.startsWith("notes/Trash/") } || (morePictures >= 10 && morePictures * 2 >= pictures)
+                fun stays(path: String) = joins || path.startsWith("attachments/")
+                val waits = all.filter { (it in vanished && it !in back) || (it in more && stays(it)) }
+                val second = sync(asked = report.missing)
+                check(second.isJust(CloudSyncReport(deleted = more.count { !stays(it) }), asked(waits))) { "round $round, the question open" }
+                check(cloudPaths() == (all.filter { it !in moved && (it !in more || stays(it)) } + moved.map { movedName(it) }).sorted()) { "round $round, the question open" }
+                // The answer for everything that waits now ends it.
+                val restore = round % 4 == 1
+                check(answer(second.missing, restore, asked = second.missing).isJust(if (restore) CloudSyncReport(downloaded = waits.size) else CloudSyncReport(deleted = waits.size))) { "round $round, the answer" }
+                check(sync().isJust()) { "round $round, after the answer" }
+                openRounds++
+                if (joins) joinedRounds++
+                waitingTotal += waits.size
+            }
             if (asks) askedRounds++
             vanishedTotal += vanished.size
         }
     }
     // The JavaScript test counts the same numbers: both engines saw the same scenarios and decided the same.
     check(askedRounds == 85 && vanishedTotal == 3247) { "$askedRounds asked, $vanishedTotal vanished" }
-    println("Native brake checks passed: the limit of 10, half or all, many missing notes stay in the cloud and are named, a new empty folder, a folder that is gone, both answers, an answer only for what was asked, moves and an emptied trash never ask, the rest of the sync goes on, attachments, a group, 600 random scenarios the same as in JavaScript")
+    check(openRounds == 44 && joinedRounds == 22 && waitingTotal == 358) { "$openRounds open, $joinedRounds joined, $waitingTotal waiting" }
+    println("Native brake checks passed: the limit of 10, half or all, many missing notes stay in the cloud and are named, a new empty folder, a folder that is gone, both answers, an answer only for what was asked, moves and an emptied trash never ask, the rest of the sync goes on, attachments, a group, an open question keeps what it asked about (attachments and the trash too) and takes one more lost note and every lost attachment while an emptied trash goes on, 600 random scenarios the same as in JavaScript")
 }
 
 /**
@@ -1090,28 +1253,22 @@ private fun checkMissing() {
         check(CloudMissing.answers(missing, missing, moved, restore = true).keys.sorted() == gone.drop(3))
     }
 
-    // 4. While a question is open nothing more goes without an answer: the notes folder is gone, or files still wait.
-    check(!CloudMissing.asksForAny(false, emptyList()) && CloudMissing.asksForAny(true, emptyList()) && CloudMissing.asksForAny(false, asked(gone.take(1))))
+    // 4. While a question is open nothing it asked about goes without an answer: the app gives the engine the list the
+    // last sync left (the way CloudSyncManager does, from the shared state of the folder).
     // "Put them back" cut off after 11 of the 15 notes: the 4 that are left are under the limit by themselves.
-    fun BrakeBench.offlineAfterDownloads(count: Int): CloudSyncRemote {
-        var left = count
-        return object : CloudSyncRemote by remote {
-            override fun list(): List<CloudSyncEntry> = remote.list().map { entry -> CloudSyncEntry(entry.path, entry.revision, entry.deleted, entry.hash, entry.bad) { check(left-- > 0) { "Offline" }; entry.bytes() } }
-        }
-    }
     for (guarded in listOf(true, false)) BrakeBench(twenty).run {
         remove(gone)
         val missing = sync().missing
         check(runCatching { sync(CloudMissing.answers(missing, missing, phoneBase, restore = true), cloud = offlineAfterDownloads(11)) }.exceptionOrNull()?.message == "Offline")
         check(phone.files.size == 16 && cloudPaths() == twenty) { "11 are back, nothing is deleted yet" }
         // The list the app kept is still the one of before the answer: the question is open.
-        val report = sync(folderMissing = guarded && CloudMissing.asksForAny(false, missing))
+        val report = sync(asked = if (guarded) missing else emptyList())
         if (guarded) {
             check(report == CloudSyncReport() && report.missing == asked(gone.drop(11)) && cloudPaths() == twenty) { "the 4 that are left wait" }
             // The answer once more finishes it, and then nothing is open.
-            val again = sync(CloudMissing.answers(report.missing, report.missing, phoneBase, restore = true), folderMissing = CloudMissing.asksForAny(false, report.missing))
+            val again = sync(CloudMissing.answers(report.missing, report.missing, phoneBase, restore = true), asked = report.missing)
             check(again == CloudSyncReport(downloaded = 4) && again.missing.isEmpty() && phone.files.keys.sorted() == twenty)
-            check(sync(folderMissing = CloudMissing.asksForAny(false, again.missing)) == CloudSyncReport())
+            check(sync(asked = again.missing) == CloudSyncReport())
         } else {
             // Without it the person who chose "put them back" loses those 4 in the cloud: this is what the rule is there for.
             check(report == CloudSyncReport(deleted = 4) && cloudPaths() == twenty.take(11) + twenty.drop(15))
@@ -1122,25 +1279,25 @@ private fun checkMissing() {
         remove(gone)
         val seen = sync().missing
         remove(twenty.subList(15, 18))
-        val report = sync(CloudMissing.answers(seen, seen, phoneBase, restore = false), folderMissing = guarded && CloudMissing.asksForAny(false, seen))
+        val report = sync(CloudMissing.answers(seen, seen, phoneBase, restore = false), asked = if (guarded) seen else emptyList())
         if (guarded) check(report == CloudSyncReport(deleted = 15) && report.missing == asked(twenty.subList(15, 18)) && cloudPaths() == twenty.drop(15))
         else check(report == CloudSyncReport(deleted = 18) && cloudPaths() == twenty.drop(18))
     }
     // One note, asked about while the notes folder was gone; the app made the folder again before the answer.
     BrakeBench(numbered(1)).run {
         phone.files.clear()
-        val waiting = sync(folderMissing = CloudMissing.asksForAny(true, emptyList())).missing
+        val waiting = sync(folderMissing = true).missing
         check(waiting == asked(numbered(1)))
-        check(sync(folderMissing = CloudMissing.asksForAny(false, waiting)).missing == waiting && cloudPaths() == numbered(1)) { "the question stays open" }
+        check(sync(asked = waiting).missing == waiting && cloudPaths() == numbered(1)) { "the question stays open" }
         // Had the folder been made again before any sync saw it gone, one note of one is under the limit (design 4.3).
-        check(sync(folderMissing = CloudMissing.asksForAny(false, emptyList())) == CloudSyncReport(deleted = 1))
+        check(sync() == CloudSyncReport(deleted = 1))
     }
     // An open question does not hold back what is no loss: a note moved to the trash goes as always, the lost ones wait.
     BrakeBench(twenty).run {
         remove(gone)
         val waiting = sync().missing
         move(twenty[19], "notes/Trash/Note 019.md")
-        val report = sync(folderMissing = CloudMissing.asksForAny(false, waiting))
+        val report = sync(asked = waiting)
         check(report == CloudSyncReport(uploaded = 1, deleted = 1) && report.missing == waiting && cloudPaths() == (twenty.take(19) + "notes/Trash/Note 019.md").sorted())
     }
 
@@ -1198,7 +1355,7 @@ private fun checkMissing() {
     check(CloudMissing.done(asked(gone), restore = true, inGroup = false, left = 3) == "15 notes are back on this phone. 3 files still wait: tap Review.")
     check(CloudMissing.done(asked(gone), restore = false, inGroup = true, left = 1) == "Deleted 15 notes for everyone. 1 file still waits: tap Review.")
     check(CloudMissing.done(emptyList(), restore = false, inGroup = false, left = 15) == "Nothing was changed. 15 files still wait: tap Review.")
-    println("Native missing-notes checks passed: an answer becomes a choice for a file that is gone, only for what the person saw and the last sync still asked, never for a file without shared state, an open question holds everything that is lost (an answer cut off, more gone since, a folder made again), and what the app says for notes, attachments, the trash, a folder that is gone and a group")
+    println("Native missing-notes checks passed: an answer becomes a choice for a file that is gone, only for what the person saw and the last sync still asked, never for a file without shared state, the open question goes to the sync as the list the last one left (an answer cut off, more gone since, a folder made again), and what the app says for notes, attachments, the trash, a folder that is gone and a group")
 }
 
 fun main() {

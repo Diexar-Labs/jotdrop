@@ -37,7 +37,7 @@ import {
 } from "./metadata";
 import { discoverLabels, assignLabel, removeLabel, createLabel as managerCreateLabel, renameLabel as managerRenameLabel, deleteLabel as managerDeleteLabel, LabelInfo } from "./labelManager";
 import { voidAsync } from "./asyncUtil";
-import { ConflictReviewModal, NoteHistoryModal } from "./cloudReview";
+import { ConflictReviewModal, MissingReviewModal, NoteHistoryModal } from "./cloudReview";
 import { HOLD_APPS, goingOnHold, noticeShown, waitUntil } from "./syncHold";
 import { EndListLinkModal, NoteLinkModal } from "./noteLink";
 import { SharedGroupsModal } from "./cloud";
@@ -394,6 +394,8 @@ export class JotDropView extends ItemView {
   private cloudLineEl: HTMLElement | null = null;
   /** Sync on hold: the notice before the pause, or the line that stays while this device is on hold. */
   private holdBarEl: HTMLElement | null = null;
+  /** Notes that are gone from this device and wait in the cloud for an answer. */
+  private missingBarEl: HTMLElement | null = null;
   private offCloud: (() => void) | null = null;
   // Like the Android app: deleted notes go to <notes folder>/Trash and this
   // view can show that folder instead of the notes.
@@ -531,9 +533,11 @@ export class JotDropView extends ItemView {
 
     this.cloudLineEl = root.createDiv({ cls: "jotdrop-cloud-line is-hidden" });
     this.holdBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
-    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderHoldBar(); this.sealFresh(); }) ?? null;
+    this.missingBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
+    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderHoldBar(); this.renderMissingBar(); this.sealFresh(); }) ?? null;
     this.renderCloudLine();
     this.renderHoldBar();
+    this.renderMissingBar();
 
     this.filterBarEl = root.createDiv({ cls: "jotdrop-filter-bar" });
     this.trashBarEl = root.createDiv({ cls: "jotdrop-trash-bar is-hidden" });
@@ -1407,6 +1411,26 @@ export class JotDropView extends ItemView {
       const button = buttons.createEl("button", { text: action.label, cls: action.cta ? "mod-cta" : "" });
       button.addEventListener("click", () => action.run(button));
     }
+  }
+
+  /**
+   * Many notes gone from this device stay in the cloud until the person chooses (design A10): one line that stays while
+   * a question is open, for the own notes and for each shared group. Built again only when what it says changes.
+   * A sign and words, never colour alone.
+   */
+  private renderMissingBar(): void {
+    const el = this.missingBarEl, cloud = this.plugin.cloud;
+    if (!el) return;
+    const text = (cloud?.missing ?? []).map((list) => cloud.missingWords(list)).map((said) => said ? `${said.title}. ${said.card}` : "").filter(Boolean).join(" ");
+    if (el.dataset.key === text) return;
+    el.dataset.key = text;
+    el.empty();
+    el.toggleClass("is-hidden", !text);
+    if (!text) return;
+    setIcon(el.createSpan({ cls: "jotdrop-hold-bar-icon", attr: { "aria-hidden": "true" } }), "alert-triangle");
+    el.createSpan({ cls: "jotdrop-hold-bar-text", text });
+    el.createDiv({ cls: "jotdrop-hold-bar-actions" }).createEl("button", { text: "Review", cls: "mod-cta" })
+      .addEventListener("click", () => new MissingReviewModal(this.app, cloud).open());
   }
 
   applyCardWidth(): void {

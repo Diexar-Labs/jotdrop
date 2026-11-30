@@ -501,8 +501,9 @@ function brakeCloud() {
   const objects = new Map();
   const cloud = {
     objects,
-    // Deletions the cloud still takes; after that the connection is gone.
+    // Deletions and downloads the cloud still takes; after that the connection is gone.
     deletions: Infinity,
+    downloads: Infinity,
     // The paths the cloud has as a file now.
     paths: () => [...objects].filter(([, object]) => !object.deleted).map(([path]) => path).sort(),
     device() {
@@ -522,7 +523,10 @@ function brakeCloud() {
         async conflict(path, revision, bytes) { files.set(copyName(path, `.cloud-conflict-r${revision}`), bytes); },
       };
       const remote = {
-        list: () => Promise.all([...objects].map(async ([path, object]) => ({ path, revision: object.revision, deleted: object.deleted, hash: await hash(object.bytes), bytes: async () => object.bytes }))),
+        list: () => Promise.all([...objects].map(async ([path, object]) => ({ path, revision: object.revision, deleted: object.deleted, hash: await hash(object.bytes), bytes: async () => {
+          if (--cloud.downloads < 0) throw new Error('Offline');
+          return object.bytes;
+        } }))),
         async write(path, bytes, baseRevision) {
           if ((objects.get(path)?.revision ?? 0) !== baseRevision) throw new Error('409');
           objects.set(path, { revision: baseRevision + 1, deleted: false, bytes });
@@ -866,12 +870,173 @@ test('a group counts on its own: 12 of its 15 notes thrown away at once is asked
   assert.deepEqual([...member.files.keys()].sort(), paths.slice(12));
 });
 
+test('what an open question asked about waits for its answer, whatever is left of it', async () => {
+  // 40 photos are gone at once, next to 3 notes. "Put them back" is cut off after 25: the 15 that are left are under the
+  // limit for attachments by themselves. Without the open question they are deleted in the cloud after all.
+  for (const open of [true, false]) {
+    const paths = [...photos(40), ...numbered(3)], { cloud, phone } = await synced(paths);
+    for (const path of photos(40)) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    assert.deepEqual(missing, asked(photos(40)));
+    cloud.downloads = 25;
+    await assert.rejects(phone.sync({ answers: answer(missing, true), asked: missing }), /Offline/);
+    cloud.downloads = Infinity;
+    assert.deepEqual([phone.files.size, cloud.paths()], [28, paths], '25 are back, nothing is deleted');
+    const left = photos(40).slice(25);
+    if (open) {
+      assert.deepEqual(await phone.sync({ asked: missing }), { ...still, missing: asked(left) });
+      assert.deepEqual(cloud.paths(), paths);
+      // The answer once more finishes it, and then nothing is open.
+      assert.deepEqual(await phone.sync({ answers: answer(asked(left), true), asked: asked(left) }), { ...still, downloaded: 15 });
+      assert.deepEqual(await phone.sync(), still);
+    } else {
+      assert.deepEqual(await phone.sync(), { ...still, deleted: 15 });
+      assert.deepEqual(cloud.paths(), [...photos(40).slice(0, 25), ...numbered(3)]);
+    }
+  }
+  // The same with what was in the trash: everything is gone, the 20 notes come back and the 6 from the trash are left.
+  for (const open of [true, false]) {
+    const trash = numbered(6, 'notes/Trash'), paths = [...numbered(20), ...trash], { cloud, phone } = await synced(paths);
+    phone.files.clear();
+    const { missing } = await phone.sync();
+    assert.deepEqual(missing, asked(paths));
+    cloud.downloads = 20;
+    await assert.rejects(phone.sync({ answers: answer(missing, true), asked: missing }), /Offline/);
+    cloud.downloads = Infinity;
+    assert.deepEqual([...phone.files.keys()].sort(), numbered(20));
+    if (open) assert.deepEqual([await phone.sync({ asked: missing }), cloud.paths()], [{ ...still, missing: asked(trash) }, paths]);
+    else assert.deepEqual([await phone.sync(), cloud.paths()], [{ ...still, deleted: 6 }, numbered(20)]);
+  }
+  // 5 of 8 notes waited and 3 came back by themselves: the 2 that are left still wait, also after many syncs.
+  {
+    const paths = numbered(8), { cloud, phone } = await synced(paths);
+    for (const path of paths.slice(0, 5)) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    for (const path of paths.slice(0, 3)) phone.files.set(path, text(`Text of ${path}`));
+    const second = await phone.sync({ asked: missing });
+    assert.deepEqual(second, { ...still, missing: asked(paths.slice(3, 5)) });
+    assert.deepEqual(await phone.sync({ asked: second.missing }), second);
+    assert.deepEqual(cloud.paths(), paths);
+    // All of them back: the question is gone by itself, and one note deleted after that is an ordinary deletion again.
+    for (const path of paths.slice(3, 5)) phone.files.set(path, text(`Text of ${path}`));
+    assert.deepEqual(await phone.sync({ asked: second.missing }), still);
+    phone.files.delete(paths[7]);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 1 });
+  }
+  // The question is about a cloud version. A file that waits under another version than the question named is a new loss.
+  {
+    const trash = numbered(3, 'notes/Trash'), paths = [...numbered(20), ...trash], { cloud, phone } = await synced(paths);
+    for (const path of trash) phone.files.delete(path);
+    assert.deepEqual(await phone.sync({ asked: asked(trash) }), { ...still, missing: asked(trash) });
+    assert.deepEqual(await phone.sync({ asked: asked(trash, 2) }), { ...still, deleted: 3 });
+    assert.deepEqual(cloud.paths(), numbered(20));
+    // And a note like that is counted as the new loss it is: with a question open, one is enough.
+    phone.files.delete(numbered(20)[0]);
+    assert.deepEqual(await phone.sync({ asked: asked([numbered(20)[0]], 2) }), { ...still, missing: asked([numbered(20)[0]]) });
+    assert.deepEqual(cloud.paths(), numbered(20));
+  }
+  // A file the question is about whose content is here again under another name was moved: its old place goes as always.
+  {
+    const paths = numbered(20), gone = paths.slice(0, 15), { cloud, phone } = await synced(paths);
+    for (const path of gone) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    phone.files.set('notes/Archive/Back.md', text(`Text of ${gone[0]}`));
+    assert.deepEqual(await phone.sync({ asked: missing }), { ...still, uploaded: 1, deleted: 1, missing: asked(gone.slice(1)) });
+    assert.ok(cloud.objects.get(gone[0]).deleted && !cloud.objects.get('notes/Archive/Back.md').deleted);
+  }
+});
+
+test('while a question is open one more lost note is enough, an attachment always joins it, and the trash goes on', async () => {
+  const paths = [...photos(8), ...numbered(20), ...numbered(5, 'notes/Trash')], gone = numbered(20).slice(0, 15);
+  const waiting = async () => {
+    const { cloud, phone } = await synced(paths);
+    for (const path of gone) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    assert.deepEqual(missing, asked(gone));
+    return { cloud, phone, missing };
+  };
+  // The trash is emptied, and a note deleted forever takes its 2 photos along. The notes from the trash were thrown
+  // away before, so they go on. The photos join the question: the app drops a photo that no note on this device uses,
+  // and a note that is missing may be the one that does.
+  {
+    const { cloud, phone, missing } = await waiting();
+    for (const path of [...numbered(5, 'notes/Trash'), ...photos(2)]) phone.files.delete(path);
+    const second = await phone.sync({ asked: missing });
+    assert.deepEqual(second, { ...still, deleted: 5, missing: asked([...photos(2), ...gone]) });
+    assert.deepEqual(cloud.paths(), [...photos(8), ...numbered(20)]);
+    // They wait on, and "put them back" brings the photos back with the notes.
+    assert.deepEqual(await phone.sync({ asked: second.missing }), { ...still, missing: second.missing });
+    assert.deepEqual(await phone.sync({ answers: answer(second.missing, true), asked: second.missing }), { ...still, downloaded: 17 });
+    assert.deepEqual([...phone.files.keys()].sort(), [...photos(8), ...numbered(20)]);
+  }
+  // One more note is gone: it joins the question, and what would go with it in that sync waits along.
+  {
+    const { cloud, phone, missing } = await waiting();
+    for (const path of [photos(1)[0], numbered(20)[19], 'notes/Trash/Note 000.md']) phone.files.delete(path);
+    assert.deepEqual(await phone.sync({ asked: missing }), { ...still, missing: asked([photos(1)[0], ...gone, numbered(20)[19], 'notes/Trash/Note 000.md']) });
+    assert.deepEqual(cloud.paths(), paths);
+  }
+  // An attachment gone meanwhile always joins the question, also a single one.
+  {
+    const { cloud, phone, missing } = await waiting();
+    phone.files.delete(photos(1)[0]);
+    assert.deepEqual(await phone.sync({ asked: missing }), { ...still, missing: asked([photos(1)[0], ...gone]) });
+    assert.deepEqual(cloud.paths(), paths);
+  }
+  // 30 of 40 photos are gone, and then the last 10: counted by themselves those are under the limit for attachments.
+  {
+    const all = [...photos(40), ...numbered(3)], { cloud, phone } = await synced(all);
+    for (const path of photos(30)) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    assert.deepEqual(missing, asked(photos(30)));
+    for (const path of photos(40).slice(30)) phone.files.delete(path);
+    assert.deepEqual(await phone.sync({ asked: missing }), { ...still, missing: asked(photos(40)) });
+    assert.deepEqual(cloud.paths(), all);
+  }
+  // At the limit for attachments the brake asks by itself, as it does without a question, and then an emptied trash
+  // waits too: with 10 of 20 photos the trash waits, with 9 of 20 it goes on.
+  for (const count of [10, 9]) {
+    const trash = numbered(5, 'notes/Trash'), many = [...photos(20), ...numbered(20), ...trash], { cloud, phone } = await synced(many);
+    for (const path of gone) phone.files.delete(path);
+    const { missing } = await phone.sync();
+    for (const path of [...photos(count), ...trash]) phone.files.delete(path);
+    const second = await phone.sync({ asked: missing });
+    if (count === 10) assert.deepEqual([second, cloud.paths()], [{ ...still, missing: asked([...photos(10), ...gone, ...trash]) }, many]);
+    else assert.deepEqual([second, cloud.paths()], [{ ...still, deleted: 5, missing: asked([...photos(9), ...gone]) }, [...photos(20), ...numbered(20)]]);
+  }
+  // Three more notes went missing after the window opened, and the answer is "delete": those three were never shown.
+  // Without the open question they are 3 of the 5 notes that are left, under the limit, and go too.
+  for (const open of [true, false]) {
+    const { cloud, phone, missing } = await waiting();
+    const later = numbered(20).slice(15, 18);
+    for (const path of later) phone.files.delete(path);
+    const result = await phone.sync({ answers: answer(missing, false), ...(open ? { asked: missing } : {}) });
+    const notes = cloud.paths().filter((path) => path.startsWith('notes/Note'));
+    if (open) assert.deepEqual([result, notes], [{ ...still, deleted: 15, missing: asked(later) }, numbered(20).slice(15)]);
+    else assert.deepEqual([result, notes], [{ ...still, deleted: 18 }, numbered(20).slice(18)]);
+  }
+  // "Put them back" while 2 photos went missing after the window opened: the notes come back, and the photos, never
+  // shown, wait for an answer of their own.
+  {
+    const { cloud, phone, missing } = await waiting();
+    for (const path of photos(2)) phone.files.delete(path);
+    assert.deepEqual(await phone.sync({ answers: answer(missing, true), asked: missing }), { ...still, downloaded: 15, missing: asked(photos(2)) });
+    assert.deepEqual(cloud.paths(), paths);
+    // That answer is "delete": then they go.
+    assert.deepEqual(await phone.sync({ answers: answer(asked(photos(2)), false), asked: asked(photos(2)) }), { ...still, deleted: 2 });
+    assert.deepEqual(cloud.paths(), paths.filter((path) => !photos(2).includes(path)));
+  }
+});
+
 test('600 random scenarios follow the rule in the words of the design; the Android check runs the same ones', async () => {
   // The same numbers in both languages: this generator stays exact in a JavaScript number and in a Long.
   let seed = 20261129;
   const next = (below) => { seed = seed * 48271 % 2147483647; return seed % below; };
   const movedName = (path) => `${path.slice(0, path.lastIndexOf('/'))}/moved-${path.slice(path.lastIndexOf('/') + 1)}`;
-  let askedRounds = 0, vanishedTotal = 0;
+  // A second generator for what happens while a question is open, so the first one draws what it always drew.
+  let later = 20261130;
+  const again = (below) => { later = later * 48271 % 2147483647; return later % below; };
+  let askedRounds = 0, vanishedTotal = 0, openRounds = 0, joinedRounds = 0, waitingTotal = 0;
   for (let round = 0; round < 600; round++) {
     const notes = 1 + next(24), trash = next(6), pictures = next(26);
     const all = [...Array.from({ length: pictures }, (_, n) => `attachments/P${n}.jpg`), ...Array.from({ length: notes }, (_, n) => `notes/${n % 3 === 0 ? 'Archive/' : ''}N${n}.md`),
@@ -897,9 +1062,36 @@ test('600 random scenarios follow the rule in the words of the design; the Andro
       assert.deepEqual(await phone.sync({ answers: answer(result.missing, restore) }), { ...still, ...(restore ? { downloaded: vanished.length } : { deleted: vanished.length }) }, `round ${round}`);
       assert.ok(vanished.every((path) => phone.files.has(path) === restore && cloud.objects.get(path).deleted === !restore), `round ${round}`);
     }
+    if (asks && round % 2 === 1) {
+      // The question stays open: of what waits some comes back by itself, and of the rest some vanishes meanwhile.
+      const back = [], more = [];
+      for (const path of all) {
+        if (moved.includes(path)) continue;
+        const what = again(10);
+        if (vanished.includes(path)) { if (what < 3) { phone.files.set(path, text(`Text of ${path}`)); back.push(path); } }
+        else if (what < round % 3) { phone.files.delete(path); more.push(path); }
+      }
+      // The rule: what the question asked about waits. Of what is gone since, an attachment always joins it. One note
+      // is enough for all of it to wait, and so is the limit for attachments; if not, the notes from the trash go on.
+      const morePictures = more.filter((path) => path.startsWith('attachments/')).length;
+      const joins = more.some(isNote) || (morePictures >= 10 && morePictures * 2 >= pictures);
+      const stays = (path) => joins || path.startsWith('attachments/');
+      const waits = all.filter((path) => (vanished.includes(path) && !back.includes(path)) || (more.includes(path) && stays(path)));
+      const second = await phone.sync({ asked: result.missing });
+      assert.deepEqual(second, { ...still, deleted: more.filter((path) => !stays(path)).length, missing: asked(waits) }, `round ${round}, the question open`);
+      assert.deepEqual(cloud.paths(), [...all.filter((path) => !moved.includes(path) && (!more.includes(path) || stays(path))), ...moved.map(movedName)].sort(), `round ${round}, the question open`);
+      // The answer for everything that waits now ends it.
+      const restore = round % 4 === 1;
+      assert.deepEqual(await phone.sync({ answers: answer(second.missing, restore), asked: second.missing }), { ...still, ...(restore ? { downloaded: waits.length } : { deleted: waits.length }) }, `round ${round}, the answer`);
+      assert.deepEqual(await phone.sync(), still, `round ${round}, after the answer`);
+      openRounds++;
+      if (joins) joinedRounds++;
+      waitingTotal += waits.length;
+    }
     if (asks) askedRounds++;
     vanishedTotal += vanished.length;
   }
   // The Android check counts the same numbers: both engines saw the same scenarios and decided the same.
   assert.deepEqual([askedRounds, vanishedTotal], [85, 3247]);
+  assert.deepEqual([openRounds, joinedRounds, waitingTotal], [44, 22, 358]);
 });

@@ -41,7 +41,7 @@ export function syncFolder(
   local: LocalSide,
   tracked: Record<string, Baseline>,
   persist: (tracked: Record<string, Baseline>) => unknown,
-  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number; answers?: Record<string, MissingAnswer>; folderMissing?: boolean },
+  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number; answers?: Record<string, MissingAnswer>; folderMissing?: boolean; asked?: MissingFile[] },
 ): Promise<SyncReport>;
 export function remoteFiles(
   client: Pick<CloudClient, "listChanges" | "readManifest" | "readPieces">,

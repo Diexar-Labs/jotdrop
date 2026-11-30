@@ -157,11 +157,19 @@ object CloudSyncEngine {
      * cloud and come back in [CloudSyncReport.missing]. The person's answer for them goes as a choice with `onPhone`
      * false: [CloudSyncChoice.CLOUD] brings the file back to this device, [CloudSyncChoice.PHONE] deletes it in the
      * cloud after all; [CloudMissing.answers] makes those choices. [folderMissing]: the notes folder itself is gone.
+     *
+     * [asked] is the [CloudSyncReport.missing] the last sync left, kept by the app next to [tracked]: the question that
+     * is still open. A file in it waits until the person answers, whatever is left of the others: a few attachments or
+     * notes from the trash after "put them back" was cut off are under every limit by themselves. What goes missing
+     * while a question is open is measured by itself, and one note is then enough: a note gone meanwhile joins the
+     * question. So does every attachment gone meanwhile: the app drops a photo that no note on this device uses, and a
+     * note that is missing may be the one that does. A note from the trash was thrown away before and goes on as always,
+     * so the trash can be emptied.
      */
     fun sync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
         seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), progress: (Int, Int) -> Unit = { _, _ -> },
         maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong(), decisions: Map<String, CloudSyncDecision> = emptyMap(),
-        folderMissing: Boolean = false, persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
+        folderMissing: Boolean = false, asked: List<CloudSyncMissing> = emptyList(), persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
         checkActive()
         val result = CloudSyncReport()
         val choices = decisions.filterKeys { !isSpacePath(it) }
@@ -382,13 +390,16 @@ object CloudSyncEngine {
             // from the trash and the attachments, and is reported. A file that was moved goes as before. What is lost is
             // measured against what this device had at the last sync and this sync has not deleted since (an answer, or
             // a deletion the cloud brought): the notes that are left are all the notes there are.
-            val lost = gone.filter { it.hash !in here }.map { it.path }
+            // A file the open question is about ([asked], in the cloud version it named) waits for its answer and is
+            // not counted again; with a question open, one more lost note is enough, and a lost attachment always waits.
+            val waits = asked.associate { it.path to it.revision }
+            val lost = gone.filter { it.hash !in here && waits[it.path] != it.revision }.map { it.path }
             val kept = had.filter { next[it]?.deleted == false }
             fun count(names: List<String>, kind: String) = names.count { it.startsWith(kind) && !it.startsWith(TRASH) }
-            val asks = asksFirst(count(lost, "notes/"), count(kept, "notes/"), count(lost, "attachments/"), count(kept, "attachments/"), folderMissing)
+            val asks = asksFirst(count(lost, "notes/"), count(kept, "notes/"), count(lost, "attachments/"), count(kept, "attachments/"), folderMissing || waits.isNotEmpty())
             for (entry in gone) {
                 checkActive()
-                if (asks && entry.hash !in here) result.missing += CloudSyncMissing(entry.path, entry.revision) else erase(entry)
+                if (entry.hash !in here && (asks || waits[entry.path] == entry.revision || (waits.isNotEmpty() && entry.path.startsWith("attachments/")))) result.missing += CloudSyncMissing(entry.path, entry.revision) else erase(entry)
             }
             // A file the person chose for that is in no conflict now, whatever settled it, leaves no copy behind.
             for (name in choices.keys) if (name !in settled && name !in result.conflictPaths && name !in result.skipped) settle(name, null)
@@ -485,15 +496,6 @@ object CloudMissing {
         return shown.filter { file -> file in waiting && tracked[file.path]?.let { !it.deleted && it.revision == file.revision } == true }
             .associate { it.path to CloudSyncDecision(if (restore) CloudSyncChoice.CLOUD else CloudSyncChoice.PHONE, it.revision, onPhone = false) }
     }
-
-    /**
-     * Whether the next sync asks for every lost note, whatever their number ([CloudSyncEngine.sync]'s `folderMissing`):
-     * the notes folder itself is gone ([folderGone]), or files still wait for an answer ([asked]: what the last sync
-     * left in the cloud). While a question is open nothing more goes without one. A few notes left over from "put them
-     * back" that was cut off, or gone since the person looked, are under the limit by themselves and would be deleted
-     * in the cloud after all.
-     */
-    fun asksForAny(folderGone: Boolean, asked: List<CloudSyncMissing>): Boolean = folderGone || asked.isNotEmpty()
 
     /**
      * What the app says about files that wait: [title] and [card] on the card in the notes list, [body], [names] and

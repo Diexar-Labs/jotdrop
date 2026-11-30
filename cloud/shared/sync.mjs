@@ -55,8 +55,14 @@ export function copyName(path, suffix) {
  * `answers` is what the person answered for them, by path: `{ revision, restore }`. `restore` brings the file back
  * to this device, `restore: false` deletes it in the cloud after all. An answer counts once, and only while the cloud
  * still has that version and the file is still gone here. `folderMissing`: the notes folder itself is gone.
+ * `asked` is the `missing` the last sync left, kept by the app next to `tracked`: the question that is still open. A
+ * file in it waits until the person answers, whatever is left of the others: a few attachments or notes from the
+ * trash after "put them back" was cut off are under every limit by themselves. What goes missing while a question is
+ * open is measured by itself, and one note is then enough: a note gone meanwhile joins the question. So does every
+ * attachment gone meanwhile: the app drops a photo that no note on this device uses, and a note that is missing may be
+ * the one that does. A note from the trash was thrown away before and goes on as always, so the trash can be emptied.
  */
-export async function syncFolder(remote, local, tracked, persist, { checkActive = () => {}, seen = {}, progress = (done, total) => {}, maxFileBytes = MAX_FILE_BYTES, answers = {}, folderMissing = false } = {}) {
+export async function syncFolder(remote, local, tracked, persist, { checkActive = () => {}, seen = {}, progress = (done, total) => {}, maxFileBytes = MAX_FILE_BYTES, answers = {}, folderMissing = false, asked = [] } = {}) {
   checkActive();
   const result = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] };
   const files = new Map([...await local.list()].filter(([name]) => !isSpacePath(name)));
@@ -223,13 +229,16 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
     // the trash and the attachments, and is reported. A file that was moved goes as before. What is lost is measured
     // against what this device had at the last sync and this sync has not deleted since (an answer, or a deletion
     // the cloud brought): the notes that are left are all the notes there are.
-    const lost = gone.filter((entry) => !here.has(entry.hash)).map((entry) => entry.path);
+    // A file the open question is about (`asked`, in the cloud version it named) waits for its answer and is not
+    // counted again; with a question open, one more lost note is enough, and a lost attachment always waits.
+    const waits = new Map(asked.map((file) => [file.path, file.revision]));
+    const lost = gone.filter((entry) => !here.has(entry.hash) && waits.get(entry.path) !== entry.revision).map((entry) => entry.path);
     const kept = had.filter((name) => next[name] && !next[name].deleted);
     const count = (names, kind) => names.filter((name) => name.startsWith(kind) && !name.startsWith(TRASH)).length;
-    const asks = asksFirst(count(lost, 'notes/'), count(kept, 'notes/'), count(lost, 'attachments/'), count(kept, 'attachments/'), folderMissing);
+    const asks = asksFirst(count(lost, 'notes/'), count(kept, 'notes/'), count(lost, 'attachments/'), count(kept, 'attachments/'), folderMissing || waits.size > 0);
     for (const entry of gone) {
       checkActive();
-      if (asks && !here.has(entry.hash)) result.missing.push({ path: entry.path, revision: entry.revision });
+      if (!here.has(entry.hash) && (asks || waits.get(entry.path) === entry.revision || (waits.size > 0 && entry.path.startsWith('attachments/')))) result.missing.push({ path: entry.path, revision: entry.revision });
       else await erase(entry);
     }
     progress(names.length, names.length);

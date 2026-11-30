@@ -1,5 +1,6 @@
 import { App, ButtonComponent, Modal, Notice, Setting } from "obsidian";
 import type { CloudController, CloudMoment } from "./cloud";
+import { type MissingList, pick } from "./cloudMissing";
 import { ConfirmModal } from "./confirmModal";
 import { diffLines, foldUnchanged } from "../cloud/shared/diff.mjs";
 
@@ -63,6 +64,52 @@ export class ConflictReviewModal extends Modal {
       el.empty();
       el.createEl("p", { text: errorText(error) });
     }
+  }
+}
+
+/**
+ * Files that are gone from this device and that a sync left in the cloud (design A10): what is missing, then the
+ * choice. The own notes first, then each shared group. Putting them back loses nothing, so that is the main button.
+ */
+export class MissingReviewModal extends Modal {
+  /** `from`: the question the person clicked, when there are several. */
+  constructor(app: App, private cloud: CloudController, private from?: MissingList) { super(app); }
+
+  onClose(): void { this.contentEl.empty(); }
+
+  onOpen(): void {
+    const el = this.contentEl;
+    el.empty();
+    const list = pick(this.cloud.missing, this.from), said = list ? this.cloud.missingWords(list) : null;
+    if (!list || !said) {
+      this.titleEl.setText("Missing notes");
+      // With sync off nothing is looked at; a question from before is kept until sync is on again.
+      el.createEl("p", { text: this.cloud.enabled ? "No notes are missing on this device." : "Cloud sync is off on this device. Turn it on to see whether notes are missing." });
+      new Setting(el).addButton((button) => button.setButtonText("Close").setCta().onClick(() => this.close()));
+      return;
+    }
+    this.titleEl.setText(said.title);
+    el.createEl("p", { text: said.body });
+    el.createEl("p", { cls: "jotdrop-missing-names", text: said.names });
+    if (said.also) el.createEl("p", { text: said.also });
+    const message = el.createEl("p", { attr: { role: "status" } });
+    const actions = el.createDiv({ cls: "jotdrop-missing-actions" });
+    const buttons: ButtonComponent[] = [];
+    const answer = (restore: boolean) => async () => {
+      for (const button of buttons) button.setDisabled(true);
+      message.setText("Working...");
+      try {
+        new Notice(await this.cloud.answerMissing(list, restore), 10000);
+        // The window closes, also when another question is left (a group's, or files that went missing since it
+        // opened): a button of the next question never comes where the one just clicked was. The line in the notes
+        // view and a notice say what still waits.
+        this.close();
+      } catch (error) { message.setText(errorText(error)); for (const button of buttons) button.setDisabled(false); }
+    };
+    // One under the other, like Android: the buttons differ in words and place, not only in colour.
+    buttons.push(new ButtonComponent(actions).setButtonText(said.restore).setCta().onClick(answer(true)));
+    buttons.push(new ButtonComponent(actions).setButtonText(said.remove).onClick(answer(false)));
+    buttons.push(new ButtonComponent(actions).setButtonText("Not now").onClick(() => this.close()));
   }
 }
 

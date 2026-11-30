@@ -673,8 +673,8 @@ object CloudSyncManager {
         // After the state above started over for a folder that is gone, nothing is shared any more and no answer counts.
         val choices = if (answer != null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
         return try {
-            // A group whose folder is gone starts over above; here the flag only keeps an open question open.
-            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, folderMissing = CloudMissing.asksForAny(false, asked)) { values ->
+            // A group whose folder is gone starts over above, so that is never said here; the open question is.
+            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, asked = asked) { values ->
                 val next = JSONObject()
                 for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
                 state.put("tracked", next)
@@ -961,11 +961,11 @@ object CloudSyncManager {
             val asked = missingOf(state.optJSONArray("missing"))
             val answered = if (answer != null && answer.space == null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
             // The notes folder itself is gone, whatever took it: then one missing note is enough for the sync to ask first.
-            // The same while files still wait for an answer: nothing more goes without one.
+            // The engine also gets the open question: what it asked about waits on, and so does a note gone since.
             var folderGone = false
             fun engine(choices: Map<String, CloudSyncDecision> = emptyMap()): CloudSyncReport = try {
                 folderGone = !adapter.hasFolder()
-                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, CloudMissing.asksForAny(folderGone, asked)) { values ->
+                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, folderGone, asked) { values ->
                     phase = CloudDiagnostics.Phase.STATE_SAVE
                     val next = JSONObject()
                     for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))

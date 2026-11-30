@@ -6,9 +6,12 @@ import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSp
 import { availableProviders, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
 import type { LoginPending, SignupPending } from "../cloud/shared/account.mjs";
 import { AuthenticatorModal, RecoveryCodeModal } from "./cloudAccount";
-import { ConflictReviewModal, TimeMachineModal } from "./cloudReview";
+import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { type Envelope, base64ToBytes, decryptEnvelope, isSpacePath, MAX_CHUNKED_BYTES, MAX_FILE_BYTES, objectId, sha256Hex } from "../cloud/shared/crypto.mjs";
 import { cloudTimeline, conflictOriginal, copyName, fromHex, hash, isPreserved, remoteFiles, restorePlan, syncFolder, syncPath, unavailable } from "../cloud/shared/sync.mjs";
+import type { MissingFile } from "../cloud/shared/sync.mjs";
+import * as missing from "./cloudMissing";
+import type { MissingList, MissingWords } from "./cloudMissing";
 import { listListLinks, removeListLink, syncList } from "../cloud/shared/list-links.mjs";
 import { splitNote } from "./noteLink";
 import { mailKeyPair, mailToNote, openMailBody, openMailKey, openMailPart } from "../cloud/shared/mail.mjs";
@@ -48,10 +51,19 @@ type RemoteIndex = { cursor: number; objects: Record<string, { path: string; rev
 export type KnownSpace = { id: string; key: string; name: string; others: string[]; frozen: boolean; gone: boolean; owner: boolean };
 /** One of your live list links as `listListLinks` gives it; `key`, `path` and `base` are null when this device cannot open it. */
 export type ListLink = { id: string; revision: number; updatedAt: string; expiresAt: string | null; title: string; path: string | null; key: string | null; address: string | null; base: { revision: number; noteRevision: number; text: string } | null };
-type SpaceState = { tracked: Record<string, Base>; index: RemoteIndex; seen: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; rescued: Record<string, string> };
+/**
+ * `missing`: the files gone from this device that the last sync left in the cloud for the person to answer (design A10).
+ * It is kept with the baselines it belongs to, so the question stays open as long as they count: through sync off and
+ * on, and through logging in again on this device. "Log out" drops the own baselines and the question with them; the
+ * next sync then brings every file in the cloud back to this device as new.
+ */
+type SpaceState = { tracked: Record<string, Base>; index: RemoteIndex; seen: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; rescued: Record<string, string>; missing?: MissingFile[] };
 type SyncState = {
   vaultId: string; enabled: boolean; binding: string; tracked: Record<string, Base>; index: RemoteIndex;
   seen?: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; lastSynced?: string; message: string; conflicts: number;
+  /** Like a group's `missing`, for the own notes; `missingFolder`: the notes folder itself was not there at that sync. */
+  missing?: MissingFile[];
+  missingFolder?: boolean;
   /** The server no longer knows this device (signed out elsewhere); logging in again clears it. */
   accessLost?: boolean;
   /** plan.sync as the cloud last said it (null: everything syncs), and when a device on hold last asked. */
@@ -128,12 +140,57 @@ export async function unseal<T = Session>(saved: Sealed): Promise<T> {
 const deviceName = () => `Obsidian on ${Platform.isAndroidApp ? "Android" : Platform.isIosApp ? "iPhone or iPad" : Platform.isWin ? "Windows" : Platform.isMacOS ? "Mac" : Platform.isLinux ? "Linux" : "this device"}`;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((value, index) => value === b[index]);
 
+/**
+ * The person's answer for files a sync left in the cloud, on its way through one sync (`space`: the group it is for).
+ * The sync of that folder says what became of it: the paths it was `applied` to, and the files that wait when it is done.
+ */
+type CarriedAnswer = { space?: string; shown: MissingFile[]; restore: boolean; applied?: Set<string>; waiting?: MissingFile[] };
+
+/**
+ * The two sides of a sync for syncFolder. A file iCloud took off this device (`VaultFolder.offline`) is listed as too
+ * big for any plan, so the sync leaves it alone instead of reading it as deleted. A sync that carries the person's
+ * `answer` notes where it was applied: a file put back here, or deleted in the cloud.
+ */
+function sides<Remote extends { delete(path: string, baseRevision: number): Promise<unknown> }>(remote: Remote, folder: VaultFolder, asked: MissingFile[], answer?: CarriedAnswer) {
+  const answers = answer ? missing.answers(answer.shown, asked, answer.restore) : {};
+  const applied = new Set<string>();
+  if (answer) answer.applied = applied;
+  return {
+    answers,
+    remote: { ...remote, delete: async (path: string, baseRevision: number) => {
+      const saved = await remote.delete(path, baseRevision);
+      if (answers[path]?.restore === false) applied.add(path);
+      return saved;
+    } },
+    local: {
+      list: async () => {
+        const files = await folder.list();
+        for (const path of folder.offline) if (!files.has(path)) files.set(path, { size: Infinity, modified: 0 });
+        return files;
+      },
+      read: (path: string) => folder.read(path),
+      conflict: (path: string, revision: number, bytes: Uint8Array) => folder.conflict(path, revision, bytes),
+      compareAndSet: async (path: string, expected: Uint8Array | null, replacement: Uint8Array | null) => {
+        const done = await folder.compareAndSet(path, expected, replacement);
+        if (done && !expected && replacement && answers[path]?.restore) applied.add(path);
+        return done;
+      },
+    },
+  };
+}
+
 /** The JotDrop folders as the cloud sees them: `notes/` (with Archive and Trash) and `attachments/`, like Android. */
 class VaultFolder {
   readonly notes: string;
   readonly assets: string;
   readonly legacy: string;
   readonly binding: string;
+  /**
+   * Cloud paths of files iCloud took off this device, as `list` saw them (each sync lists its own folder object once):
+   * ".<name>.icloud" stands where the file was. Such a file is not gone. The sync leaves it alone until iCloud has
+   * brought it back.
+   */
+  readonly offline = new Set<string>();
 
   /** `spaceId`: a shared group, with its notes and attachments together in notes/Shared/<id>/, under the same cloud paths. */
   constructor(private plugin: JotDropPlugin, private editing: Set<string>, private spaceId?: string) {
@@ -223,6 +280,10 @@ class VaultFolder {
       for (const file of listing.files) {
         const name = file.split("/").pop() || "";
         if (SYNCTHING.includes(name.toLowerCase())) throw syncthing();
+        const evicted = /^\.(.+)\.icloud$/.exec(name)?.[1];
+        if (evicted && !evicted.startsWith(".") && !isPreserved(evicted) && (attachments || /\.md$/i.test(evicted))) {
+          try { this.offline.add(syncPath(`${prefix}/${evicted}`)); } catch { /* Not a name the sync takes; a hidden file like any other. */ }
+        }
         if (name.startsWith(".") || isPreserved(name) || (!attachments && !/\.md$/i.test(name))) continue;
         const path = syncPath(`${prefix}/${name}`);
         // Obsidian keeps the size and time of the files it shows; hidden folders like ".attachments" are asked for.
@@ -425,6 +486,7 @@ export class CloudController {
     const plugin = this.plugin;
     plugin.addCommand({ id: "cloud-sync-now", name: "Cloud: sync now", callback: () => { void this.syncNow().catch((error) => new Notice(error instanceof Error ? error.message : String(error))); } });
     plugin.addCommand({ id: "cloud-review-conflicts", name: "Cloud: review conflicts", callback: () => new ConflictReviewModal(plugin.app, this).open() });
+    plugin.addCommand({ id: "cloud-review-missing", name: "Cloud: review missing notes", callback: () => new MissingReviewModal(plugin.app, this).open() });
     plugin.addCommand({ id: "cloud-shared-groups", name: "Cloud: shared groups", callback: () => new SharedGroupsModal(plugin.app, this).open() });
     plugin.addCommand({ id: "cloud-time-machine", name: "Cloud: time machine", callback: () => new TimeMachineModal(plugin.app, this).open() });
     const touched = (path: string) => {
@@ -486,6 +548,7 @@ export class CloudController {
     if (this.state?.vaultId !== this.client.credentials.vaultId) this.state = undefined;
     const spaces = await this.store.get<Sealed>("spaces");
     this.spaces = spaces ? await unseal<KnownSpace[]>(spaces) : [];
+    for (const space of this.spaces) this.noteSpaceMissing(space.id, (await this.store.get<SpaceState>(`space:${space.id}`))?.missing);
     this.putAside = await this.store.get<string[]>("spaces-aside") ?? [];
     this.maxFileBytes = await this.store.get<number>("max-file-bytes");
     this.holdSkipped = await this.store.get<string>("hold-notice");
@@ -615,7 +678,8 @@ export class CloudController {
     return false;
   }
 
-  private async run(check = false): Promise<void> {
+  /** `answer`: the person's answer for files that are gone from this device (`answerMissing`), when this sync carries one. */
+  private async run(check = false, answer?: CarriedAnswer): Promise<void> {
     const client = this.client!, generation = this.generation;
     const state = this.state!;
     // On hold nothing goes to the cloud between checks: not the minute timer, not an edit, not a focus within 30 minutes.
@@ -715,7 +779,17 @@ export class CloudController {
       // Mail to JotDrop: open waiting sealed mail into local files first; the sync below uploads them like any other note.
       let convertedMail: { wrote: boolean; items: { id: string; paths: string[] }[] } = { wrote: false, items: [] };
       if (cloudStatus.mail?.enabled && cloudStatus.mail.pending) convertedMail = await this.convertMail(client, folder, cloudStatus.mail, active);
-      const report = await syncFolder(remote, folder, state.tracked, (next: Record<string, Base>) => this.store.put("state", { ...state, tracked: next }), { checkActive: active, seen: state.seen ??= {}, progress: progress("Syncing..."), maxFileBytes });
+      // Many files gone from this device stay in the cloud until the person answers. The sync gets the question the
+      // last one left, so what it asked about waits on, and whether the notes folder itself is gone: then one note is enough.
+      const asked = state.missing ?? [];
+      const folderMissing = !await this.plugin.app.vault.adapter.exists(folder.notes);
+      const mine = answer && answer.space === undefined ? answer : undefined;
+      const carried = sides(remote, folder, asked, mine);
+      const report = await syncFolder(carried.remote, carried.local, state.tracked, (next: Record<string, Base>) => this.store.put("state", { ...state, tracked: next }),
+        { checkActive: active, seen: state.seen ??= {}, progress: progress("Syncing..."), maxFileBytes, asked, answers: carried.answers, folderMissing });
+      if (mine) mine.waiting = report.missing;
+      state.missing = report.missing.length ? report.missing : undefined;
+      state.missingFolder = report.missing.length ? folderMissing : undefined;
       // Files saved before encrypted pieces move into pieces once, so storage counts their real size.
       if (pieces?.legacy) {
         const shrinking = progress("Making your cloud storage smaller...");
@@ -730,20 +804,28 @@ export class CloudController {
         }
       }
       state.conflicts = report.conflicts;
-      const big = report.skipped.length
-        ? ` ${report.skipped.length === 1 ? "1 file is" : `${report.skipped.length} files are`} larger than ${Math.round(maxFileBytes / 1048576)} MB, your plan's maximum per file, and ${report.skipped.length === 1 ? "stays" : "stay"} only on this device: ${report.skipped.slice(0, 3).map((path: string) => path.split("/").pop()).join(", ")}${report.skipped.length > 3 ? ` and ${report.skipped.length - 3} more` : ""}.`
-        : "";
+      const names = (paths: string[]) => `${paths.slice(0, 3).map((path) => path.split("/").pop()).join(", ")}${paths.length > 3 ? ` and ${paths.length - 3} more` : ""}`;
+      const large = report.skipped.filter((path: string) => !folder.offline.has(path)), away = report.skipped.filter((path: string) => folder.offline.has(path));
+      const big = (large.length
+        ? ` ${large.length === 1 ? "1 file is" : `${large.length} files are`} larger than ${Math.round(maxFileBytes / 1048576)} MB, your plan's maximum per file, and ${large.length === 1 ? "stays" : "stay"} only on this device: ${names(large)}.`
+        : "") + (away.length
+        ? ` ${away.length === 1 ? "1 file is" : `${away.length} files are`} in iCloud and not on this device right now: ${names(away)}. ${away.length === 1 ? "It syncs" : "They sync"} once iCloud has downloaded ${away.length === 1 ? "it" : "them"}.`
+        : "");
+      // Files that wait for an answer: the message says so and how to choose.
+      const waiting = this.missingWords({ files: report.missing, folderGone: folderMissing });
       state.message = (report.conflicts
         ? `${report.conflicts} ${report.conflicts === 1 ? "note was" : "notes were"} changed in two places. Both versions are kept: choose one with "Resolve now".`
-        : `Synced. ${report.uploaded} up, ${report.downloaded} down, ${report.deleted} removed.`) + big;
+        : `Synced. ${report.uploaded} up, ${report.downloaded} down, ${report.deleted} removed.`) + (waiting ? ` ${waiting.status}` : "") + big;
       await save();
       this.status = state.message;
       if (report.conflicts) this.conflictNotice(report.conflicts);
       if (await this.checkListLinks(client, folder, state, active)) redraw = true;
       // The own vault is done; a group that fails says so itself and never stops this.
-      if (await this.syncSpaces(client, active, abort.signal)) redraw = true;
+      if (await this.syncSpaces(client, active, abort.signal, answer)) redraw = true;
       const failed = this.spaces.filter((space) => this.spaceErrors.has(space.id));
-      if (failed.length) this.status = [this.status, ...failed.map((space) => `Group "${space.name || "Shared group"}" did not sync: ${this.spaceErrors.get(space.id)}`)].join(" ");
+      // A group whose notes wait says so too, as stored: also one that did not sync this time.
+      const groups = this.missing.filter((list) => list.space !== undefined).map((list) => this.missingWords(list)?.status ?? "");
+      if (failed.length || groups.length) this.status = [this.status, ...groups, ...failed.map((space) => `Group "${space.name || "Shared group"}" did not sync: ${this.spaceErrors.get(space.id)}`)].join(" ");
       // Ask JotDrop on a device that follows the shared AI key: once a day, whether it was replaced or removed elsewhere.
       void this.plugin.aiKeys.daily().then((said) => { if (said) new Notice(said, 10000); }, () => {});
     } catch (error) {
@@ -770,6 +852,9 @@ export class CloudController {
       throw error;
     } finally {
       if (this.abort === abort) this.abort = undefined;
+      // The notices follow the questions as they are now, also after a sync that failed. A sync that was stopped says
+      // nothing more.
+      if (this.generation === generation) this.missingNotice();
       this.changed();
       if (redraw) this.plugin.refreshViews();
     }
@@ -880,7 +965,7 @@ export class CloudController {
   private async saveSpaces(): Promise<void> { await this.store.put("spaces", await seal(this.spaces)); }
 
   /** Every group with its own state. A 401 here means this group, not this device; nothing here stops the own vault. */
-  private async syncSpaces(client: CloudClient, active: () => void, signal: AbortSignal): Promise<boolean> {
+  private async syncSpaces(client: CloudClient, active: () => void, signal: AbortSignal, answer?: CarriedAnswer): Promise<boolean> {
     let items;
     try { items = await listSpaces(client); } catch { return false; }
     let changed = false;
@@ -900,7 +985,7 @@ export class CloudController {
         this.spaces = [...this.spaces.filter((space) => space.id !== item.id), next];
         await this.saveSpaces();
         if (item.frozen) { if (await this.rescueUnsent(next)) changed = true; }
-        else if (await this.syncSpace(client, next, active, signal)) changed = true;
+        else if (await this.syncSpace(client, next, active, signal, answer?.space === next.id ? answer : undefined)) changed = true;
         this.spaceErrors.delete(item.id);
       } catch (error) {
         if ((error as { name?: string }).name === "AbortError") throw error;
@@ -922,10 +1007,13 @@ export class CloudController {
 
   private async forgetSynced(id: string): Promise<void> {
     const key = `space:${id}`, state = await this.store.get<SpaceState>(key);
-    if (state) await this.store.put(key, { ...state, tracked: {}, seen: {} });
+    // Nothing is shared any more, so no question about it is open either.
+    if (state) await this.store.put(key, { ...state, tracked: {}, seen: {}, missing: undefined });
+    this.noteSpaceMissing(id, undefined);
   }
 
-  private async syncSpace(own: CloudClient, space: KnownSpace, active: () => void, signal: AbortSignal): Promise<boolean> {
+  /** `answer`: the person's answer for this group's files that are gone from this device, when this sync carries one. */
+  private async syncSpace(own: CloudClient, space: KnownSpace, active: () => void, signal: AbortSignal, answer?: CarriedAnswer): Promise<boolean> {
     const client = spaceClient(own, space.id, space.key);
     const folder = new VaultFolder(this.plugin, this.editing, space.id);
     const key = `space:${space.id}`;
@@ -933,7 +1021,7 @@ export class CloudController {
     const save = () => this.store.put(key, state);
     // The folder itself is gone, whatever took it. That says nothing about the notes: starting over brings them back,
     // while reading it as deletions would remove them for everyone.
-    if (Object.keys(state.tracked).length && !await this.plugin.app.vault.adapter.exists(folder.notes)) { state.tracked = {}; await save(); }
+    if (Object.keys(state.tracked).length && !await this.plugin.app.vault.adapter.exists(folder.notes)) { state.tracked = {}; state.missing = undefined; await save(); }
     else if (!await this.plugin.app.vault.adapter.exists(folder.assets) && Object.keys(state.tracked).some((path) => path.startsWith("attachments/"))) {
       state.tracked = Object.fromEntries(Object.entries(state.tracked).filter(([path]) => !path.startsWith("attachments/")));
       await save();
@@ -989,8 +1077,16 @@ export class CloudController {
       },
     };
     const maxFileBytes: number = (await client.status()).pieces?.maxFileBytes ?? MAX_FILE_BYTES;
-    const report = await syncFolder(remote, folder, state.tracked, (next: Record<string, Base>) => this.store.put(key, { ...state, tracked: next }), { checkActive: active, seen: state.seen, maxFileBytes });
+    // Many notes of the group gone from this device: they stay in the group and wait, like the own notes. A folder that
+    // is gone starts over above, so here only the open question goes to the sync.
+    const asked = state.missing ?? [];
+    const carried = sides(remote, folder, asked, answer);
+    const report = await syncFolder(carried.remote, carried.local, state.tracked, (next: Record<string, Base>) => this.store.put(key, { ...state, tracked: next }),
+      { checkActive: active, seen: state.seen, maxFileBytes, asked, answers: carried.answers });
+    if (answer) answer.waiting = report.missing;
+    state.missing = report.missing.length ? report.missing : undefined;
     await save();
+    this.noteSpaceMissing(space.id, state.missing);
     return report.downloaded > 0 || report.deleted > 0;
   }
 
@@ -1201,6 +1297,71 @@ export class CloudController {
     return { client: this.client, state: this.state, folder };
   }
 
+  /** The files of each group that wait for an answer, as its last sync left them (kept in the group's own state). */
+  private readonly spaceMissing = new Map<string, MissingFile[]>();
+  private noteSpaceMissing(id: string, files: MissingFile[] | undefined): void {
+    if (files?.length) this.spaceMissing.set(id, files); else this.spaceMissing.delete(id);
+  }
+  /** The notices about the open questions, by what they say: a sync that changes nothing does not say them again. */
+  private readonly missingShown = new Map<string, Notice>();
+  /** The plugin unloaded (`lock`): whatever still runs here, this controller shows no notice any more. */
+  private unloaded = false;
+
+  /**
+   * The files gone from this device that the last sync left in the cloud: the own notes first, then each shared group
+   * that is on this device. Only while this device syncs, because an answer runs as a sync.
+   */
+  get missing(): MissingList[] {
+    if (!this.client || !this.state?.enabled) return [];
+    const own: MissingList[] = this.state.missing?.length ? [{ files: this.state.missing, folderGone: !!this.state.missingFolder }] : [];
+    return [...own, ...this.spaces.filter((space) => !space.gone && !space.frozen && this.spaceMissing.has(space.id))
+      .map((space) => ({ files: this.spaceMissing.get(space.id) as MissingFile[], space: space.id, group: space.name }))];
+  }
+
+  /** What to say about files that wait, with the folders as they are named in this vault. */
+  missingWords(list: MissingList): MissingWords | null {
+    return missing.words(list, normalizePath(this.plugin.settings.notesFolder).replace(/\/+$/, ""), this.plugin.resolveAssetsFolder().replace(/\/+$/, ""));
+  }
+
+  /**
+   * Right after a sync that left files waiting: the way to answer stays on screen until dismissed, one notice for each
+   * open question. A question is said once, and again only when its words change, not for each file that joins it.
+   * Its notice goes away when the question is answered or says something else, and when syncing stops here.
+   */
+  private missingNotice(): void {
+    if (this.unloaded) return;
+    const open = new Map(this.missing.map((list) => { const said = this.missingWords(list); return [said ? `${said.title}. ${said.card}` : "", list] as const; }));
+    for (const [text, notice] of this.missingShown) if (!open.has(text)) { notice.hide(); this.missingShown.delete(text); }
+    for (const [text, list] of open) {
+      if (this.missingShown.has(text)) continue;
+      const notice = new Notice(text, 0);
+      this.missingShown.set(text, notice);
+      // Obsidian's notice element; the test stub has none.
+      notice.messageEl?.createEl("button", { cls: "mod-cta", text: "Review" }).addEventListener("click", () => {
+        notice.hide();
+        new MissingReviewModal(this.plugin.app, this, list).open();
+      });
+    }
+  }
+
+  /**
+   * The person's answer for files a sync left in the cloud: put them back on this device, or delete them in the cloud
+   * too. It is for the files `shown` to the person, and of those only for the ones the last sync still asked about.
+   * The answer runs as a sync, so everything a sync guards holds here too. Gives what to tell the person.
+   */
+  async answerMissing(shown: MissingList, restore: boolean): Promise<string> {
+    await this.ready;
+    this.syncing();
+    const answer: CarriedAnswer = { space: shown.space, shown: shown.files, restore };
+    // The sync of that folder says what became of the answer (`waiting`). When something after it stops the sync, the
+    // answer was applied all the same: the person hears what it did, and the status says what went wrong.
+    try { await this.exclusive(() => this.run(true, answer)); } catch (error) { if (!answer.waiting) throw error; }
+    // On hold nothing ran; a group that did not sync says why.
+    if (!answer.waiting) throw new Error(this.onHold ? HOLD_STATUS : (shown.space && this.spaceErrors.get(shown.space)) || "This did not finish. Sync again to see what is left to do.");
+    const applied = answer.applied ?? new Set<string>(), waiting = new Map(answer.waiting.map((file) => [file.path, file.revision]));
+    return missing.done(shown.files.filter((file) => applied.has(file.path)), restore, shown.space !== undefined, shown.files.filter((file) => waiting.get(file.path) === file.revision).length);
+  }
+
   /** Right after a sync that kept two versions: the way to choose stays on screen until dismissed. */
   private conflictNotice(count: number): void {
     const notice = new Notice(`${count === 1 ? "1 note was" : `${count} notes were`} changed in two places. Both versions are kept.`, 0);
@@ -1357,7 +1518,14 @@ export class CloudController {
     window.clearTimeout(this.timer);
     this.generation++;
     this.abort?.abort();
+    this.dropMissingNotices();
     await this.running?.catch(() => {});
+  }
+
+  /** Syncing stops here (sync off, logged out, the plugin unloads): nothing is looked at any more, so the notices go. */
+  private dropMissingNotices(): void {
+    for (const notice of this.missingShown.values()) notice.hide();
+    this.missingShown.clear();
   }
 
   /** Forget this device's keys; the notes stay in the vault and in the cloud. */
@@ -1398,6 +1566,8 @@ export class CloudController {
     window.clearTimeout(this.timer);
     this.generation++;
     this.abort?.abort();
+    this.unloaded = true;
+    this.dropMissingNotices();
   }
 
   showSignIn(signup = false, signIn?: ProviderSignIn): void {

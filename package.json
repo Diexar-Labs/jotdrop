@@ -25,6 +25,7 @@
     "check:plugin-labels": "node scripts/check-plugin-labels.cjs",
     "check:plugin-expires": "node scripts/check-plugin-expires.cjs",
     "check:sync-hold-obsidian": "node scripts/check-sync-hold.cjs",
+    "check:cloud-missing-obsidian": "node scripts/check-cloud-missing.cjs",
     "check:hashtags": "node scripts/check-hashtags.cjs",
     "check:excalidraw": "node scripts/check-excalidraw.cjs",
     "check:view-refresh": "node scripts/check-view-refresh.cjs",
