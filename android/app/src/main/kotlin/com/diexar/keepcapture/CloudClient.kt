@@ -129,17 +129,18 @@ class CloudClient(val credentials: CloudCredentials) {
         val response = request(credentials.url, "/objects/$id${if (version == null) "" else "?revision=$version"}", "GET", null, credentials, limitSeconds = 300)
         val encrypted = parseEnvelope(response.getString("envelope"))
         val value = JSONObject(utf8(CloudCrypto.decrypt(credentials.vaultKey, encrypted, "jotdrop:object:v1:${credentials.vaultId}:$id")))
-        return manifest(id, revision(response), response.getBoolean("deleted"), value, CloudCrypto.safePath(value.getString("path")))
+        return manifest(id, revision(response), response.getBoolean("deleted"), value, CloudCrypto.safePath(value.getString("path")),
+            if (response.isNull("deviceId")) null else response.getString("deviceId"), response.optBoolean("purged"))
     }
 
-    private fun manifest(id: String, revision: Int, deleted: Boolean, value: JSONObject, path: String): CloudManifest {
+    private fun manifest(id: String, revision: Int, deleted: Boolean, value: JSONObject, path: String, deviceId: String? = null, purged: Boolean = false): CloudManifest {
         val invalid = "Encrypted file validation failed. No local files were changed."
         require(CloudCrypto.objectId(credentials.vaultKey, path) == id) { "Encrypted file identity does not match" }
         Instant.parse(value.getString("modifiedAt"))
         if (value.optInt("v", 1) != 2) {
             val bytes = CloudCrypto.decode(value.getString("content"))
             require(bytes.size <= CloudCrypto.MAX_FILE_BYTES) { "Cloud file exceeds the 4 MiB preview limit" }
-            return CloudManifest(id, revision, path, deleted, bytes.size, CloudSyncEngine.hash(bytes), emptyList(), bytes)
+            return CloudManifest(id, revision, path, deleted, bytes.size, CloudSyncEngine.hash(bytes), emptyList(), bytes, deviceId, purged)
         }
         val size = value.getLong("size")
         val hash = value.getString("hash")
@@ -153,7 +154,7 @@ class CloudClient(val credentials: CloudCredentials) {
             }
         }
         val bytes = if (count == 0) CloudCrypto.decode(value.getString("content")).also { require(it.size.toLong() == size && CloudCrypto.sha256Hex(it) == hash) { invalid } } else null
-        return CloudManifest(id, revision, path, deleted, size.toInt(), CloudCrypto.encode(hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()), pieces, bytes)
+        return CloudManifest(id, revision, path, deleted, size.toInt(), CloudCrypto.encode(hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()), pieces, bytes, deviceId, purged)
     }
 
     /** The file's bytes from its manifest, piece by piece; each piece and the whole file are checked. */
@@ -278,6 +279,10 @@ class CloudClient(val credentials: CloudCredentials) {
         return revision(call("${objectPath(id)}/restore", "POST", JSONObject().put("revision", version).put("baseRevision", baseRevision)))
     }
     fun devices(): JSONObject = call("/devices")
+    /** The cloud's devices by id, the signed-out ones too, each with the app it runs; null for one that never said. */
+    fun deviceApps(): Map<String, String?> = devices().getJSONArray("devices").let { list ->
+        (0 until list.length()).map(list::getJSONObject).associate { it.getString("id") to if (it.isNull("app")) null else it.getString("app") }
+    }
     /** The devices that sync when the plan syncs fewer than are signed in: exactly as many as the plan's limit. */
     fun setSyncDevices(ids: List<String>): JSONObject {
         require(ids.all(::validId)) { "Invalid device identity" }

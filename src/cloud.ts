@@ -56,14 +56,16 @@ export type ListLink = { id: string; revision: number; updatedAt: string; expire
  * It is kept with the baselines it belongs to, so the question stays open as long as they count: through sync off and
  * on, and through logging in again on this device. "Log out" drops the own baselines and the question with them; the
  * next sync then brings every file in the cloud back to this device as new.
+ * `removed`: the same for the question the other way, the files deleted in the cloud that the last sync left on this device.
  */
-type SpaceState = { tracked: Record<string, Base>; index: RemoteIndex; seen: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; rescued: Record<string, string>; missing?: MissingFile[] };
+type SpaceState = { tracked: Record<string, Base>; index: RemoteIndex; seen: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; rescued: Record<string, string>; missing?: MissingFile[]; removed?: MissingFile[] };
 type SyncState = {
   vaultId: string; enabled: boolean; binding: string; tracked: Record<string, Base>; index: RemoteIndex;
   seen?: Record<string, { size: number; modified: number; hash: string }>; upload?: Prepared; lastSynced?: string; message: string; conflicts: number;
-  /** Like a group's `missing`, for the own notes; `missingFolder`: the notes folder itself was not there at that sync. */
+  /** Like a group's `missing` and `removed`, for the own notes; `missingFolder`: the notes folder itself was not there at that sync. */
   missing?: MissingFile[];
   missingFolder?: boolean;
+  removed?: MissingFile[];
   /** The server no longer knows this device (signed out elsewhere); logging in again clears it. */
   accessLost?: boolean;
   /** plan.sync as the cloud last said it (null: everything syncs), and when a device on hold last asked. */
@@ -143,21 +145,28 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 /**
  * The person's answer for files a sync left in the cloud, on its way through one sync (`space`: the group it is for).
  * The sync of that folder says what became of it: the paths it was `applied` to, and the files that wait when it is done.
+ * `removed`: the answer is for the question the other way, files deleted in the cloud that a sync left on this device.
  */
-type CarriedAnswer = { space?: string; shown: MissingFile[]; restore: boolean; applied?: Set<string>; waiting?: MissingFile[] };
+type CarriedAnswer = { space?: string; shown: MissingFile[]; restore: boolean; removed?: boolean; applied?: Set<string>; waiting?: MissingFile[] };
 
 /**
  * The two sides of a sync for syncFolder. A file iCloud took off this device (`VaultFolder.offline`) is listed as too
  * big for any plan, so the sync leaves it alone instead of reading it as deleted. A sync that carries the person's
- * `answer` notes where it was applied: a file put back here, or deleted in the cloud.
+ * `answer` notes where it was applied: a file put back here, or deleted in the cloud; for the question the other way
+ * a file put back in the cloud, or removed here. `asked`: the open question the answer is for.
  */
-function sides<Remote extends { delete(path: string, baseRevision: number): Promise<unknown> }>(remote: Remote, folder: VaultFolder, asked: MissingFile[], answer?: CarriedAnswer) {
+function sides<Remote extends { write(path: string, bytes: Uint8Array, baseRevision: number): Promise<unknown>; delete(path: string, baseRevision: number): Promise<unknown> }>(remote: Remote, folder: VaultFolder, asked: MissingFile[], answer?: CarriedAnswer) {
   const answers = answer ? missing.answers(answer.shown, asked, answer.restore) : {};
   const applied = new Set<string>();
   if (answer) answer.applied = applied;
+  const there = !!answer?.removed;
   return {
     answers,
-    remote: { ...remote, delete: async (path: string, baseRevision: number) => {
+    remote: { ...remote, write: async (path: string, bytes: Uint8Array, baseRevision: number) => {
+      const saved = await remote.write(path, bytes, baseRevision);
+      if (there && answers[path]?.restore === true) applied.add(path);
+      return saved;
+    }, delete: async (path: string, baseRevision: number) => {
       const saved = await remote.delete(path, baseRevision);
       if (answers[path]?.restore === false) applied.add(path);
       return saved;
@@ -173,6 +182,9 @@ function sides<Remote extends { delete(path: string, baseRevision: number): Prom
       compareAndSet: async (path: string, expected: Uint8Array | null, replacement: Uint8Array | null) => {
         const done = await folder.compareAndSet(path, expected, replacement);
         if (done && !expected && replacement && answers[path]?.restore) applied.add(path);
+        // The other way. Only then: a file of the other question that is back here and was deleted in the cloud since
+        // is removed here by the sync itself, not by the answer.
+        if (done && there && expected && !replacement && answers[path]?.restore === false) applied.add(path);
         return done;
       },
     },
@@ -548,7 +560,7 @@ export class CloudController {
     if (this.state?.vaultId !== this.client.credentials.vaultId) this.state = undefined;
     const spaces = await this.store.get<Sealed>("spaces");
     this.spaces = spaces ? await unseal<KnownSpace[]>(spaces) : [];
-    for (const space of this.spaces) this.noteSpaceMissing(space.id, (await this.store.get<SpaceState>(`space:${space.id}`))?.missing);
+    for (const space of this.spaces) this.noteSpaceMissing(space.id, await this.store.get<SpaceState>(`space:${space.id}`));
     this.putAside = await this.store.get<string[]>("spaces-aside") ?? [];
     this.maxFileBytes = await this.store.get<number>("max-file-bytes");
     this.holdSkipped = await this.store.get<string>("hold-notice");
@@ -781,15 +793,17 @@ export class CloudController {
       if (cloudStatus.mail?.enabled && cloudStatus.mail.pending) convertedMail = await this.convertMail(client, folder, cloudStatus.mail, active);
       // Many files gone from this device stay in the cloud until the person answers. The sync gets the question the
       // last one left, so what it asked about waits on, and whether the notes folder itself is gone: then one note is enough.
-      const asked = state.missing ?? [];
+      // The same the other way: many files deleted in the cloud stay on this device until the person answers.
+      const asked = state.missing ?? [], askedRemoved = state.removed ?? [];
       const folderMissing = !await this.plugin.app.vault.adapter.exists(folder.notes);
       const mine = answer && answer.space === undefined ? answer : undefined;
-      const carried = sides(remote, folder, asked, mine);
+      const carried = sides(remote, folder, mine?.removed ? askedRemoved : asked, mine);
       const report = await syncFolder(carried.remote, carried.local, state.tracked, (next: Record<string, Base>) => this.store.put("state", { ...state, tracked: next }),
-        { checkActive: active, seen: state.seen ??= {}, progress: progress("Syncing..."), maxFileBytes, asked, answers: carried.answers, folderMissing });
-      if (mine) mine.waiting = report.missing;
+        { checkActive: active, seen: state.seen ??= {}, progress: progress("Syncing..."), maxFileBytes, asked, askedRemoved, answers: carried.answers, folderMissing });
+      if (mine) mine.waiting = mine.removed ? report.removed : report.missing;
       state.missing = report.missing.length ? report.missing : undefined;
       state.missingFolder = report.missing.length ? folderMissing : undefined;
+      state.removed = report.removed.length ? report.removed : undefined;
       // Files saved before encrypted pieces move into pieces once, so storage counts their real size.
       if (pieces?.legacy) {
         const shrinking = progress("Making your cloud storage smaller...");
@@ -812,10 +826,10 @@ export class CloudController {
         ? ` ${away.length === 1 ? "1 file is" : `${away.length} files are`} in iCloud and not on this device right now: ${names(away)}. ${away.length === 1 ? "It syncs" : "They sync"} once iCloud has downloaded ${away.length === 1 ? "it" : "them"}.`
         : "");
       // Files that wait for an answer: the message says so and how to choose.
-      const waiting = this.missingWords({ files: report.missing, folderGone: folderMissing });
+      const waiting = this.missingWords({ files: report.missing, folderGone: folderMissing }), leaving = this.missingWords({ files: report.removed, removed: true });
       state.message = (report.conflicts
         ? `${report.conflicts} ${report.conflicts === 1 ? "note was" : "notes were"} changed in two places. Both versions are kept: choose one with "Resolve now".`
-        : `Synced. ${report.uploaded} up, ${report.downloaded} down, ${report.deleted} removed.`) + (waiting ? ` ${waiting.status}` : "") + big;
+        : `Synced. ${report.uploaded} up, ${report.downloaded} down, ${report.deleted} removed.`) + (waiting ? ` ${waiting.status}` : "") + (leaving ? ` ${leaving.status}` : "") + big;
       await save();
       this.status = state.message;
       if (report.conflicts) this.conflictNotice(report.conflicts);
@@ -1008,7 +1022,7 @@ export class CloudController {
   private async forgetSynced(id: string): Promise<void> {
     const key = `space:${id}`, state = await this.store.get<SpaceState>(key);
     // Nothing is shared any more, so no question about it is open either.
-    if (state) await this.store.put(key, { ...state, tracked: {}, seen: {}, missing: undefined });
+    if (state) await this.store.put(key, { ...state, tracked: {}, seen: {}, missing: undefined, removed: undefined });
     this.noteSpaceMissing(id, undefined);
   }
 
@@ -1021,7 +1035,7 @@ export class CloudController {
     const save = () => this.store.put(key, state);
     // The folder itself is gone, whatever took it. That says nothing about the notes: starting over brings them back,
     // while reading it as deletions would remove them for everyone.
-    if (Object.keys(state.tracked).length && !await this.plugin.app.vault.adapter.exists(folder.notes)) { state.tracked = {}; state.missing = undefined; await save(); }
+    if (Object.keys(state.tracked).length && !await this.plugin.app.vault.adapter.exists(folder.notes)) { state.tracked = {}; state.missing = undefined; state.removed = undefined; await save(); }
     else if (!await this.plugin.app.vault.adapter.exists(folder.assets) && Object.keys(state.tracked).some((path) => path.startsWith("attachments/"))) {
       state.tracked = Object.fromEntries(Object.entries(state.tracked).filter(([path]) => !path.startsWith("attachments/")));
       await save();
@@ -1079,14 +1093,16 @@ export class CloudController {
     const maxFileBytes: number = (await client.status()).pieces?.maxFileBytes ?? MAX_FILE_BYTES;
     // Many notes of the group gone from this device: they stay in the group and wait, like the own notes. A folder that
     // is gone starts over above, so here only the open question goes to the sync.
-    const asked = state.missing ?? [];
-    const carried = sides(remote, folder, asked, answer);
+    // And the other way: many notes deleted in the group stay on this device and wait.
+    const asked = state.missing ?? [], askedRemoved = state.removed ?? [];
+    const carried = sides(remote, folder, answer?.removed ? askedRemoved : asked, answer);
     const report = await syncFolder(carried.remote, carried.local, state.tracked, (next: Record<string, Base>) => this.store.put(key, { ...state, tracked: next }),
-      { checkActive: active, seen: state.seen, maxFileBytes, asked, answers: carried.answers });
-    if (answer) answer.waiting = report.missing;
+      { checkActive: active, seen: state.seen, maxFileBytes, asked, askedRemoved, answers: carried.answers });
+    if (answer) answer.waiting = answer.removed ? report.removed : report.missing;
     state.missing = report.missing.length ? report.missing : undefined;
+    state.removed = report.removed.length ? report.removed : undefined;
     await save();
-    this.noteSpaceMissing(space.id, state.missing);
+    this.noteSpaceMissing(space.id, state);
     return report.downloaded > 0 || report.deleted > 0;
   }
 
@@ -1297,10 +1313,15 @@ export class CloudController {
     return { client: this.client, state: this.state, folder };
   }
 
-  /** The files of each group that wait for an answer, as its last sync left them (kept in the group's own state). */
+  /**
+   * The files of each group that wait for an answer, as its last sync left them (kept in the group's own state): the
+   * ones gone from this device, and the ones deleted in the group that are still here.
+   */
   private readonly spaceMissing = new Map<string, MissingFile[]>();
-  private noteSpaceMissing(id: string, files: MissingFile[] | undefined): void {
-    if (files?.length) this.spaceMissing.set(id, files); else this.spaceMissing.delete(id);
+  private readonly spaceRemoved = new Map<string, MissingFile[]>();
+  private noteSpaceMissing(id: string, state: { missing?: MissingFile[]; removed?: MissingFile[] } | undefined): void {
+    if (state?.missing?.length) this.spaceMissing.set(id, state.missing); else this.spaceMissing.delete(id);
+    if (state?.removed?.length) this.spaceRemoved.set(id, state.removed); else this.spaceRemoved.delete(id);
   }
   /** The notices about the open questions, by what they say: a sync that changes nothing does not say them again. */
   private readonly missingShown = new Map<string, Notice>();
@@ -1309,13 +1330,16 @@ export class CloudController {
 
   /**
    * The files gone from this device that the last sync left in the cloud: the own notes first, then each shared group
-   * that is on this device. Only while this device syncs, because an answer runs as a sync.
+   * that is on this device. Only while this device syncs, because an answer runs as a sync. Each can have a second
+   * question, the other way (`removed`): files deleted in the cloud that the last sync left on this device.
    */
   get missing(): MissingList[] {
     if (!this.client || !this.state?.enabled) return [];
-    const own: MissingList[] = this.state.missing?.length ? [{ files: this.state.missing, folderGone: !!this.state.missingFolder }] : [];
-    return [...own, ...this.spaces.filter((space) => !space.gone && !space.frozen && this.spaceMissing.has(space.id))
-      .map((space) => ({ files: this.spaceMissing.get(space.id) as MissingFile[], space: space.id, group: space.name }))];
+    const own: MissingList[] = [...(this.state.missing?.length ? [{ files: this.state.missing, folderGone: !!this.state.missingFolder }] : []),
+      ...(this.state.removed?.length ? [{ files: this.state.removed, removed: true }] : [])];
+    return [...own, ...this.spaces.filter((space) => !space.gone && !space.frozen).flatMap((space): MissingList[] => [
+      ...(this.spaceMissing.has(space.id) ? [{ files: this.spaceMissing.get(space.id) as MissingFile[], space: space.id, group: space.name }] : []),
+      ...(this.spaceRemoved.has(space.id) ? [{ files: this.spaceRemoved.get(space.id) as MissingFile[], space: space.id, group: space.name, removed: true }] : [])])];
   }
 
   /** What to say about files that wait, with the folders as they are named in this vault. */
@@ -1348,18 +1372,22 @@ export class CloudController {
    * The person's answer for files a sync left in the cloud: put them back on this device, or delete them in the cloud
    * too. It is for the files `shown` to the person, and of those only for the ones the last sync still asked about.
    * The answer runs as a sync, so everything a sync guards holds here too. Gives what to tell the person.
+   * The same for files deleted in the cloud that a sync left on this device (`shown.removed`): put them back in the
+   * cloud, or remove them here too.
    */
   async answerMissing(shown: MissingList, restore: boolean): Promise<string> {
     await this.ready;
     this.syncing();
-    const answer: CarriedAnswer = { space: shown.space, shown: shown.files, restore };
+    const answer: CarriedAnswer = { space: shown.space, shown: shown.files, restore, removed: !!shown.removed };
     // The sync of that folder says what became of the answer (`waiting`). When something after it stops the sync, the
     // answer was applied all the same: the person hears what it did, and the status says what went wrong.
     try { await this.exclusive(() => this.run(true, answer)); } catch (error) { if (!answer.waiting) throw error; }
     // On hold nothing ran; a group that did not sync says why.
     if (!answer.waiting) throw new Error(this.onHold ? HOLD_STATUS : (shown.space && this.spaceErrors.get(shown.space)) || "This did not finish. Sync again to see what is left to do.");
-    const applied = answer.applied ?? new Set<string>(), waiting = new Map(answer.waiting.map((file) => [file.path, file.revision]));
-    return missing.done(shown.files.filter((file) => applied.has(file.path)), restore, shown.space !== undefined, shown.files.filter((file) => waiting.get(file.path) === file.revision).length);
+    // Of what the person saw, a file still waits when the question still names it: also with another deletion, for a
+    // file that came back in the cloud and was deleted there again.
+    const applied = answer.applied ?? new Set<string>(), waiting = new Set(answer.waiting.map((file) => file.path));
+    return missing.done(shown.files.filter((file) => applied.has(file.path)), restore, shown.space !== undefined, shown.files.filter((file) => waiting.has(file.path)).length, !!shown.removed);
   }
 
   /** Right after a sync that kept two versions: the way to choose stays on screen until dismissed. */

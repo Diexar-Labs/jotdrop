@@ -26,7 +26,8 @@ export type Prepared = { id: string; baseRevision: number; envelope: string; chu
 export type SavedObject = { id: string; revision: number; sequence?: number };
 export type Piece = { name: string; size: number };
 export type Manifest = { path: string; modifiedAt: string; size: number; hash: string; pieces: Piece[]; bytes?: Uint8Array };
-export type StoredObject = { revision: number; deleted?: boolean; envelope: string; updatedAt?: string };
+/** `deviceId`: the device that made this version (a shared space does not say). `purged`: deleted forever. */
+export type StoredObject = { revision: number; deleted?: boolean; envelope: string; updatedAt?: string; deviceId?: string; purged?: boolean };
 export type CloudFile = { path: string; content: string; modifiedAt: string; bytes: Uint8Array };
 export type Change = { id: string; revision: number; deleted?: boolean; updatedAt: string };
 export type ChangesPage = { changes: Change[]; cursor: number; hasMore: boolean };

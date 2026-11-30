@@ -111,12 +111,12 @@ for (let n = 0; n < 500; n++) {
 }
 assert.ok(total > 290 * MiB);
 
-assert.deepEqual(await a.sync(), { uploaded: 5000, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+assert.deepEqual(await a.sync(), { uploaded: 5000, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
 const uploadPeak = peak;
 assert.ok(uploadPeak - baseline < 64 * MiB, `${uploadPeak} bytes in memory while uploading`);
 a.local.reads = 0;
 network.counts.reads = 0;
-assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
 assert.equal(a.local.reads, 0, 'A quiet sync reads no local file');
 assert.equal(network.counts.reads, 0, 'A quiet sync downloads nothing');
 
@@ -148,7 +148,7 @@ assert.ok(downloadPeak - baseline < 64 * MiB, `${downloadPeak} bytes in memory w
 await b.sync();
 b.local.reads = 0;
 network.counts.reads = 0;
-assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
 assert.equal(b.local.reads, 0);
 assert.equal(network.counts.reads, 0);
 
@@ -156,10 +156,10 @@ assert.equal(network.counts.reads, 0);
 for (let n = 0; n < 10; n++) a.set(`notes/Folder ${n % 30}/Note ${n}.md`, `notes/${n}#2#2100`);
 for (let n = 10; n < 15; n++) a.files.delete(`notes/Folder ${n % 30}/Note ${n}.md`);
 a.local.reads = 0;
-assert.deepEqual(await a.sync(), { uploaded: 10, downloaded: 0, deleted: 5, conflicts: 0, skipped: [], missing: [] });
+assert.deepEqual(await a.sync(), { uploaded: 10, downloaded: 0, deleted: 5, conflicts: 0, skipped: [], missing: [], removed: [] });
 assert.equal(a.local.reads, 10);
 network.counts.reads = 0;
-assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 10, deleted: 5, conflicts: 0, skipped: [], missing: [] });
+assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 10, deleted: 5, conflicts: 0, skipped: [], missing: [], removed: [] });
 assert.ok(network.counts.reads <= 15, `${network.counts.reads} cloud reads for 15 changes`);
 
 console.log(JSON.stringify({ files: 5000, mib: Math.round(total / MiB), baselineMiB: Math.round(baseline / MiB), uploadPeakMiB: Math.round(uploadPeak / MiB), downloadPeakMiB: Math.round(downloadPeak / MiB), seconds: Math.round((Date.now() - started) / 1000) }));

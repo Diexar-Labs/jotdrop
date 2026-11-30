@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createCloudServer } from '../server.mjs';
-import { CloudClient } from './client.mjs';
+import { CloudClient, identifyClient } from './client.mjs';
 import { isSpacePath, objectId, randomToken } from './crypto.mjs';
 import { asksFirst, cloudTimeline, conflictOriginal, copyName, hash, isPreserved, remoteFiles, restorePlan, syncFolder, syncPath, unavailable } from './sync.mjs';
 
@@ -47,7 +47,7 @@ function device(client) {
       catch (error) { if (error.status >= 400 && error.status < 500) return null; throw error; }
     },
   };
-  return { files, tracked, index, local, sync: () => syncFolder(remote, local, tracked, async () => {}, { seen }) };
+  return { files, tracked, index, local, sync: (options = {}) => syncFolder(remote, local, tracked, async () => {}, { seen, ...options }) };
 }
 
 test('two devices sync edits, moves and deletions, and keep both versions on conflict', async (t) => {
@@ -60,8 +60,8 @@ test('two devices sync edits, moves and deletions, and keep both versions on con
 
   a.files.set('notes/Shopping.md', text('Milk'));
   a.files.set('attachments/photo.jpg', new Uint8Array([1, 2, 3]));
-  assert.deepEqual(await a.sync(), { uploaded: 2, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
-  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 2, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await a.sync(), { uploaded: 2, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
+  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 2, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal(decode(b.files.get('notes/Shopping.md')), 'Milk');
 
   // An edit on one device arrives on the other; a quiet sync reads nothing new.
@@ -70,7 +70,7 @@ test('two devices sync edits, moves and deletions, and keep both versions on con
   assert.equal((await a.sync()).downloaded, 1);
   assert.equal(decode(a.files.get('notes/Shopping.md')), 'Milk, eggs');
   const reads = t.mock.method(owner, 'read');
-  assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal(reads.mock.callCount(), 0, 'Unchanged files are not downloaded again');
   reads.mock.restore();
   a.local.reads = 0;
@@ -80,8 +80,8 @@ test('two devices sync edits, moves and deletions, and keep both versions on con
   // Archive = a move: the new place uploads before the old one is removed.
   a.files.set('notes/Archive/Shopping.md', a.files.get('notes/Shopping.md'));
   a.files.delete('notes/Shopping.md');
-  assert.deepEqual(await a.sync(), { uploaded: 1, downloaded: 0, deleted: 1, conflicts: 0, skipped: [], missing: [] });
-  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 1, deleted: 1, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await a.sync(), { uploaded: 1, downloaded: 0, deleted: 1, conflicts: 0, skipped: [], missing: [], removed: [] });
+  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 1, deleted: 1, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.ok(!b.files.has('notes/Shopping.md') && b.files.has('notes/Archive/Shopping.md'));
 
   // Both change the same note: the local text stays, the cloud text comes next to it.
@@ -128,7 +128,7 @@ test('undo of an archive puts the note back on its old path: one note, its histo
   const a = device(owner), b = device(other);
   const note = 'notes/Plan.md', archived = 'notes/Archive/Plan.md';
   const move = (from, to) => { a.files.set(to, a.files.get(from)); a.files.delete(from); };
-  const quiet = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] };
+  const quiet = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] };
   a.files.set(note, text('Plan'));
   await a.sync();
   await b.sync();
@@ -172,7 +172,7 @@ test('a note changed in different places on two devices merges without a copy', 
   desktop.files.set(note, text(`---\ntags:\n  - health\nreminder: 2026-10-28T14:00\nreminder_repeat: daily\nreminder_done: 10\norder: -5\n---\n${body}`));
   phone.files.set(note, text(`---\ntags: [health]\nreminder: "2026-10-28T14:00"\nreminder_repeat: daily\nreminder_done: 10\n---\n${body}`));
   assert.equal((await desktop.sync()).uploaded, 1);
-  assert.deepEqual(await phone.sync(), { uploaded: 0, downloaded: 1, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 0, downloaded: 1, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)), 'The phone takes the cloud version: nothing of its own was lost');
 
   // The phone pins the card while the desktop edits the text: one merged note, both ways.
@@ -180,7 +180,7 @@ test('a note changed in different places on two devices merges without a copy', 
   phone.files.set(note, text(`${pinned}${body}`));
   desktop.files.set(note, text(`---\ntags:\n  - health\nreminder: 2026-10-28T14:00\nreminder_repeat: daily\nreminder_done: 10\norder: -5\n---\n# Daily\n\nStretch and walk.\n`));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   const merged = `${pinned}# Daily\n\nStretch and walk.\n`;
   assert.equal(decode(phone.files.get(note)), merged);
   assert.equal((await desktop.sync()).downloaded, 1);
@@ -211,7 +211,7 @@ test('a list ticked on two devices merges per line; without the shared version b
   desktop.files.set(note, text('- [x] milk\n- [ ] eggs\n- [ ] milk\n'));
   phone.files.set(note, text('- [ ] milk\n- [x] eggs\n- [ ] milk\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [x] milk\n- [x] eggs\n- [ ] milk\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
@@ -244,7 +244,7 @@ test('a task dragged on one device and ticked or dragged on the other, or ticked
   desktop.files.set(note, text('- [ ] eggs\n- [ ] bread\n- [ ] cheese\n- [ ] milk\n'));
   phone.files.set(note, text('- [x] milk\n- [ ] eggs\n- [ ] bread\n- [ ] cheese\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [ ] eggs\n- [ ] bread\n- [ ] cheese\n- [x] milk\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
@@ -253,7 +253,7 @@ test('a task dragged on one device and ticked or dragged on the other, or ticked
   desktop.files.set(note, text('- [ ] bread\n- [ ] cheese\n- [x] milk\n- [ ] eggs\n'));
   phone.files.set(note, text('- [ ] bread\n- [ ] cheese\n- [ ] eggs\n- [x] milk\n- [ ] tea\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [ ] bread\n- [ ] cheese\n- [x] milk\n- [ ] eggs\n- [ ] tea\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
@@ -264,14 +264,14 @@ test('a task dragged on one device and ticked or dragged on the other, or ticked
   desktop.files.set(note, text('- [ ] bread\n- [x] milk\n- [ ] eggs\n- [ ] tea\n- [x] cheese\n'));
   phone.files.set(note, text('- [ ] bread\n- [x] cheese\n- [x] milk\n- [x] eggs\n- [ ] tea\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [ ] bread\n- [x] milk\n- [x] eggs\n- [ ] tea\n- [x] cheese\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
   desktop.files.set(note, text('- [x] bread\n- [x] milk\n- [x] eggs\n- [ ] tea\n- [x] cheese\n'));
   phone.files.set(note, text('- [x] milk\n- [x] eggs\n- [ ] tea\n- [x] bread\n- [x] cheese\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [x] milk\n- [x] eggs\n- [ ] tea\n- [x] bread\n- [x] cheese\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
@@ -284,7 +284,7 @@ test('a task dragged on one device and ticked or dragged on the other, or ticked
   desktop.files.set(note, text('- [ ] eggs\n- [ ] bread\n- [ ] cheese\n- [x] milk\n'));
   phone.files.set(note, text('- [ ] bread\n- [ ] cheese\n- [x] eggs\n- [x] milk\n'));
   await desktop.sync();
-  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await phone.sync(), { uploaded: 1, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal((await desktop.sync()).downloaded, 1);
   assert.equal(decode(desktop.files.get(note)), '- [ ] bread\n- [ ] cheese\n- [x] milk\n- [x] eggs\n');
   assert.equal(decode(phone.files.get(note)), decode(desktop.files.get(note)));
@@ -310,7 +310,7 @@ test('a shared space stays out of the vault in both directions; an ordinary fold
   const old = 'notes/Shared/3F2A1C9E-8B7D-4E6F-A5C4-1D2E3F4A5B6C/Old.md';
   const saved = await owner.write(old, text('Old copy\n'), 0);
   b.tracked[old] = { revision: saved.revision, hash: await hash(text('Old copy\n')), deleted: false };
-  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.ok(!b.files.has(old) && !(old in b.tracked));
   const id = await objectId(owner.credentials.vaultKey, old);
   assert.equal((await owner.read(id)).deleted, false, 'Not removed from the cloud');
@@ -334,7 +334,7 @@ test('more than 500 files sync through the real server, and a quiet sync reads n
   await b.sync();
   b.local.reads = 0;
   const reads = t.mock.method(other, 'read');
-  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   assert.equal(b.local.reads + reads.mock.callCount(), 0);
 });
 
@@ -348,11 +348,11 @@ test('a file over 4 MiB stays on its device and the rest syncs; it is never dele
   a.files.set('notes/Trip.md', text('![[photo.jpg]]'));
   a.files.set('attachments/photo.jpg', new Uint8Array(1000));
   a.files.set('attachments/big.jpg', new Uint8Array(5 * 1024 * 1024));
-  assert.deepEqual(await a.sync(), { uploaded: 2, downloaded: 0, deleted: 0, conflicts: 0, skipped: ['attachments/big.jpg'], missing: [] });
-  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 2, deleted: 0, conflicts: 0, skipped: [], missing: [] });
+  assert.deepEqual(await a.sync(), { uploaded: 2, downloaded: 0, deleted: 0, conflicts: 0, skipped: ['attachments/big.jpg'], missing: [], removed: [] });
+  assert.deepEqual(await b.sync(), { uploaded: 0, downloaded: 2, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] });
   // A synced photo that is replaced by a bigger one: the cloud keeps the old one, nothing is removed anywhere.
   a.files.set('attachments/photo.jpg', new Uint8Array(5 * 1024 * 1024));
-  assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: ['attachments/big.jpg', 'attachments/photo.jpg'], missing: [] });
+  assert.deepEqual(await a.sync(), { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: ['attachments/big.jpg', 'attachments/photo.jpg'], missing: [], removed: [] });
   assert.equal((await b.sync()).deleted, 0);
   assert.equal(b.files.get('attachments/photo.jpg').length, 1000);
 });
@@ -458,6 +458,93 @@ test('reading the changes feed in a shared space keeps a known file whose newest
   assert.ok(!index.objects.new);
 });
 
+// What remoteFiles reads, in memory: the changes feed, the newest version of each file with the device that made it (a
+// shared space names none) and whether that was "delete forever", and the cloud's devices with the app each one runs.
+function feedCloud() {
+  const changes = [], files = new Map();
+  const cloud = {
+    devicesRead: 0,
+    offline: false,
+    change(id, deleted, deviceId, purged = false) {
+      const revision = (files.get(id)?.revision ?? 0) + 1;
+      files.set(id, { revision, deleted, ...(deviceId ? { deviceId } : {}), ...(purged ? { purged } : {}) });
+      changes.push({ id, revision, deleted });
+    },
+    client: {
+      listChanges: async (after) => ({ changes: changes.slice(after), cursor: changes.length, hasMore: false }),
+      readManifest: async (id) => ({ ...files.get(id), manifest: { path: `notes/${id}.md`, hash: '00'.repeat(32), size: 0 } }),
+      devices: async () => {
+        cloud.devicesRead++;
+        if (cloud.offline) throw Object.assign(new Error('Offline'), { status: 503 });
+        return { devices: [{ id: 'browser', app: 'web' }, { id: 'desktop', app: 'obsidian' }, { id: 'agent', app: 'mcp' }, { id: 'old', app: null }] };
+      },
+    },
+  };
+  return cloud;
+}
+// Each file as remoteFiles gives it: revision, deleted, and whether the web app deleted it.
+const marks = async (cloud, index) => Object.fromEntries((await remoteFiles(cloud.client, index)).map((entry) => [entry.path.slice(6, -3), [entry.revision, entry.deleted, entry.byHand === true]]));
+
+test('reading the cloud marks a file the web app deleted, from the device the cloud names for that version', async () => {
+  const cloud = feedCloud(), index = { cursor: 0, objects: {} }, six = ['a', 'b', 'c', 'd', 'e', 'f'];
+  for (const id of six) cloud.change(id, false, 'browser');
+  assert.deepEqual(await marks(cloud, index), Object.fromEntries(six.map((id) => [id, [1, false, false]])));
+  // Nothing was deleted, so nobody asks which devices there are: not for files the web app wrote either.
+  assert.equal(cloud.devicesRead, 0);
+  // Deleted by the web app, by another app, by a device the cloud does not list, by one that never said its app, by
+  // an AI agent, and deleted forever in the web app.
+  for (const [id, deviceId] of [['a', 'browser'], ['b', 'desktop'], ['c', 'unlisted'], ['d', 'old'], ['e', 'agent']]) cloud.change(id, true, deviceId);
+  cloud.change('f', true, 'browser', true);
+  assert.deepEqual(await marks(cloud, index), Object.fromEntries(six.map((id) => [id, [2, true, id === 'a']])));
+  // The devices were read once for all of them.
+  assert.equal(cloud.devicesRead, 1);
+  assert.deepEqual([index.objects.a.byHand, 'byHand' in index.objects.b, index.pending], [true, false, {}]);
+  // It is kept with the index: a sync that reads nothing new says the same, and reads no devices.
+  assert.deepEqual((await marks(cloud, structuredClone(index))).a, [2, true, true]);
+  assert.equal(cloud.devicesRead, 1);
+  // Saved again it is a file like any other; deleted then by another app, it is not the web app's deletion.
+  cloud.change('a', false, 'browser');
+  assert.deepEqual((await marks(cloud, index)).a, [3, false, false]);
+  assert.ok(!('byHand' in index.objects.a));
+  cloud.change('a', true, 'desktop');
+  assert.deepEqual((await marks(cloud, index)).a, [4, true, false]);
+  // The version that is read counts. Deleted by another app, then put back and thrown away in the web app: the web app's.
+  cloud.change('b', false, 'browser');
+  cloud.change('b', true, 'browser');
+  assert.deepEqual((await marks(cloud, index)).b, [4, true, true]);
+  // Deleted forever in the web app is never marked: not on top of another app's deletion, where nothing says any
+  // more who deleted the file first, and not on top of the web app's own either.
+  cloud.change('c', true, 'browser', true);
+  cloud.change('b', true, 'browser', true);
+  const after = await marks(cloud, index);
+  assert.deepEqual([after.c, after.b], [[3, true, false], [5, true, false]]);
+  assert.ok(!('byHand' in index.objects.b));
+});
+
+test('a shared space marks nothing, and a sync that cannot read the devices stops and marks the file the next time', async () => {
+  // A shared space names no devices: nothing is marked, and nobody asks which devices there are.
+  const space = feedCloud(), shared = { cursor: 0, objects: {} };
+  space.change('a', false);
+  await marks(space, shared);
+  space.change('a', true);
+  assert.deepEqual(await marks(space, shared), { a: [2, true, false] });
+  assert.equal(space.devicesRead, 0);
+
+  // The devices cannot be read: the sync stops there, like for any request that fails, and the deletion is not kept
+  // as read. So the next sync reads it again, and marks it.
+  const cloud = feedCloud(), index = { cursor: 0, objects: {} };
+  cloud.change('a', false, 'desktop');
+  await marks(cloud, index);
+  cloud.change('a', true, 'browser');
+  cloud.offline = true;
+  let saved;
+  await assert.rejects(remoteFiles(cloud.client, index, { save: async () => { saved = structuredClone(index); } }), /Offline/);
+  assert.deepEqual([saved.cursor, saved.pending, saved.objects.a.deleted], [2, { a: 2 }, false]);
+  cloud.offline = false;
+  assert.deepEqual(await marks(cloud, saved), { a: [2, true, true] });
+  assert.deepEqual(saved.pending, {});
+});
+
 test('a note deleted forever reaches devices that were away as a deletion, and an old copy does not come back', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'jotdrop-sync-test-'));
   const enrollmentToken = randomToken(), app = await createCloudServer({ dataDir: directory, enrollmentToken });
@@ -501,11 +588,18 @@ function brakeCloud() {
   const objects = new Map();
   const cloud = {
     objects,
-    // Deletions and downloads the cloud still takes; after that the connection is gone.
+    // Deletions, downloads and uploads the cloud still takes; after that the connection is gone.
     deletions: Infinity,
     downloads: Infinity,
+    uploads: Infinity,
     // The paths the cloud has as a file now.
     paths: () => [...objects].filter(([, object]) => !object.deleted).map(([path]) => path).sort(),
+    // What another device does in the cloud, one that asks nothing first (an app from before the brake, or the web
+    // app): it deletes files, moves one (its content under another name), or writes a new version.
+    // `byHand`: it was the web app.
+    drop(paths, byHand = false) { for (const path of paths) objects.set(path, { ...objects.get(path), revision: objects.get(path).revision + 1, deleted: true, byHand }); },
+    move(path, to) { objects.set(to, { revision: 1, deleted: false, bytes: objects.get(path).bytes }); cloud.drop([path]); },
+    put(path, bytes) { objects.set(path, { revision: (objects.get(path)?.revision ?? 0) + 1, deleted: false, bytes }); },
     device() {
       const files = new Map(), tracked = {}, seen = {};
       const local = {
@@ -523,12 +617,13 @@ function brakeCloud() {
         async conflict(path, revision, bytes) { files.set(copyName(path, `.cloud-conflict-r${revision}`), bytes); },
       };
       const remote = {
-        list: () => Promise.all([...objects].map(async ([path, object]) => ({ path, revision: object.revision, deleted: object.deleted, hash: await hash(object.bytes), bytes: async () => {
+        list: () => Promise.all([...objects].map(async ([path, object]) => ({ path, revision: object.revision, deleted: object.deleted, hash: await hash(object.bytes), ...(object.deleted && object.byHand ? { byHand: true } : {}), bytes: async () => {
           if (--cloud.downloads < 0) throw new Error('Offline');
           return object.bytes;
         } }))),
         async write(path, bytes, baseRevision) {
           if ((objects.get(path)?.revision ?? 0) !== baseRevision) throw new Error('409');
+          if (--cloud.uploads < 0) throw new Error('Offline');
           objects.set(path, { revision: baseRevision + 1, deleted: false, bytes });
           return { path, revision: baseRevision + 1, deleted: false, hash: await hash(bytes) };
         },
@@ -554,7 +649,7 @@ async function synced(paths) {
   assert.equal((await phone.sync()).uploaded, paths.length);
   return { cloud, phone };
 }
-const still = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] };
+const still = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [], removed: [] };
 // What a sync reports as missing, and the person's answer to that.
 const asked = (paths, revision = 1) => paths.map((path) => ({ path, revision }));
 const answer = (missing, restore) => Object.fromEntries(missing.map(({ path, revision }) => [path, { revision, restore }]));
@@ -654,8 +749,11 @@ test('"put them back" downloads the missing notes again; "delete them in the clo
     assert.deepEqual(await phone.sync({ answers: answer(missing, false) }), { ...still, deleted: 15 });
     assert.deepEqual(cloud.paths(), paths.slice(15));
     assert.deepEqual(await phone.sync(), still);
-    // What the cloud deleted goes from the other devices as before (the question the other way is a later phase).
-    assert.deepEqual(await desktop.sync(), { ...still, deleted: 15 });
+    // The other device still has them: there the same brake asks the other way, and "remove them here too" follows.
+    const { removed } = await desktop.sync();
+    assert.deepEqual(removed, asked(gone, 2));
+    assert.deepEqual([...desktop.files.keys()].sort(), paths);
+    assert.deepEqual(await desktop.sync({ answers: answer(removed, false), askedRemoved: removed }), { ...still, deleted: 15 });
     assert.deepEqual([...desktop.files.keys()].sort(), paths.slice(15));
   }
 });
@@ -735,7 +833,8 @@ test('what a sync has already deleted is no note of this device any more: the no
     assert.deepEqual(await phone.sync({ answers: answer(missing, true) }), { ...still, downloaded: 15, deleted: 5 });
     assert.deepEqual(cloud.paths(), gone);
   }
-  // Another device deleted 15, and here the 5 that are left are gone: the 15 go from this phone, the 5 wait.
+  // Another device deleted 15, and here the 5 that are left are gone. The 15 wait on this phone (the brake the other
+  // way), and next to them the 5 are all that is left, so they wait in the cloud.
   {
     const { cloud, phone } = await synced(paths), desktop = cloud.device();
     await desktop.sync();
@@ -743,7 +842,12 @@ test('what a sync has already deleted is no note of this device any more: the no
     await desktop.sync({ answers: answer((await desktop.sync()).missing, false) });
     assert.deepEqual(cloud.paths(), rest);
     for (const path of rest) phone.files.delete(path);
-    assert.deepEqual(await phone.sync(), { ...still, deleted: 15, missing: asked(rest) });
+    const both = await phone.sync();
+    assert.deepEqual(both, { ...still, missing: asked(rest), removed: asked(gone, 2) });
+    assert.deepEqual(cloud.paths(), rest);
+    assert.deepEqual([...phone.files.keys()].sort(), gone);
+    // "Remove them here too" for the 15: they go from this phone, and the 5 still wait.
+    assert.deepEqual(await phone.sync({ answers: answer(both.removed, false), asked: both.missing, askedRemoved: both.removed }), { ...still, deleted: 15, missing: asked(rest) });
     assert.deepEqual(cloud.paths(), rest);
     assert.equal(phone.files.size, 0);
   }
@@ -807,7 +911,7 @@ test('while many notes wait, the rest of the sync goes on: new and changed notes
   phone.files.set(paths[18], text('Changed on the phone'));
   // Up: the moved note's new place, the new note and the changed one. Down: the desktop's new and changed note.
   // Deleted: the moved note's old place in the cloud, and here the note the desktop deleted.
-  assert.deepEqual(await phone.sync(), { uploaded: 3, downloaded: 2, deleted: 2, conflicts: 0, skipped: [], missing: asked(paths.slice(0, 12)) });
+  assert.deepEqual(await phone.sync(), { uploaded: 3, downloaded: 2, deleted: 2, conflicts: 0, skipped: [], missing: asked(paths.slice(0, 12)), removed: [] });
   assert.equal(decode(phone.files.get(paths[19])), 'Changed on the desktop');
   assert.ok(!phone.files.has(paths[17]));
   assert.equal(decode(cloud.objects.get(paths[18]).bytes), 'Changed on the phone');
@@ -866,7 +970,11 @@ test('a group counts on its own: 12 of its 15 notes thrown away at once is asked
   assert.deepEqual([missing, deleted], [asked(paths.slice(0, 12)), 0]);
   assert.deepEqual(await member.sync(), still);
   assert.deepEqual(await phone.sync({ answers: answer(missing, false) }), { ...still, deleted: 12 });
-  assert.deepEqual(await member.sync(), { ...still, deleted: 12 });
+  // The other member still has them: there the brake asks the other way, and "remove them here too" follows.
+  const { removed } = await member.sync();
+  assert.deepEqual(removed, asked(paths.slice(0, 12), 2));
+  assert.equal(member.files.size, 15);
+  assert.deepEqual(await member.sync({ answers: answer(removed, false), askedRemoved: removed }), { ...still, deleted: 12 });
   assert.deepEqual([...member.files.keys()].sort(), paths.slice(12));
 });
 
@@ -1026,6 +1134,492 @@ test('while a question is open one more lost note is enough, an attachment alway
     assert.deepEqual(await phone.sync({ answers: answer(asked(photos(2)), false), asked: asked(photos(2)) }), { ...still, deleted: 2 });
     assert.deepEqual(cloud.paths(), paths.filter((path) => !photos(2).includes(path)));
   }
+});
+
+// The same brake the other way (design A10, phase R4): another device deleted many files in the cloud, and this device
+// still has them. `cloud.drop` is that other device: an app from before the brake, or the web app.
+test('a sync that would remove many notes here that were deleted in the cloud removes none of them and names them', async () => {
+  for (const [known, lost, asks] of [[20, 15, true], [300, 9, false], [300, 10, true], [8, 4, false], [8, 5, true], [3, 3, true], [3, 2, false], [1, 1, false]]) {
+    const paths = numbered(known), { cloud, phone } = await synced(paths), there = paths.slice(0, lost);
+    cloud.drop(there);
+    const result = await phone.sync();
+    if (asks) {
+      assert.deepEqual(result, { ...still, removed: asked(there, 2) }, `${lost} of ${known}`);
+      assert.deepEqual([...phone.files.keys()].sort(), paths, `${lost} of ${known}: nothing is removed here`);
+      // Waiting costs nothing: a later sync says the same, and nothing was saved about them.
+      assert.deepEqual(await phone.sync(), { ...still, removed: asked(there, 2) }, `${lost} of ${known}`);
+      assert.ok(there.every((path) => phone.tracked[path].revision === 1 && !phone.tracked[path].deleted));
+    } else {
+      assert.deepEqual(result, { ...still, deleted: lost }, `${lost} of ${known}`);
+      assert.deepEqual([...phone.files.keys()].sort(), paths.slice(lost), `${lost} of ${known}`);
+    }
+  }
+  // What went before is no note of this device any more: 4 of 8 go, and then the 4 that are left are all of them.
+  const eight = numbered(8), { cloud, phone } = await synced(eight);
+  cloud.drop(eight.slice(0, 4));
+  assert.deepEqual(await phone.sync(), { ...still, deleted: 4 });
+  cloud.drop(eight.slice(4));
+  assert.deepEqual(await phone.sync(), { ...still, removed: asked(eight.slice(4), 2) });
+  assert.deepEqual([...phone.files.keys()].sort(), eight.slice(4));
+  // The trash is not counted: 3 notes next to a trash with 5, and all 3 were deleted there.
+  const trash = await synced([...numbered(3), ...numbered(5, 'notes/Trash')]);
+  trash.cloud.drop(numbered(3));
+  assert.deepEqual(await trash.phone.sync(), { ...still, removed: asked(numbered(3), 2) });
+  // A trash that was emptied there goes here too, whatever its size.
+  const emptied = await synced([...numbered(40), ...numbered(30, 'notes/Trash')]);
+  emptied.cloud.drop(numbered(30, 'notes/Trash'));
+  assert.deepEqual(await emptied.phone.sync(), { ...still, deleted: 30 });
+  assert.deepEqual([...emptied.phone.files.keys()].sort(), numbered(40));
+});
+
+test('notes another device moved to the trash, the archive or another folder, and a trash it emptied, never ask here', async () => {
+  const paths = numbered(40), { cloud, phone } = await synced(paths), desktop = cloud.device();
+  assert.equal((await desktop.sync()).downloaded, 40);
+  // 12 to the trash and 12 to the archive on the desktop: their content is in the cloud under another name.
+  for (const [folder, from] of [['Trash', 0], ['Archive', 12]]) for (const path of paths.slice(from, from + 12)) {
+    desktop.files.set(path.replace('notes/', `notes/${folder}/`), desktop.files.get(path));
+    desktop.files.delete(path);
+  }
+  assert.deepEqual(await desktop.sync(), { ...still, uploaded: 24, deleted: 24 });
+  assert.deepEqual(await phone.sync(), { ...still, downloaded: 24, deleted: 24 });
+  assert.deepEqual([...phone.files.keys()].sort(), [...desktop.files.keys()].sort());
+  // 30 notes moved in the cloud to another folder by a device that asks nothing: still a move.
+  const moved = await synced(numbered(30));
+  for (const path of numbered(30)) moved.cloud.move(path, path.replace('notes/', 'notes/Projects/'));
+  assert.deepEqual(await moved.phone.sync(), { ...still, downloaded: 30, deleted: 30 });
+  assert.deepEqual([...moved.phone.files.keys()].sort(), numbered(30, 'notes/Projects'));
+  // The desktop empties its trash: thrown away before, so it goes here too.
+  for (const path of [...desktop.files.keys()]) if (path.startsWith('notes/Trash/')) desktop.files.delete(path);
+  assert.deepEqual(await desktop.sync(), { ...still, deleted: 12 });
+  assert.deepEqual(await phone.sync(), { ...still, deleted: 12 });
+  assert.equal(phone.files.size, 28);
+});
+
+test('notes deleted by hand in the web app are removed here as always, however many, and nobody is asked', async () => {
+  const paths = numbered(20), there = paths.slice(0, 15);
+  {
+    // 15 of 20 thrown away in the web app, then the other 5: they go here, as before the brake.
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there, true);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 15 });
+    assert.deepEqual([...phone.files.keys()].sort(), paths.slice(15));
+    cloud.drop(paths.slice(15), true);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 5 });
+    assert.equal(phone.files.size, 0);
+  }
+  {
+    // What went by hand is no note of this device any more. 10 by hand and 5 by an app that asks nothing: the 5 are
+    // half of the 10 that are left, so they stay and are named. Without the 10, 5 of 20 is an ordinary deletion.
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(paths.slice(0, 10), true);
+    cloud.drop(paths.slice(10, 15));
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 10, removed: asked(paths.slice(10, 15), 2) });
+    assert.deepEqual([...phone.files.keys()].sort(), paths.slice(10));
+    const plain = await synced(paths);
+    plain.cloud.drop(paths.slice(10, 15));
+    assert.deepEqual(await plain.phone.sync(), { ...still, deleted: 5 });
+  }
+  {
+    // A note changed here meanwhile is kept as always: a copy of the deletion next to it, and no question.
+    const { cloud, phone } = await synced(paths);
+    phone.files.set(paths[0], text('Changed here'));
+    cloud.drop(there, true);
+    const result = await phone.sync();
+    assert.deepEqual([result.deleted, result.conflicts, result.removed], [14, 1, []]);
+    assert.equal(decode(phone.files.get(paths[0])), 'Changed here');
+  }
+  {
+    // A question is open about 15 notes an app deleted. In the web app the person throws 3 of them away again (they
+    // had been put back there), and one more note and a photo: those go, and the 12 stay for the answer. Deleted by an
+    // app, the note and the photo would have joined the question.
+    const all = [...paths, ...photos(2)], { cloud, phone } = await synced(all);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    assert.deepEqual(removed, asked(there, 2));
+    for (const path of paths.slice(0, 3)) cloud.put(path, text(`Text of ${path}`));
+    cloud.drop(paths.slice(0, 3), true);
+    cloud.drop([paths[15], photos(2)[0]], true);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, deleted: 5, removed: asked(paths.slice(3, 15), 2) });
+    assert.deepEqual([...phone.files.keys()].sort(), [...paths.slice(3, 15), ...paths.slice(16), photos(2)[1]].sort());
+    cloud.drop([paths[16], photos(2)[1]]);
+    assert.deepEqual((await phone.sync({ askedRemoved: asked(paths.slice(3, 15), 2) })).removed.length, 14);
+  }
+  {
+    // The person's answer for a deletion counts first, also for one made by hand.
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there, true);
+    assert.deepEqual(await phone.sync({ answers: answer(asked(there, 2), true) }), { ...still, uploaded: 15 });
+    assert.deepEqual(cloud.paths(), paths);
+  }
+  {
+    // Attachments the same: all 12 photos deleted by hand go.
+    const { cloud, phone } = await synced([...numbered(3), ...photos(12)]);
+    cloud.drop(photos(12), true);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 12 });
+    assert.deepEqual([...phone.files.keys()].sort(), numbered(3));
+  }
+});
+
+test('through the real server: 12 of 15 notes thrown away in the web app go from another device; thrown away by another app, or deleted forever, they wait', async (t) => {
+  t.after(() => identifyClient());
+  const paths = numbered(15), gone = paths.slice(0, 12);
+  for (const [deleter, asks] of [['web', false], ['obsidian', true], ['mcp', true]]) {
+    const directory = await mkdtemp(join(tmpdir(), 'jotdrop-sync-test-'));
+    const enrollmentToken = randomToken(), app = await createCloudServer({ dataDir: directory, enrollmentToken, freeDeviceLimit: 100 });
+    t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+    // Every request says which app sends it; the server keeps that per device.
+    identifyClient('android', '0.28.84');
+    const phone = (await CloudClient.create({ url: `http://127.0.0.1:${app.port}`, enrollmentToken, deviceName: 'Phone' })).client;
+    const other = await CloudClient.claim({ pairingCode: (await phone.makePairing('Other')).pairingCode });
+    const browser = await CloudClient.claim({ pairingCode: (await phone.makePairing('Browser')).pairingCode });
+    const a = device(phone);
+    for (const path of paths) a.files.set(path, text(`Text of ${path}`));
+    assert.equal((await a.sync()).uploaded, 15);
+    // A phone that was away: it still has all 15 as at its last sync.
+    const away = async () => {
+      const late = device(phone);
+      for (const path of paths) {
+        late.files.set(path, text(`Text of ${path}`));
+        late.tracked[path] = { revision: 1, hash: await hash(text(`Text of ${path}`)), deleted: false };
+      }
+      return late;
+    };
+    identifyClient(deleter, deleter === 'web' ? undefined : '1.0.0');
+    for (const path of gone) await other.remove(await objectId(other.credentials.vaultKey, path), 1);
+    identifyClient('android', '0.28.84');
+    assert.deepEqual(await a.sync(), asks ? { ...still, removed: asked(gone, 2) } : { ...still, deleted: 12 }, deleter);
+    assert.equal(a.files.size, asks ? 15 : 3, deleter);
+    // Signed out afterwards, that device is still listed: a phone that syncs only now sees the same.
+    await phone.revokeDevice(other.credentials.deviceId);
+    assert.deepEqual(await (await away()).sync(), asks ? { ...still, removed: asked(gone, 2) } : { ...still, deleted: 12 }, `${deleter}, later`);
+    // Then the web app deletes the 12 forever. Whoever threw them away first, nothing says so any more: a phone that
+    // still has them asks, also one whose question was about the deletion before.
+    identifyClient('web');
+    for (const path of gone) await browser.purge(path, 2);
+    identifyClient('android', '0.28.84');
+    if (asks) assert.deepEqual(await a.sync({ askedRemoved: asked(gone, 2) }), { ...still, removed: asked(gone, 3) }, `${deleter}, deleted forever with the question open`);
+    const last = await away(), { removed } = await last.sync();
+    assert.deepEqual(removed, asked(gone, 3), `${deleter}, deleted forever`);
+    // "Put them back in the cloud" writes them again on top of what is left there.
+    assert.deepEqual(await last.sync({ answers: answer(removed, true), askedRemoved: removed }), { ...still, uploaded: 12 }, `${deleter}, put back`);
+    assert.deepEqual((await remoteFiles(phone, { cursor: 0, objects: {} })).filter((file) => !file.deleted).map((file) => file.path).sort(), paths, deleter);
+  }
+});
+
+test('"put them back in the cloud" uploads the notes again; "remove them here too" removes exactly those', async () => {
+  const paths = numbered(20), there = paths.slice(0, 15);
+  {
+    const { cloud, phone } = await synced(paths), desktop = cloud.device();
+    await desktop.sync();
+    cloud.drop(there);
+    assert.deepEqual(await desktop.sync(), { ...still, removed: asked(there, 2) });
+    const { removed } = await phone.sync();
+    assert.deepEqual(removed, asked(there, 2));
+    assert.deepEqual(await phone.sync({ answers: answer(removed, true), askedRemoved: removed }), { ...still, uploaded: 15 });
+    assert.deepEqual(cloud.paths(), paths);
+    assert.ok(there.every((path) => cloud.objects.get(path).revision === 3 && decode(cloud.objects.get(path).bytes) === `Text of ${path}`));
+    assert.deepEqual([...phone.files.keys()].sort(), paths);
+    assert.deepEqual(await phone.sync(), still);
+    // The other device had the same question. The notes are back in the cloud as it has them, so its question is gone.
+    assert.deepEqual(await desktop.sync({ askedRemoved: asked(there, 2) }), still);
+    assert.deepEqual([...desktop.files.keys()].sort(), paths);
+  }
+  {
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    assert.deepEqual(await phone.sync({ answers: answer(removed, false), askedRemoved: removed }), { ...still, deleted: 15 });
+    assert.deepEqual([...phone.files.keys()].sort(), paths.slice(15));
+    assert.ok(there.every((path) => cloud.objects.get(path).revision === 2 && cloud.objects.get(path).deleted), 'Nothing changed in the cloud');
+    assert.deepEqual(await phone.sync(), still);
+  }
+  // What a sync has already removed here is no note of this device any more. The answer "remove 15" comes when the
+  // other 5 were deleted there as well: the 15 go, and the 5 are all that is left, so they stay and are named.
+  {
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    cloud.drop(paths.slice(15));
+    assert.deepEqual(await phone.sync({ answers: answer(removed, false) }), { ...still, deleted: 15, removed: asked(paths.slice(15), 2) });
+    assert.deepEqual([...phone.files.keys()].sort(), paths.slice(15));
+  }
+  // With "put them back" the cloud has 20 notes again, and 5 of 20 deleted there is an ordinary deletion.
+  {
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    cloud.drop(paths.slice(15));
+    assert.deepEqual(await phone.sync({ answers: answer(removed, true) }), { ...still, uploaded: 15, deleted: 5 });
+    assert.deepEqual([...phone.files.keys()].sort(), there);
+    assert.deepEqual(cloud.paths(), there);
+  }
+});
+
+test('an answer the other way counts for the deletion it was about, while the note is still here as it was, and once', async () => {
+  const paths = numbered(20), there = paths.slice(0, 15);
+  for (const restore of [false, true]) {
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    // An answer about another version is no answer, and neither is one without a yes or a no.
+    assert.deepEqual(await phone.sync({ answers: answer(asked(there, 1), restore) }), { ...still, removed }, `restore ${restore}`);
+    assert.deepEqual(await phone.sync({ answers: answer(asked(there, 3), restore) }), { ...still, removed }, `restore ${restore}`);
+    assert.deepEqual(await phone.sync({ answers: Object.fromEntries(there.map((path) => [path, { revision: 2 }])) }), { ...still, removed }, `restore ${restore}`);
+    assert.deepEqual(await phone.sync({ answers: Object.fromEntries(there.map((path) => [path, { revision: 2, restore: 'yes' }])) }), { ...still, removed }, `restore ${restore}`);
+    // Meanwhile one note was written again elsewhere, one was changed here, and one was removed here by hand.
+    cloud.put(there[0], text('Written again elsewhere'));
+    phone.files.set(there[1], text('Changed here'));
+    phone.files.delete(there[2]);
+    const answered = await phone.sync({ answers: answer(removed, restore), askedRemoved: removed });
+    // The note written again comes in, the one changed here stays next to a copy, as without any answer.
+    assert.deepEqual(answered, { ...still, downloaded: 1, conflicts: 1, ...(restore ? { uploaded: 12 } : { deleted: 12 }) }, `restore ${restore}`);
+    assert.equal(decode(phone.files.get(there[0])), 'Written again elsewhere');
+    assert.equal(decode(phone.files.get(there[1])), 'Changed here');
+    assert.ok(cloud.objects.get(there[1]).deleted && cloud.objects.get(there[1]).revision === 2);
+    assert.ok(!phone.files.has(there[2]));
+    assert.ok(there.slice(3).every((path) => phone.files.has(path) === restore && cloud.objects.get(path).deleted === !restore), `restore ${restore}`);
+    // The same answer once more changes nothing.
+    assert.deepEqual(await phone.sync({ answers: answer(removed, restore), askedRemoved: removed }), { ...still, conflicts: 1 }, `restore ${restore}`);
+    assert.ok(there.slice(3).every((path) => phone.files.has(path) === restore && cloud.objects.get(path).deleted === !restore), `restore ${restore}`);
+    // An answer that names a deletion is none for a note that is only gone from this device: the cloud has another
+    // version of it than the answer names. (Keeping the answers of the two questions apart is the app's work.)
+    const other = await synced(paths);
+    for (const path of there) other.phone.files.delete(path);
+    assert.deepEqual(await other.phone.sync({ answers: answer(asked(there, 2), restore) }), { ...still, missing: asked(there) }, `restore ${restore}`);
+  }
+});
+
+test('what an open question the other way asked about stays here until its answer, whatever is left of it', async () => {
+  const paths = [...photos(4), ...numbered(20), ...numbered(3, 'notes/Trash')];
+  {
+    // "Put them back in the cloud" is cut off after 11 uploads: the 4 notes that are left are under every limit by themselves.
+    const { cloud, phone } = await synced(paths), there = numbered(20).slice(0, 15), left = there.slice(11);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    cloud.uploads = 11;
+    await assert.rejects(phone.sync({ answers: answer(removed, true), askedRemoved: removed }), /Offline/);
+    cloud.uploads = Infinity;
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked(left, 2) });
+    assert.ok(left.every((path) => phone.files.has(path)));
+    // Without the open question they would go from this device: 4 of 20.
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 4 });
+    assert.ok(left.every((path) => !phone.files.has(path)));
+  }
+  {
+    // Everything was deleted there. Another device put the notes back; the photos and the notes from the trash are left.
+    const { cloud, phone } = await synced(paths), rest = [...photos(4), ...numbered(3, 'notes/Trash')];
+    cloud.drop(paths);
+    const { removed } = await phone.sync();
+    assert.deepEqual(removed, asked(paths, 2));
+    for (const path of numbered(20)) cloud.put(path, text(`Text of ${path}`));
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked(rest, 2) });
+    assert.ok(rest.every((path) => phone.files.has(path)));
+    // One note from the trash came back there and was deleted again: that is another deletion than the question
+    // named. A note from the trash goes, so this one does; the others still wait for their answer.
+    const again = 'notes/Trash/Note 002.md', left = rest.filter((path) => path !== again);
+    cloud.put(again, text(`Text of ${again}`));
+    cloud.drop([again]);
+    assert.deepEqual(await phone.sync({ askedRemoved: asked(rest, 2) }), { ...still, deleted: 1, removed: asked(left, 2) });
+    assert.ok(!phone.files.has(again) && left.every((path) => phone.files.has(path)));
+    // "Remove them here too" for what is left removes exactly that.
+    assert.deepEqual(await phone.sync({ answers: answer(asked(left, 2), false), askedRemoved: asked(left, 2) }), { ...still, deleted: 6 });
+    assert.deepEqual([...phone.files.keys()].sort(), numbered(20));
+  }
+  {
+    // The same rest without the question: 4 photos are under their limit and the trash is counted nowhere, so they go.
+    const { cloud, phone } = await synced(paths);
+    cloud.drop([...photos(4), ...numbered(3, 'notes/Trash')]);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 7 });
+  }
+});
+
+test('an app that runs the sync twice in a row gives the second run the questions the first one left', async () => {
+  // Android runs the engine a second time after list links. What the first run sent up or brought in must not make
+  // the files it left waiting look few enough to go after all.
+  {
+    // All 3 notes were deleted in the cloud and a new note was made here: the first run asks and sends the new note up.
+    const { cloud, phone } = await synced(numbered(3));
+    cloud.drop(numbered(3));
+    phone.files.set('notes/New.md', text('Made here'));
+    const first = await phone.sync();
+    assert.deepEqual(first, { ...still, uploaded: 1, removed: asked(numbered(3), 2) });
+    assert.deepEqual(await phone.sync({ askedRemoved: first.removed }), { ...still, removed: asked(numbered(3), 2) });
+    assert.equal(phone.files.size, 4);
+    // Without what the first run left, the second one measures them anew: 3 of 4, and they go.
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 3 });
+  }
+  {
+    // All 3 notes are gone here and the cloud brings a new note: the first run asks and brings the note in.
+    const { cloud, phone } = await synced(numbered(3));
+    for (const path of numbered(3)) phone.files.delete(path);
+    cloud.put('notes/New.md', text('Made elsewhere'));
+    const first = await phone.sync();
+    assert.deepEqual(first, { ...still, downloaded: 1, missing: asked(numbered(3)) });
+    assert.deepEqual(await phone.sync({ asked: first.missing }), { ...still, missing: asked(numbered(3)) });
+    assert.deepEqual(cloud.paths(), [...numbered(3), 'notes/New.md'].sort());
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 3 });
+  }
+});
+
+test('while a question the other way is open one more deleted note is enough, an attachment always joins it, and the trash goes on', async () => {
+  const notes = numbered(20), paths = [...photos(6), ...notes, ...numbered(4, 'notes/Trash')], there = notes.slice(0, 15);
+  const open = async () => {
+    const { cloud, phone } = await synced(paths);
+    cloud.drop(there);
+    const { removed } = await phone.sync();
+    assert.deepEqual(removed, asked(there, 2));
+    return { cloud, phone, removed };
+  };
+  {
+    // 14 of the 15 came back in the cloud; one more note is deleted there. Both wait.
+    const { cloud, phone, removed } = await open();
+    for (const path of there.slice(0, 14)) cloud.put(path, text(`Text of ${path}`));
+    cloud.drop([notes[17]]);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked([there[14], notes[17]], 2) });
+    assert.ok(phone.files.has(there[14]) && phone.files.has(notes[17]));
+    // Without the question open that is 2 of 20 notes, and they go.
+    assert.deepEqual(await phone.sync(), { ...still, deleted: 2 });
+  }
+  {
+    // A photo deleted there meanwhile joins the question: a note that waits may be the one that shows it.
+    const { cloud, phone, removed } = await open();
+    cloud.drop([photos(6)[0]]);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked([photos(6)[0], ...there], 2) });
+    assert.ok(phone.files.has(photos(6)[0]));
+  }
+  {
+    // All 15 came back in the cloud, and in that same sync a photo is deleted there: the question was still open
+    // when the sync began, so the photo waits, also with nothing left of what the question named.
+    const { cloud, phone, removed } = await open();
+    for (const path of there) cloud.put(path, text(`Text of ${path}`));
+    cloud.drop([photos(6)[0]]);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked([photos(6)[0]], 2) });
+    assert.ok(phone.files.has(photos(6)[0]));
+  }
+  {
+    // Notes from the trash were thrown away before: they go here too, and the question stays as it was.
+    const { cloud, phone, removed } = await open(), thrown = numbered(4, 'notes/Trash').slice(0, 2);
+    cloud.drop(thrown);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, deleted: 2, removed: asked(there, 2) });
+    assert.ok(thrown.every((path) => !phone.files.has(path)));
+  }
+  {
+    // With one more note in the same sync everything deleted there waits, also the notes from the trash.
+    const { cloud, phone, removed } = await open(), thrown = numbered(4, 'notes/Trash').slice(0, 2);
+    cloud.drop([notes[17], ...thrown]);
+    assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, removed: asked([...there, notes[17], ...thrown], 2) });
+  }
+});
+
+test('attachments deleted in the cloud wait along with many notes, and on their own only from 10 that are at least half of them', async () => {
+  {
+    const paths = [...photos(6), ...numbered(20), ...numbered(2, 'notes/Trash')], { cloud, phone } = await synced(paths);
+    const there = [...photos(6).slice(0, 3), ...numbered(20).slice(0, 15), 'notes/Trash/Note 000.md'];
+    cloud.drop(there);
+    assert.deepEqual(await phone.sync(), { ...still, removed: asked(there, 2) });
+    assert.deepEqual([...phone.files.keys()].sort(), paths);
+  }
+  for (const [known, lost, asks] of [[20, 9, false], [20, 10, true], [21, 10, false], [12, 12, true]]) {
+    const { cloud, phone } = await synced([...photos(known), ...numbered(30)]);
+    cloud.drop(photos(known).slice(0, lost));
+    assert.deepEqual(await phone.sync(), asks ? { ...still, removed: asked(photos(known).slice(0, lost), 2) } : { ...still, deleted: lost }, `${lost} of ${known} attachments`);
+  }
+  // One brake: when it asks for the attachments, the two notes deleted there wait too.
+  const { cloud, phone } = await synced([...photos(12), ...numbered(30)]);
+  cloud.drop([...photos(12), ...numbered(30).slice(0, 2)]);
+  assert.deepEqual(await phone.sync(), { ...still, removed: asked([...photos(12), ...numbered(30).slice(0, 2)], 2) });
+});
+
+test('both ways in one sync: each is measured against the notes the other one leaves', async () => {
+  // [notes this device had, gone here, deleted in the cloud, asks about the ones gone here, asks about the ones deleted there]
+  for (const [known, here, there, asksHere, asksThere] of [[8, 2, 3, false, false], [12, 2, 4, false, false], [6, 3, 3, true, true], [10, 4, 6, true, true], [9, 4, 5, true, true], [30, 3, 12, false, true], [30, 12, 3, true, false]]) {
+    const paths = numbered(known), { cloud, phone } = await synced(paths), gone = paths.slice(0, here), dropped = paths.slice(here, here + there);
+    for (const path of gone) phone.files.delete(path);
+    cloud.drop(dropped);
+    assert.deepEqual(await phone.sync(), { ...still, deleted: (asksHere ? 0 : here) + (asksThere ? 0 : there), missing: asksHere ? asked(gone) : [], removed: asksThere ? asked(dropped, 2) : [] }, `${here} gone here and ${there} deleted there, of ${known}`);
+    assert.deepEqual(cloud.paths(), paths.filter((path) => !dropped.includes(path) && (asksHere || !gone.includes(path))), `${here} and ${there} of ${known}`);
+    assert.deepEqual([...phone.files.keys()].sort(), paths.filter((path) => !gone.includes(path) && (asksThere || !dropped.includes(path))), `${here} and ${there} of ${known}`);
+  }
+});
+
+test('a note the open question the other way is about that a full cloud cleared since goes up again as a new file', async () => {
+  const paths = numbered(20), there = paths.slice(0, 15), { cloud, phone } = await synced(paths);
+  cloud.drop(there);
+  const { removed } = await phone.sync();
+  // A full free cloud clears notes that were deleted 30 days ago: nothing of them is left there.
+  for (const path of there) cloud.objects.delete(path);
+  // A device that only was away stops there, as before.
+  await assert.rejects(phone.sync(), /A tracked cloud object disappeared/);
+  // With the question open the notes are still here, and now only here: they go up, and the question is over.
+  assert.deepEqual(await phone.sync({ askedRemoved: removed }), { ...still, uploaded: 15 });
+  assert.ok(there.every((path) => cloud.objects.get(path).revision === 1 && !cloud.objects.get(path).deleted && phone.files.has(path)));
+  assert.deepEqual(await phone.sync(), still);
+});
+
+test('600 random scenarios the other way follow the same rule; the Android check runs the same ones', async () => {
+  let seed = 20261201;
+  const next = (below) => { seed = seed * 48271 % 2147483647; return seed % below; };
+  const movedName = (path) => `${path.slice(0, path.lastIndexOf('/'))}/moved-${path.slice(path.lastIndexOf('/') + 1)}`;
+  let later = 20261202;
+  const again = (below) => { later = later * 48271 % 2147483647; return later % below; };
+  const here = (phone) => [...phone.files.keys()].sort();
+  let askedRounds = 0, droppedTotal = 0, openRounds = 0, joinedRounds = 0, waitingTotal = 0;
+  for (let round = 0; round < 600; round++) {
+    const notes = 1 + next(24), trash = next(6), pictures = next(26);
+    const all = [...Array.from({ length: pictures }, (_, n) => `attachments/P${n}.jpg`), ...Array.from({ length: notes }, (_, n) => `notes/${n % 3 === 0 ? 'Archive/' : ''}N${n}.md`),
+      ...Array.from({ length: trash }, (_, n) => `notes/Trash/T${n}.md`)].sort();
+    const { cloud, phone } = await synced(all);
+    // Another device, in the cloud: each file stays, is deleted, or moves: then its content is still in the cloud under another name.
+    const dropped = [], moved = [];
+    for (const path of all) {
+      const what = next(10);
+      if (what < round % 5) { cloud.drop([path]); dropped.push(path); }
+      else if (what === 5) { cloud.move(path, movedName(path)); moved.push(path); }
+    }
+    // The rule: what was deleted there is lost, what moved is not, and the trash is counted nowhere.
+    const isNote = (path) => path.startsWith('notes/') && !path.startsWith('notes/Trash/');
+    const lostNotes = dropped.filter(isNote).length, lostPictures = dropped.filter((path) => path.startsWith('attachments/')).length;
+    const asks = lostNotes >= 10 || (lostNotes >= 5 && lostNotes * 2 >= notes) || (notes >= 2 && lostNotes === notes) || (lostPictures >= 10 && lostPictures * 2 >= pictures);
+    const result = await phone.sync();
+    assert.deepEqual(result, { ...still, downloaded: moved.length, deleted: moved.length + (asks ? 0 : dropped.length), removed: asks ? asked(dropped, 2) : [] }, `round ${round}`);
+    assert.deepEqual(here(phone), [...all.filter((path) => !moved.includes(path) && (asks || !dropped.includes(path))), ...moved.map(movedName)].sort(), `round ${round}`);
+    if (asks && round % 2 === 0) {
+      const restore = round % 4 === 0;
+      assert.deepEqual(await phone.sync({ answers: answer(result.removed, restore), askedRemoved: result.removed }), { ...still, ...(restore ? { uploaded: dropped.length } : { deleted: dropped.length }) }, `round ${round}`);
+      assert.ok(dropped.every((path) => phone.files.has(path) === restore && cloud.objects.get(path).deleted === !restore), `round ${round}`);
+    }
+    if (asks && round % 2 === 1) {
+      // The question stays open: of what waits some comes back in the cloud by itself, and of the rest some is deleted there meanwhile.
+      const back = [], more = [];
+      for (const path of all) {
+        if (moved.includes(path)) continue;
+        const what = again(10);
+        if (dropped.includes(path)) { if (what < 3) { cloud.put(path, text(`Text of ${path}`)); back.push(path); } }
+        else if (what < round % 3) { cloud.drop([path]); more.push(path); }
+      }
+      // The rule: what the question asked about stays here. Of what was deleted since, an attachment always joins it.
+      // One note is enough for all of it to wait, and so is the limit for attachments; if not, the notes from the trash go.
+      const morePictures = more.filter((path) => path.startsWith('attachments/')).length;
+      const joins = more.some(isNote) || (morePictures >= 10 && morePictures * 2 >= pictures);
+      const stays = (path) => joins || path.startsWith('attachments/');
+      const waits = all.filter((path) => (dropped.includes(path) && !back.includes(path)) || (more.includes(path) && stays(path)));
+      const second = await phone.sync({ askedRemoved: result.removed });
+      assert.deepEqual(second, { ...still, deleted: more.filter((path) => !stays(path)).length, removed: asked(waits, 2) }, `round ${round}, the question open`);
+      assert.deepEqual(here(phone), [...all.filter((path) => !moved.includes(path) && (!more.includes(path) || stays(path))), ...moved.map(movedName)].sort(), `round ${round}, the question open`);
+      // The answer for everything that waits now ends it.
+      const restore = round % 4 === 1;
+      assert.deepEqual(await phone.sync({ answers: answer(second.removed, restore), askedRemoved: second.removed }), { ...still, ...(restore ? { uploaded: waits.length } : { deleted: waits.length }) }, `round ${round}, the answer`);
+      assert.deepEqual(await phone.sync(), still, `round ${round}, after the answer`);
+      openRounds++;
+      if (joins) joinedRounds++;
+      waitingTotal += waits.length;
+    }
+    if (asks) askedRounds++;
+    droppedTotal += dropped.length;
+  }
+  // The Android check counts the same numbers: both engines saw the same scenarios and decided the same.
+  assert.deepEqual([askedRounds, droppedTotal], [36, 3241]);
+  assert.deepEqual([openRounds, joinedRounds, waitingTotal], [18, 4, 179]);
 });
 
 test('600 random scenarios follow the rule in the words of the design; the Android check runs the same ones', async () => {

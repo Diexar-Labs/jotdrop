@@ -34,15 +34,16 @@ data class CloudSyncStatus(val connected: Boolean, val enabled: Boolean, val ser
     val plan: CloudSyncPlan? = null,
     /** The files changed in two places as the last sync left them, with what a choice needs to know. */
     val conflictFiles: List<CloudSyncConflict> = emptyList(),
-    /** The files gone from this phone that the last sync left in the cloud until the person answers. */
+    /** The files that wait for the person's answer: gone from this phone and left in the cloud, or deleted in the cloud and left on this phone. */
     val missing: List<CloudMissingList> = emptyList())
 class CloudSyncException(message: String) : Exception(message)
 /**
  * Files gone from this phone that the last sync left in the cloud because they were many ([CloudSyncEngine.asksFirst],
  * design A10): they wait there for the person's answer. [space] and [group]: the shared group they are in, its id and
- * its name; null for the own notes. [folderGone]: the notes folder itself was not there.
+ * its name; null for the own notes. [folderGone]: the notes folder itself was not there. [removed]: the question the
+ * other way, files deleted in the cloud that the last sync left on this phone.
  */
-data class CloudMissingList(val files: List<CloudSyncMissing>, val folderGone: Boolean = false, val space: String? = null, val group: String? = null)
+data class CloudMissingList(val files: List<CloudSyncMissing>, val folderGone: Boolean = false, val space: String? = null, val group: String? = null, val removed: Boolean = false)
 /** What an answer did: the files it was [applied] to, and how many of the files shown still wait ([left]). */
 data class CloudMissingResult(val applied: List<CloudSyncMissing>, val left: Int)
 /**
@@ -113,13 +114,19 @@ object CloudSyncManager {
     private fun missingJson(files: List<CloudSyncMissing>): JSONArray = JSONArray(files.map { JSONObject().put("path", it.path).put("revision", it.revision) })
     private fun missingOf(files: JSONArray?): List<CloudSyncMissing> = files?.let { List(it.length()) { index -> it.getJSONObject(index).let { file -> CloudSyncMissing(file.getString("path"), file.getInt("revision")) } } }.orEmpty()
 
-    /** The files that wait for an answer as the last sync left them: the own notes first, then each shared group that is on this phone. */
+    /**
+     * The files that wait for an answer as the last sync left them: the own notes first, then each shared group that is
+     * on this phone. Each has two questions at most: files gone from this phone, and files deleted in the cloud.
+     */
     private fun storedMissing(store: CloudPreviewStore, settings: JSONObject): List<CloudMissingList> {
         val own = missingOf(settings.optJSONArray("missingFiles")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, settings.optBoolean("missingFolder")) }
+        val ownRemoved = missingOf(settings.optJSONArray("removedFiles")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, removed = true) }
         val spaces = store.spaces()
-        return listOfNotNull(own) + spaces.keys().asSequence().toList().mapNotNull { id ->
+        return listOfNotNull(own, ownRemoved) + spaces.keys().asSequence().toList().flatMap { id ->
             val space = spaces.optJSONObject(id)?.takeIf { it.optString("key").isNotEmpty() && !it.optBoolean("gone") && !it.optBoolean("frozen") }
-            missingOf(space?.optJSONArray("missing")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, space = id, group = space?.optString("name").orEmpty()) }
+            val name = space?.optString("name").orEmpty()
+            listOfNotNull(missingOf(space?.optJSONArray("missing")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, space = id, group = name) },
+                missingOf(space?.optJSONArray("removed")).takeIf { it.isNotEmpty() }?.let { CloudMissingList(it, space = id, group = name, removed = true) })
         }
     }
 
@@ -137,25 +144,32 @@ object CloudSyncManager {
      * The person's answer on its way through one sync. The sync of that folder (the own notes or the group) says what
      * became of it: the paths it was [applied] to, and the files that wait when that sync is done ([waiting]).
      */
-    private class MissingAnswer(val space: String?, val shown: List<CloudSyncMissing>, val restore: Boolean) {
+    private class MissingAnswer(val space: String?, val shown: List<CloudSyncMissing>, val restore: Boolean, val removed: Boolean) {
         var applied: Set<String>? = null
         var waiting: List<CloudSyncMissing> = emptyList()
+        /** The files of the answer's question that wait after this engine run. */
+        fun left(report: CloudSyncReport): List<CloudSyncMissing> = (if (removed) report.removed else report.missing).toList()
         /** [report]: the engine run that carried the answer. A choice that ended as a conflict was not applied. */
-        fun took(report: CloudSyncReport) { applied = report.decidedPaths.toSet() - report.conflictPaths.toSet(); waiting = report.missing.toList() }
+        fun took(report: CloudSyncReport) { applied = report.decidedPaths.toSet() - report.conflictPaths.toSet(); waiting = left(report) }
     }
 
     /**
      * The person's answer for files a sync left in the cloud ([missing]): put them back on this phone, or delete them
      * in the cloud too. It is for the files [shown] to the person, and of those only for the ones the last sync still
      * asked about ([CloudMissing.answers]). The answer runs as a sync, so everything a sync guards holds here too.
+     * The same for files deleted in the cloud that a sync left on this phone ([CloudMissingList.removed]): put them
+     * back in the cloud, or remove them here too ([CloudMissing.removedAnswers]).
      */
     suspend fun answerMissing(context: Context, shown: CloudMissingList, restore: Boolean): CloudMissingResult {
-        val answer = MissingAnswer(shown.space, shown.files, restore)
+        val answer = MissingAnswer(shown.space, shown.files, restore, shown.removed)
         syncWith(context, true, emptyMap(), answer)
             ?: throw CloudSyncException(withContext(Dispatchers.IO) { CloudPreviewStore(context).settings().optString("message", "Sync is on hold on this phone.") })
         // A group that did not sync says so in the log only; part of the answer can be done already.
         val applied = answer.applied ?: throw CloudSyncException("This did not finish. Sync again to see what is left to do.")
-        return CloudMissingResult(shown.files.filter { it.path in applied }, shown.files.count { it in answer.waiting })
+        // Of what the person saw, a file still waits when the question still names it: also with another deletion, for
+        // a file that came back in the cloud and was deleted there again.
+        val waiting = answer.waiting.map { it.path }.toSet()
+        return CloudMissingResult(shown.files.filter { it.path in applied }, shown.files.count { it.path in waiting })
     }
 
     /** plan.sync as the last sync saw it, for the line on the board; null when sync is off or everything syncs. */
@@ -286,6 +300,7 @@ object CloudSyncManager {
         // The question itself stays, with the shared state of its folder (syncWith): turning sync off and on does not answer it.
         settings.remove("missingFiles")
         settings.remove("missingFolder")
+        settings.remove("removedFiles")
         settings.put("enabled", enabled).put("message", if (enabled) "Ready to sync. Offline changes stay in your local vault until the next successful sync." else "Cloud sync paused. Local notes were kept.")
         store.saveSettings(settings)
         if (enabled) {
@@ -366,14 +381,14 @@ object CloudSyncManager {
         val json = store.syncState(indexScope(client)) ?: return CloudRemoteIndex()
         val index = CloudRemoteIndex(json.getLong("cursor"))
         val objects = json.getJSONObject("objects")
-        for (id in objects.keys()) objects.getJSONObject(id).let { index.objects[id] = CloudIndexedFile(it.getString("path"), it.getInt("revision"), it.getBoolean("deleted"), it.getString("hash"), it.optBoolean("bad")) }
+        for (id in objects.keys()) objects.getJSONObject(id).let { index.objects[id] = CloudIndexedFile(it.getString("path"), it.getInt("revision"), it.getBoolean("deleted"), it.getString("hash"), it.optBoolean("bad"), it.optBoolean("byHand")) }
         val pending = json.getJSONObject("pending")
         for (id in pending.keys()) index.pending[id] = pending.getInt(id)
         return index
     }
     private fun saveIndex(store: CloudPreviewStore, client: CloudClient, index: CloudRemoteIndex) {
         val objects = JSONObject()
-        for ((id, file) in index.objects) objects.put(id, JSONObject().put("path", file.path).put("revision", file.revision).put("deleted", file.deleted).put("hash", file.hash).apply { if (file.bad) put("bad", true) })
+        for ((id, file) in index.objects) objects.put(id, JSONObject().put("path", file.path).put("revision", file.revision).put("deleted", file.deleted).put("hash", file.hash).apply { if (file.bad) put("bad", true); if (file.byHand) put("byHand", true) })
         val pending = JSONObject()
         for ((id, revision) in index.pending) pending.put(id, revision)
         store.saveSyncState(indexScope(client), JSONObject().put("cursor", index.cursor).put("objects", objects).put("pending", pending))
@@ -395,7 +410,7 @@ object CloudSyncManager {
         val store = CloudPreviewStore(context)
         val client = client(context) ?: throw CloudSyncException("Pair this device first")
         val index = loadIndex(store, client)
-        CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, { coroutine.ensureActive() }, { saveIndex(store, client, index) })
+        CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, { coroutine.ensureActive() }, { saveIndex(store, client, index) }, devices = client::deviceApps)
         index.objects.map { (id, file) -> CloudListedFile(id, file.path, file.revision, file.deleted) }
     }
 
@@ -580,10 +595,12 @@ object CloudSyncManager {
                 if (item.frozen) rescueUnsent(context, store, client, item.id, key, checkActive)
                 else {
                     // Many notes of the group gone from this phone: they stay in the group and wait, like the own notes.
+                    // The same for many notes deleted in the group: they stay on this phone and wait.
                     val asked = missingOf(next.optJSONArray("missing"))
-                    val report = syncSpace(context, store, client, item.id, key, checkActive, asked, answer?.takeIf { it.space == item.id })
-                    if (report.missing != asked) {
-                        next.put("missing", missingJson(report.missing))
+                    val askedRemoved = missingOf(next.optJSONArray("removed"))
+                    val report = syncSpace(context, store, client, item.id, key, checkActive, asked, askedRemoved, answer?.takeIf { it.space == item.id })
+                    if (report.missing != asked || report.removed != askedRemoved) {
+                        next.put("missing", missingJson(report.missing)).put("removed", missingJson(report.removed))
                         store.saveSpaces(known)
                     }
                 }
@@ -605,11 +622,14 @@ object CloudSyncManager {
      * What the sync message says about each group whose missing notes wait for an answer, as stored (the same lists as
      * the cards): also for a group that did not sync this time, so the message never says "complete" above such a card.
      */
-    private fun groupsSaid(store: CloudPreviewStore): List<String> = storedMissing(store, JSONObject()).mapNotNull { CloudMissing.words(it.files, "", "", group = it.group)?.status }
+    private fun groupsSaid(store: CloudPreviewStore): List<String> = storedMissing(store, JSONObject()).mapNotNull { CloudMissing.words(it.files, "", "", group = it.group, removed = it.removed)?.status }
 
-    /** [asked]: the group's files the last sync left in the cloud; [answer]: the person's answer for them, when this sync carries one. */
+    /**
+     * [asked]: the group's files the last sync left in the cloud; [askedRemoved]: the ones deleted in the group that it
+     * left on this phone; [answer]: the person's answer for one of the two, when this sync carries one.
+     */
     private fun syncSpace(context: Context, store: CloudPreviewStore, own: CloudClient, spaceId: String, spaceKey: String, checkActive: () -> Unit,
-        asked: List<CloudSyncMissing>, answer: MissingAnswer?): CloudSyncReport {
+        asked: List<CloudSyncMissing>, askedRemoved: List<CloudSyncMissing>, answer: MissingAnswer?): CloudSyncReport {
         val client = CloudSpaces.files(own, spaceId, spaceKey)
         val initial = CloudVaultAdapter(context, spaceId = spaceId)
         val scope = scope(client, initial.binding)
@@ -671,10 +691,11 @@ object CloudSyncManager {
             }
         }
         // After the state above started over for a folder that is gone, nothing is shared any more and no answer counts.
-        val choices = if (answer != null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
+        val choices = if (answer != null && !answer.removed) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
+        val answers = if (answer != null && answer.removed) CloudMissing.removedAnswers(answer.shown, askedRemoved, answer.restore) else emptyMap()
         return try {
-            // A group whose folder is gone starts over above, so that is never said here; the open question is.
-            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, asked = asked) { values ->
+            // A group whose folder is gone starts over above, so that is never said here; the open questions are.
+            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, asked = asked, askedRemoved = askedRemoved, answers = answers) { values ->
                 val next = JSONObject()
                 for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
                 state.put("tracked", next)
@@ -923,7 +944,7 @@ object CloudSyncManager {
             val remote = object : CloudSyncRemote {
                 override fun list(): List<CloudSyncEntry> {
                     phase = CloudDiagnostics.Phase.REMOTE_LIST
-                    val files = CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, uploadActive, { saveIndex(store, client, index) }, progress("Reading the cloud..."))
+                    val files = CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, uploadActive, { saveIndex(store, client, index) }, progress("Reading the cloud..."), devices = client::deviceApps)
                     phase = CloudDiagnostics.Phase.RECONCILE
                     return files
                 }
@@ -959,13 +980,19 @@ object CloudSyncManager {
             // Read from the shared state of this folder, not from the settings (those hold the card's copy): a pause, or
             // pairing this phone again, must not answer the question. The few that are left would be under the limit and go.
             val asked = missingOf(state.optJSONArray("missing"))
-            val answered = if (answer != null && answer.space == null) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
+            // The same for the question the other way: files deleted in the cloud that the last sync left on this phone.
+            val askedRemoved = missingOf(state.optJSONArray("removed"))
+            val mine = answer?.takeIf { it.space == null }
+            val answered = if (mine != null && !mine.removed) CloudMissing.answers(mine.shown, asked, tracked, mine.restore) else emptyMap()
+            val answeredRemoved = if (mine != null && mine.removed) CloudMissing.removedAnswers(mine.shown, askedRemoved, mine.restore) else emptyMap()
             // The notes folder itself is gone, whatever took it: then one missing note is enough for the sync to ask first.
-            // The engine also gets the open question: what it asked about waits on, and so does a note gone since.
+            // The engine also gets the open questions: what they asked about waits on, and so does a note gone since.
             var folderGone = false
-            fun engine(choices: Map<String, CloudSyncDecision> = emptyMap()): CloudSyncReport = try {
+            // [open] and [openRemoved]: the questions as they are when this run starts.
+            fun engine(choices: Map<String, CloudSyncDecision> = emptyMap(), answers: Map<String, CloudSyncAnswer> = emptyMap(),
+                open: List<CloudSyncMissing> = asked, openRemoved: List<CloudSyncMissing> = askedRemoved): CloudSyncReport = try {
                 folderGone = !adapter.hasFolder()
-                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, folderGone, asked) { values ->
+                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, folderGone, open, openRemoved, answers) { values ->
                     phase = CloudDiagnostics.Phase.STATE_SAVE
                     val next = JSONObject()
                     for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
@@ -980,12 +1007,14 @@ object CloudSyncManager {
             }
             // A choice counts once. The second run below must not give up what a list link just wrote into a note for the
             // cloud's version again.
-            val report = engine(decisions + answered)
-            if (answer != null && answer.space == null) answer.took(report)
+            val report = engine(decisions + answered, answeredRemoved)
+            mine?.took(report)
             // Live list links: what guests ticked goes into the notes and up in this same run, and the check after that
             // moves the base and writes the notes' own ticks to the links.
             if (checkListLinks(client, adapter, tracked, checkActive)) {
-                val again = engine()
+                // The second run gets the questions the first one left, not the ones from before it: what the first run
+                // brought in or sent up must not make the files it left waiting look few enough to go after all.
+                val again = engine(open = report.missing.toList(), openRemoved = report.removed.toList())
                 report.uploaded += again.uploaded
                 report.downloaded += again.downloaded
                 report.deleted += again.deleted
@@ -998,29 +1027,34 @@ object CloudSyncManager {
                 // The same for the files that are gone from this phone and wait for an answer.
                 report.missing.clear()
                 report.missing += again.missing
+                // And for the files deleted in the cloud that wait on this phone.
+                report.removed.clear()
+                report.removed += again.removed
                 report.uploadedPaths += again.uploadedPaths
                 checkListLinks(client, adapter, tracked, checkActive)
             }
-            if (answer != null && answer.space == null) answer.waiting = report.missing.toList()
+            if (mine != null) mine.waiting = mine.left(report)
             // Files that wait for an answer: the sync is not complete, and the message says what to do.
             val waiting = CloudMissing.words(report.missing, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), folderGone)
+            val leaving = CloudMissing.words(report.removed, "", "", removed = true)
             // The same message once more after the groups: one of them can have notes that wait too.
             fun said(groups: List<String> = emptyList()): String = "Uploaded ${report.uploaded}, downloaded ${report.downloaded}, deleted ${report.deleted}. " +
                 (listOfNotNull(if (report.conflicts > 0) "${if (report.conflicts == 1) "1 note was" else "${report.conflicts} notes were"} changed in two places. Both versions are kept: tap Resolve now." else null,
-                    waiting?.status) + groups).joinToString(" ").ifEmpty { "Sync complete. Recovery copies remain local." } +
+                    waiting?.status, leaving?.status) + groups).joinToString(" ").ifEmpty { "Sync complete. Recovery copies remain local." } +
                 report.skipped.takeIf { it.isNotEmpty() }?.let { big ->
                     " ${if (big.size == 1) "1 file is" else "${big.size} files are"} larger than ${(maxFileBytes + 524288) / 1048576} MB, " +
                         "${if (maxFileBytes < planMax) "this device's" else "your plan's"} maximum per file, and ${if (big.size == 1) "stays" else "stay"} only on this device: " +
                         big.take(3).joinToString(", ") { it.substringAfterLast('/') } + (if (big.size > 3) " and ${big.size - 3} more." else ".")
                 }.orEmpty()
             phase = CloudDiagnostics.Phase.STATE_SAVE
-            if (asked != report.missing.toList()) {
+            if (asked != report.missing.toList() || askedRemoved != report.removed.toList()) {
                 if (report.missing.isEmpty()) state.remove("missing") else state.put("missing", missingJson(report.missing))
+                if (report.removed.isEmpty()) state.remove("removed") else state.put("removed", missingJson(report.removed))
                 store.saveSyncState(scope, state)
             }
             settings.put("lastSynced", Instant.now().toString()).put("conflicts", report.conflicts).put("conflictPaths", JSONArray(report.conflictPaths))
                 .put("conflictFiles", JSONArray(report.conflictFiles.map { JSONObject().put("path", it.path).put("revision", it.revision).put("cloudDeleted", it.cloudDeleted).put("onPhone", it.onPhone) }))
-                .put("missingFiles", missingJson(report.missing)).put("missingFolder", folderGone)
+                .put("missingFiles", missingJson(report.missing)).put("missingFolder", folderGone).put("removedFiles", missingJson(report.removed))
                 .put("message", said())
             store.saveSettings(settings)
             uploaded.value = report.uploadedPaths.toSet()
