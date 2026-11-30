@@ -142,6 +142,25 @@ export async function unseal<T = Session>(saved: Sealed): Promise<T> {
 const deviceName = () => `Obsidian on ${Platform.isAndroidApp ? "Android" : Platform.isIosApp ? "iPhone or iPad" : Platform.isWin ? "Windows" : Platform.isMacOS ? "Mac" : Platform.isLinux ? "Linux" : "this device"}`;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((value, index) => value === b[index]);
 
+/** The cloud version a ".cloud-conflict" copy holds, like Android's CloudSyncEngine.conflictRevision. */
+const conflictRevision = (path: string) => Number(/\.cloud-conflict-r(\d+)(?:-[0-9a-f-]{36})?(?:\.[^./]*)?$/.exec(path)?.[1]);
+
+/**
+ * The ".cloud-conflict" copies of one cloud version that go when a sync finds that conflict again, the same rule as
+ * Android's CloudSyncEngine.spareCopies. `same`: for each copy of that version in this vault, whether it still holds
+ * the cloud's version; the answer is their places in it.
+ *
+ * One copy for each cloud version is enough, and a sync writes one only when there is none: the cloud itself keeps
+ * that version. A copy changes in the vault without anyone editing it (dropping a card can write a place into every
+ * card of the board), and a sync that wrote a new copy next to a changed one did so at every sync, for as long as the
+ * conflict waited. Those go here: next to a changed copy every unchanged one, and without a changed copy all but the
+ * first.
+ */
+export function spareCopies(same: boolean[]): number[] {
+  const unchanged = same.flatMap((held, index) => held ? [index] : []);
+  return unchanged.length < same.length ? unchanged : unchanged.slice(1);
+}
+
 /**
  * The person's answer for files a sync left in the cloud, on its way through one sync (`space`: the group it is for).
  * The sync of that folder says what became of it: the paths it was `applied` to, and the files that wait when it is done.
@@ -425,9 +444,34 @@ class VaultFolder {
     await this.write(target, bytes, null);
   }
 
+  /** The ".cloud-conflict" copies of one file in this vault that hold one cloud version, the one with the plain name first. */
+  private async copies(path: string, revision: number): Promise<string[]> {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    const name = (file: string) => file.split("/").pop() || "";
+    const result: string[] = [];
+    for (const folder of new Set(this.candidates(path).map((file) => file.slice(0, file.lastIndexOf("/"))))) {
+      if (!await this.adapter.exists(folder)) continue;
+      for (const file of (await this.adapter.list(folder)).files) {
+        const copy = `${parent}/${name(file)}`;
+        if (conflictOriginal(copy) === path && conflictRevision(copy) === revision) result.push(file);
+      }
+    }
+    return result.sort((a, b) => name(a).length - name(b).length || (name(a) < name(b) ? -1 : 1));
+  }
+
+  /** The cloud's version stays next to the file as a copy: one for each cloud version, however often a sync finds the conflict. */
   async conflict(path: string, revision: number, bytes: Uint8Array): Promise<void> {
     await this.guard();
-    await this.preserve(path, bytes, `.cloud-conflict-r${revision}`);
+    const copies = await this.copies(path, revision);
+    if (!copies.length) { await this.write(this.local(copyName(path, `.cloud-conflict-r${revision}`)), bytes, null); return; }
+    const same: boolean[] = [];
+    for (const copy of copies) same.push(sameBytes(await this.readFile(copy), bytes));
+    for (const index of spareCopies(same)) {
+      // A copy open in the editor stays: the editor would save into a file that is gone.
+      if (this.editing.has(copies[index])) continue;
+      // A copy that cannot go stays; no sync adds one.
+      try { await this.trash(copies[index]); } catch { /* It stays. */ }
+    }
   }
 
   async recover(path: string, bytes: Uint8Array): Promise<void> {

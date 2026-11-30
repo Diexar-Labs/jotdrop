@@ -36,7 +36,7 @@ const bundle = await build({ entryPoints: [join(root, 'src/cloud.ts')], bundle: 
 const loaded = new Module(join(root, 'cloud/plugin-test-bundle.cjs'));
 loaded.filename = join(root, 'cloud/plugin-test-bundle.cjs');
 loaded._compile(bundle.outputFiles[0].text, loaded.filename);
-const { CloudController, HOLD_STATUS } = loaded.exports;
+const { CloudController, HOLD_STATUS, spareCopies } = loaded.exports;
 globalThis.window ??= globalThis;
 
 const text = (value) => new TextEncoder().encode(value);
@@ -793,6 +793,91 @@ test('the plugin settles a conflict either way and goes back to a moment with th
   assert.equal((await cloud.history('Mini Notes/B.md')).versions[0].revision, 4);
   await assert.rejects(cloud.history('Other/Private.md'), /JotDrop folders/);
   await assert.rejects(cloud.history('Mini Notes/B.cloud-conflict-r2.md'), /JotDrop folders/);
+});
+
+// The same cases as Android's check of CloudSyncEngine.spareCopies.
+test('which copies of one cloud version go: next to a changed copy the unchanged ones, without a changed one all but the first', () => {
+  for (const alone of [[true], [false], [false, false]]) assert.deepEqual(spareCopies(alone), []);
+  assert.deepEqual(spareCopies([false, true, true, true]), [1, 2, 3]);
+  assert.deepEqual(spareCopies([true, false, true, false]), [0, 2]);
+  assert.deepEqual(spareCopies([true, true, true]), [1, 2]);
+  assert.deepEqual(spareCopies([]), []);
+});
+
+test('a conflict keeps one copy for each cloud version: a copy that changed gets no new one, and copies made that way go to the trash', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'jotdrop-plugin-test-'));
+  const mails = [];
+  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100 });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${app.port}`;
+
+  const v = vault();
+  v.put('Mini Notes/A.md', 'A1');
+  v.put('Mini Notes/B.md', 'B1');
+  const cloud = new CloudController(v.plugin, v.store);
+  const pending = await signUp({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
+  const { client } = await confirmSignup(pending, mails.find((mail) => mail.kind === 'verify').code);
+  await cloud.finishSignIn(client, 'eric@example.com');
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  const phone = await CloudClient.claim({ pairingCode: (await client.makePairing('Phone')).pairingCode });
+  const copies = (name) => [...v.files.keys()].filter((path) => path.startsWith(`Mini Notes/${name}.cloud-conflict-`)).sort();
+  const trashedCopies = (name) => v.trashed.map(([path]) => path).filter((path) => path.startsWith(`Mini Notes/${name}.cloud-conflict-`)).sort();
+  // The name an earlier version gave a copy it wrote next to one that had changed.
+  const again = (name, number) => `Mini Notes/${name}.cloud-conflict-r2-00000000-0000-4000-8000-00000000000${number}.md`;
+
+  // Changed on the phone and here: the cloud's version comes next to the note, and every sync finds the conflict again.
+  await phone.write('notes/A.md', text('A phone'), 1);
+  v.put('Mini Notes/A.md', 'A vault');
+  await cloud.syncNow();
+  await cloud.syncNow();
+  assert.deepEqual(copies('A'), ['Mini Notes/A.cloud-conflict-r2.md']);
+
+  // A copy changes without anyone editing it: the board writes a place into every card, the copies too. No sync adds a copy.
+  const moved = '---\norder: 2\n---\nA phone';
+  v.put('Mini Notes/A.cloud-conflict-r2.md', moved);
+  for (let sync = 0; sync < 3; sync++) await cloud.syncNow();
+  assert.deepEqual(copies('A'), ['Mini Notes/A.cloud-conflict-r2.md']);
+  assert.equal(decode(v.files.get('Mini Notes/A.cloud-conflict-r2.md')), moved);
+  assert.match(cloud.status, /changed in two places/);
+
+  // Copies an earlier version wrote at every sync next to the changed one still hold the cloud's version: they go to
+  // the trash. The changed copy stays, and so do a copy of another cloud version and a copy of another note.
+  for (const number of [1, 2, 3]) v.put(again('A', number), 'A phone');
+  v.put('Mini Notes/A.cloud-conflict-r1.md', 'A phone');
+  v.put('Mini Notes/AA.cloud-conflict-r2.md', 'A phone');
+  await cloud.syncNow();
+  assert.deepEqual(copies('A'), ['Mini Notes/A.cloud-conflict-r1.md', 'Mini Notes/A.cloud-conflict-r2.md']);
+  assert.equal(decode(v.files.get('Mini Notes/A.cloud-conflict-r2.md')), moved);
+  assert.deepEqual(trashedCopies('A'), [1, 2, 3].map((number) => again('A', number)));
+  assert.deepEqual(copies('AA'), ['Mini Notes/AA.cloud-conflict-r2.md']);
+  assert.equal(decode(v.files.get('Mini Notes/A.md')), 'A vault');
+
+  // Without a changed copy the first one stays, the one with the plain name. A copy open in the editor is left alone.
+  await phone.write('notes/B.md', text('B phone'), 1);
+  v.put('Mini Notes/B.md', 'B vault');
+  await cloud.syncNow();
+  for (const number of [1, 2]) v.put(again('B', number), 'B phone');
+  cloud.beginEdit(again('B', 2));
+  await cloud.syncNow();
+  assert.deepEqual(copies('B'), [again('B', 2), 'Mini Notes/B.cloud-conflict-r2.md']);
+  cloud.endEdit(again('B', 2));
+  await cloud.syncNow();
+  assert.deepEqual(copies('B'), ['Mini Notes/B.cloud-conflict-r2.md']);
+  assert.deepEqual(trashedCopies('B'), [again('B', 1), again('B', 2)]);
+
+  // Only changed copies, two of them: both stay, and a sync adds none.
+  v.put('Mini Notes/B.cloud-conflict-r2.md', '---\norder: 1\n---\nB phone');
+  v.put(again('B', 3), '---\norder: 4\n---\nB phone');
+  await cloud.syncNow();
+  assert.deepEqual(copies('B'), [again('B', 3), 'Mini Notes/B.cloud-conflict-r2.md']);
+
+  // Choosing a version still clears every copy of that note.
+  await cloud.resolve('notes/B.md', true);
+  assert.deepEqual(copies('B'), []);
+  await cloud.resolve('notes/A.md', false);
+  assert.deepEqual(copies('A'), []);
+  assert.equal(decode(v.files.get('Mini Notes/A.md')), 'A phone');
 });
 
 // Sync on hold above the plan's devices (Hand-off/ontwerp-sync-pauzeren-boven-free.md, deel 8), against a real server with
