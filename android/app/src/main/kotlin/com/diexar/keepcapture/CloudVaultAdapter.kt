@@ -291,19 +291,27 @@ class CloudVaultAdapter(
         }
     }
 
+    /** The ".cloud-conflict" copies of [path] on this device; with [revision], those of that cloud version only. */
+    private fun copies(path: String, revision: Int? = null): List<Child> {
+        val parent = path.substringBeforeLast('/')
+        val places = listOf(localPath(path)) + if (path.startsWith("attachments/")) listOf("$legacyAssets/${path.removePrefix("attachments/")}") else emptyList()
+        return places.map { it.substringBeforeLast('/') }.distinct().flatMap { place -> folder(place, false)?.let(::children).orEmpty() }.filter { child ->
+            !child.directory && CloudSyncEngine.conflictOriginal("$parent/${child.name}") == path && (revision == null || CloudSyncEngine.conflictRevision("$parent/${child.name}") == revision)
+        }
+    }
+
     override fun settle(path: String, kept: ByteArray?): Unit = runBlocking {
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) {
             validate()
-            val parent = path.substringBeforeLast('/')
-            val places = listOf(localPath(path)) + if (path.startsWith("attachments/")) listOf("$legacyAssets/${path.removePrefix("attachments/")}") else emptyList()
-            for (place in places.map { it.substringBeforeLast('/') }.distinct()) {
-                for (child in folder(place, false)?.let(::children).orEmpty()) {
-                    // A copy open in an editor stays: the editor would save into a file that is gone.
-                    if (child.directory || CloudSyncEngine.conflictOriginal("$parent/${child.name}") != path || CloudSyncManager.isEditing(child.file.uri)) continue
-                    if (kept != null && read(child.file).contentEquals(kept)) check(child.file.delete()) { "Local deletion failed. The copy was kept" }
-                    else if (path.startsWith("notes/")) trash(child.file, child.name, parent)
-                }
+            // Copies with the same text (an earlier version could make one at every sync): one moves, the others only go.
+            val moved = mutableSetOf<String>()
+            for (child in copies(path)) {
+                // A copy open in an editor stays: the editor would save into a file that is gone.
+                if (CloudSyncManager.isEditing(child.file.uri)) continue
+                val bytes = read(child.file)
+                if (kept != null && bytes.contentEquals(kept) || !moved.add(CloudSyncEngine.hash(bytes))) check(child.file.delete()) { "Local deletion failed. The copy was kept" }
+                else if (path.startsWith("notes/")) trash(child.file, child.name, path.substringBeforeLast('/'))
             }
             }
         }
@@ -313,7 +321,12 @@ class CloudVaultAdapter(
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) {
             validate()
-            preserve(path, remoteBytes, ".cloud-conflict-r$remoteRevision")
+            // One copy for each cloud version, written only when there is none ([CloudSyncEngine.spareCopies]). The one
+            // with the plain name comes first, so that is the one that stays.
+            val copies = copies(path, remoteRevision).sortedWith(compareBy({ it.name.length }, { it.name }))
+            if (copies.isEmpty()) writeNew(copyName(path, ".cloud-conflict-r$remoteRevision"), remoteBytes)
+            // A copy open in an editor stays: the editor would save into a file that is gone.
+            else for (index in CloudSyncEngine.spareCopies(copies.map { read(it.file).contentEquals(remoteBytes) })) if (!CloudSyncManager.isEditing(copies[index].file.uri)) copies[index].file.delete()
             }
         }
     }
