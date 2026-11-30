@@ -1,8 +1,8 @@
 // Types for sync.mjs, for the TypeScript of the Obsidian plugin. The code is sync.mjs; this file only states the types.
 import type { ChangesPage, CloudClient, SavedObject, SnapshotFile } from "./client.mjs";
 
-/** A file as the cloud knows it, without its content. */
-export type SyncObject = { path: string; revision: number; deleted: boolean; hash: string };
+/** A file as the cloud knows it, without its content. `byHand`: the web app deleted it, which deletes only what the person does there. */
+export type SyncObject = { path: string; revision: number; deleted: boolean; hash: string; byHand?: boolean };
 export type RemoteEntry = SyncObject & { bytes: () => Promise<Uint8Array> };
 export type RemoteIndex = { cursor: number; objects: Record<string, SyncObject>; pending?: Record<string, number> };
 export type Baseline = { revision: number; hash: string; deleted: boolean };
@@ -20,11 +20,14 @@ export type LocalSide = {
   compareAndSet(path: string, expected: Uint8Array | null, replacement: Uint8Array | null): Promise<boolean>;
   conflict(path: string, revision: number, bytes: Uint8Array): Promise<unknown>;
 };
-/** A file that is gone from this device and was left in the cloud until the person answers: the cloud version the question is about. */
+/**
+ * A file that waits for the person's answer, with the cloud version the question is about. In `missing`: gone from this
+ * device and left in the cloud. In `removed`: deleted in the cloud and left on this device; the version is that deletion.
+ */
 export type MissingFile = { path: string; revision: number };
-/** The person's answer for a missing file: bring it back to this device, or delete it in the cloud after all. */
+/** The person's answer for such a file: `restore` puts it back where it is gone, otherwise it goes from the other side too. */
 export type MissingAnswer = { revision: number; restore: boolean };
-export type SyncReport = { uploaded: number; downloaded: number; deleted: number; conflicts: number; skipped: string[]; missing: MissingFile[] };
+export type SyncReport = { uploaded: number; downloaded: number; deleted: number; conflicts: number; skipped: string[]; missing: MissingFile[]; removed: MissingFile[] };
 export type TimelineFile = { id: string; revision: number; deleted: boolean };
 export type RestoreStep = { id: string; delete: true; baseRevision: number } | { id: string; delete?: undefined; revision: number; baseRevision: number };
 
@@ -41,10 +44,10 @@ export function syncFolder(
   local: LocalSide,
   tracked: Record<string, Baseline>,
   persist: (tracked: Record<string, Baseline>) => unknown,
-  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number; answers?: Record<string, MissingAnswer>; folderMissing?: boolean; asked?: MissingFile[] },
+  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number; answers?: Record<string, MissingAnswer>; folderMissing?: boolean; asked?: MissingFile[]; askedRemoved?: MissingFile[] },
 ): Promise<SyncReport>;
 export function remoteFiles(
-  client: Pick<CloudClient, "listChanges" | "readManifest" | "readPieces">,
+  client: Pick<CloudClient, "listChanges" | "readManifest" | "readPieces" | "devices">,
   index: RemoteIndex,
   options?: { checkActive?: () => void; save?: () => Promise<unknown>; progress?: (done: number, total: number) => void; skipBad?: (path: string) => boolean },
 ): Promise<RemoteEntry[]>;

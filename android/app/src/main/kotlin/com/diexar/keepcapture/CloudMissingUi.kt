@@ -43,12 +43,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private fun wordsOf(context: android.content.Context, list: CloudMissingList): CloudMissing.Words? =
-    CloudMissing.words(list.files, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), list.folderGone, list.group.takeIf { list.space != null })
+    CloudMissing.words(list.files, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), list.folderGone, list.group.takeIf { list.space != null }, list.removed)
 
 /**
  * The brake on many deletions (design A10, part 4.5): many notes are gone from this phone, a sync left them in the
  * cloud, and the person says what should happen. One card for the own notes and one for each shared group, as the last
- * sync left them. [board]: on the notes list the card says it in full; on the cloud screen the sync message already
+ * sync left them. The same the other way (phase R4): many notes were deleted in the cloud, a sync left them on this
+ * phone, and that question has a card of its own. [board]: on the notes list the card says it in full; on the cloud screen the sync message already
  * did, and only the button shows. [onReview] opens [MissingDialog], which the screen itself holds: the card can leave
  * the screen while an answer runs, when the notes come back into an empty list. The texts are in English, like the
  * rest of the cloud screens.
@@ -62,7 +63,9 @@ internal fun MissingNotes(board: Boolean, enabled: Boolean = true, onReview: (Cl
     for (list in lists) {
         val words = wordsOf(context, list) ?: continue
         if (!board) Button(onClick = { onReview(list) }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text(if (list.space == null) "Review" else "Review ${list.group?.takeIf { it.isNotEmpty() } ?: "a shared group"}")
+            // Two questions can be open at once: the button says which one it opens.
+            val what = if (list.removed) "Review what was deleted" else "Review"
+            Text(if (list.space == null) what else "$what${if (list.removed) " in" else ""} ${list.group?.takeIf { it.isNotEmpty() } ?: "a shared group"}")
         } else Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -104,7 +107,7 @@ internal fun MissingDialog(list: CloudMissingList, onClose: () -> Unit) {
             try {
                 // An answer that has started finishes, also when this window closes or the screen turns meanwhile.
                 val result = withContext(NonCancellable) { CloudSyncManager.answerMissing(context, list, restore) }
-                Toast.makeText(context, CloudMissing.done(result.applied, restore, list.space != null, result.left), Toast.LENGTH_LONG).show()
+                Toast.makeText(context, CloudMissing.done(result.applied, restore, list.space != null, result.left, list.removed), Toast.LENGTH_LONG).show()
                 onClose()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { problem = cloudProblem(error) }
