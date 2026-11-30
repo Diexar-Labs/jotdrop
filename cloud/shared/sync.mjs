@@ -14,6 +14,19 @@ export const hash = async (bytes) => bytesToBase64(new Uint8Array(await crypto.s
 // A manifest's fingerprint is hex; saved baselines keep the base64 form.
 export const fromHex = (value) => bytesToBase64(new Uint8Array(value.match(/../g).map((pair) => parseInt(pair, 16))));
 export const isPreserved = (name) => name.includes('.cloud-conflict-') || name.includes('.cloud-recovery-');
+// Deleted notes live here until they are deleted forever; a note that leaves it was thrown away before.
+const TRASH = 'notes/Trash/';
+
+/**
+ * The brake on many deletions, the same as Android's CloudSyncEngine.asksFirst. A sync deletes in the cloud what is
+ * gone from this device. When the device looks in a folder that is not the right one, that would be every note. So
+ * when many files are gone and their content is nowhere on this device any more, the sync deletes none of them and
+ * the app asks first. `lostNotes` of the `knownNotes` this device had (the trash is left out of both), and the same
+ * for attachments. `folderMissing`: the notes folder itself is gone, so one lost note is enough.
+ */
+export const asksFirst = (lostNotes, knownNotes, lostAttachments, knownAttachments, folderMissing = false) =>
+  lostNotes >= 10 || (lostNotes >= 5 && lostNotes * 2 >= knownNotes) || (knownNotes >= 2 && lostNotes === knownNotes) ||
+  (folderMissing && lostNotes > 0) || (lostAttachments >= 10 && lostAttachments * 2 >= knownAttachments);
 
 export function syncPath(value, allowPreserved = false) {
   normalizePath(value);
@@ -37,10 +50,21 @@ export function copyName(path, suffix) {
  * `seen` keeps each local file's hash by size and modification time, so a sync reads only files that changed.
  * Baselines are saved at least every second and at the end: every step is safe to repeat after a cut-off sync.
  * Files over `maxFileBytes` (the plan's maximum per file) are left alone and come back in `skipped`.
+ * Files gone from this device that were too many to delete in the cloud without asking (`asksFirst`) stay in the
+ * cloud and come back in `missing` as `{ path, revision }`; nothing is saved about them, so every sync looks again.
+ * `answers` is what the person answered for them, by path: `{ revision, restore }`. `restore` brings the file back
+ * to this device, `restore: false` deletes it in the cloud after all. An answer counts once, and only while the cloud
+ * still has that version and the file is still gone here. `folderMissing`: the notes folder itself is gone.
+ * `asked` is the `missing` the last sync left, kept by the app next to `tracked`: the question that is still open. A
+ * file in it waits until the person answers, whatever is left of the others: a few attachments or notes from the
+ * trash after "put them back" was cut off are under every limit by themselves. What goes missing while a question is
+ * open is measured by itself, and one note is then enough: a note gone meanwhile joins the question. So does every
+ * attachment gone meanwhile: the app drops a photo that no note on this device uses, and a note that is missing may be
+ * the one that does. A note from the trash was thrown away before and goes on as always, so the trash can be emptied.
  */
-export async function syncFolder(remote, local, tracked, persist, { checkActive = () => {}, seen = {}, progress = (done, total) => {}, maxFileBytes = MAX_FILE_BYTES } = {}) {
+export async function syncFolder(remote, local, tracked, persist, { checkActive = () => {}, seen = {}, progress = (done, total) => {}, maxFileBytes = MAX_FILE_BYTES, answers = {}, folderMissing = false, asked = [] } = {}) {
   checkActive();
-  const result = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [] };
+  const result = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: [], missing: [] };
   const files = new Map([...await local.list()].filter(([name]) => !isSpacePath(name)));
   const entries = (await remote.list()).filter((entry) => !isSpacePath(entry.path));
   for (const name of Object.keys(tracked)) if (isSpacePath(name)) delete tracked[name];
@@ -66,6 +90,8 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
     if (!clouds.has(name)) throw new Error('A tracked cloud object disappeared. Local files were kept');
     if (clouds.get(name).revision < base.revision) throw new Error('Cloud history moved backwards. Local files were kept');
   }
+  // The files this device had at the last sync, for the brake on many deletions.
+  const had = Object.keys(tracked).filter((name) => !tracked[name].deleted);
   // Decisions read `next`; `tracked` follows only once `next` is saved.
   const next = { ...tracked };
   let dirty = false, savedAt = Date.now();
@@ -135,6 +161,17 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
     return true;
   };
   const removals = [];
+  // A file deleted here is deleted in the cloud, once it is certain that it is still gone here.
+  const erase = async (entry) => {
+    if (!await local.compareAndSet(entry.path, null, null)) { await conflict(entry); return; }
+    const saved = await remote.delete(entry.path, entry.revision);
+    if (saved.path !== entry.path || !saved.deleted || saved.revision !== entry.revision + 1) throw new Error('Invalid cloud delete acknowledgment');
+    await remember(saved);
+    result.deleted++;
+  };
+  // Files that are gone here while the cloud has them as at the last sync, and the content this device has now, by
+  // fingerprint: a file that is gone while its content is still here was moved, not lost.
+  const gone = [], here = new Set();
   // Upload/download destinations before removing sources of archive/trash moves.
   const names = [...new Set([...files.keys(), ...clouds.keys()])].filter((name) => !result.skipped.includes(name)).sort((a, b) => Number(!a.startsWith('attachments/')) - Number(!b.startsWith('attachments/')) || (a < b ? -1 : a > b ? 1 : 0));
   try {
@@ -143,6 +180,7 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
       progress(done, names.length);
       const entry = clouds.get(name), base = next[name];
       const { localHash, bytes } = files.has(name) ? await scan(name) : { localHash: null, bytes: null };
+      if (localHash) here.add(localHash);
       // The newest version does not open. A change made here goes on top of it, which repairs the note; nothing else can be decided.
       if (entry?.bad) {
         if (localHash === entry.hash) await remember(entry);
@@ -165,17 +203,15 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
         continue;
       }
       if (!localHash) {
-        if (!base || base.deleted) {
+        const same = base && !base.deleted && base.revision === entry.revision && base.hash === entry.hash;
+        // The person's answer for this file, missing here: only for the cloud version the question was about.
+        const answer = same && answers[name]?.revision === entry.revision && typeof answers[name].restore === 'boolean' ? answers[name] : null;
+        if (!base || base.deleted || answer?.restore) {
           if (await local.compareAndSet(name, null, await entry.bytes())) { await remember(entry); result.downloaded++; }
           else await conflict(entry);
-        } else if (base.revision === entry.revision && base.hash === entry.hash) removals.push(async () => {
-          if (!await local.compareAndSet(name, null, null)) { await conflict(entry); return; }
-          const saved = await remote.delete(name, entry.revision);
-          if (saved.path !== name || !saved.deleted || saved.revision !== entry.revision + 1) throw new Error('Invalid cloud delete acknowledgment');
-          await remember(saved);
-          result.deleted++;
-        });
-        else await conflict(entry);
+        } else if (!same) await conflict(entry);
+        else if (answer) removals.push(() => erase(entry));
+        else gone.push(entry);
         continue;
       }
       if (localHash === entry.hash) await remember(entry);
@@ -189,6 +225,22 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
       }
     }
     for (const removal of removals) { checkActive(); await removal(); }
+    // The brake on many deletions: when it asks first, every file whose content is gone stays in the cloud, also from
+    // the trash and the attachments, and is reported. A file that was moved goes as before. What is lost is measured
+    // against what this device had at the last sync and this sync has not deleted since (an answer, or a deletion
+    // the cloud brought): the notes that are left are all the notes there are.
+    // A file the open question is about (`asked`, in the cloud version it named) waits for its answer and is not
+    // counted again; with a question open, one more lost note is enough, and a lost attachment always waits.
+    const waits = new Map(asked.map((file) => [file.path, file.revision]));
+    const lost = gone.filter((entry) => !here.has(entry.hash) && waits.get(entry.path) !== entry.revision).map((entry) => entry.path);
+    const kept = had.filter((name) => next[name] && !next[name].deleted);
+    const count = (names, kind) => names.filter((name) => name.startsWith(kind) && !name.startsWith(TRASH)).length;
+    const asks = asksFirst(count(lost, 'notes/'), count(kept, 'notes/'), count(lost, 'attachments/'), count(kept, 'attachments/'), folderMissing || waits.size > 0);
+    for (const entry of gone) {
+      checkActive();
+      if (!here.has(entry.hash) && (asks || waits.get(entry.path) === entry.revision || (waits.size > 0 && entry.path.startsWith('attachments/')))) result.missing.push({ path: entry.path, revision: entry.revision });
+      else await erase(entry);
+    }
     progress(names.length, names.length);
   } catch (error) {
     // Keep what was done; the error that stopped the sync is the one to report.

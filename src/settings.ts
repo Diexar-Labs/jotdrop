@@ -5,7 +5,7 @@ import { t } from "./i18n";
 import { ConfirmModal } from "./confirmModal";
 import { renderCloudAccount } from "./cloudAccount";
 import { DEFAULT_CLOUD_SERVER, privacyLink } from "./cloud";
-import { ConflictReviewModal, TimeMachineModal } from "./cloudReview";
+import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { renderAiSettings } from "./askJotDrop";
 
 function generateToken(): string {
@@ -348,11 +348,12 @@ export class JotDropSettingTab extends PluginSettingTab {
     const shown = { signedIn: cloud.signedIn, enabled: cloud.enabled, accessLost: cloud.accessLost, onHold: cloud.onHold };
     let statusRow: Setting | undefined;
     let showConflicts = () => {};
+    let showMissing = () => {};
     const statusText = () => `${cloud.status}${cloud.lastSynced ? ` Last sync: ${new Date(cloud.lastSynced).toLocaleString()}.` : ""}`;
     this.cloudListener = cloud.onChange(() => {
       if (!el.isConnected) return;
       if (cloud.signedIn !== shown.signedIn || cloud.enabled !== shown.enabled || cloud.accessLost !== shown.accessLost || cloud.onHold !== shown.onHold || !statusRow) refresh();
-      else { statusRow.setDesc(statusText()); showConflicts(); }
+      else { statusRow.setDesc(statusText()); showConflicts(); showMissing(); }
     });
     new Setting(el).setName("Cloud sync").setHeading();
     el.createEl("p", { text: "Optional. Sync your JotDrop notes with the website and the Android app, end-to-end encrypted: notes are locked on this device before they leave it. Without the cloud, everything keeps working offline." });
@@ -400,6 +401,17 @@ export class JotDropSettingTab extends PluginSettingTab {
         .addButton((button) => button.setButtonText("Resolve now").setCta().onClick(() => new ConflictReviewModal(this.app, cloud).open()));
     }, () => {});
     if (cloud.enabled) showConflicts();
+    // Many notes gone from this device stay in the cloud until the person chooses; the row follows every sync.
+    const waiting = el.createDiv();
+    showMissing = () => {
+      waiting.empty();
+      for (const list of cloud.missing) {
+        const said = cloud.missingWords(list);
+        if (said) new Setting(waiting).setName(said.title).setDesc(said.card)
+          .addButton((button) => button.setButtonText("Review").setCta().onClick(() => new MissingReviewModal(this.app, cloud, list).open()));
+      }
+    };
+    showMissing();
     new Setting(el).setName("Time machine").setDesc("See your notes as they were at an earlier moment, and go back to it.")
       .addButton((button) => button.setButtonText("Open time machine").onClick(() => new TimeMachineModal(this.app, cloud).open()));
     this.cloudAccountStop = renderCloudAccount(this.app, el.createDiv(), cloud);

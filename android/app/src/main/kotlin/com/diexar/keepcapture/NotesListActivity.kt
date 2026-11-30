@@ -1095,6 +1095,8 @@ private fun NotesListScreen(
     var bulkLabelsOpen by remember { mutableStateOf(false) }
     var bulkColorOpen by remember { mutableStateOf(false) }
     var helpOpen by remember { mutableStateOf(false) }
+    // Many notes gone from this phone (design A10): the list whose question is open. Held here, not by the card, which leaves the screen when the notes come back.
+    var missingAsked by remember { mutableStateOf<CloudMissingList?>(null) }
     // The note a card's own menu acts on; without it the dialogs act on the selected notes.
     var cardTarget by remember { mutableStateOf<Uri?>(null) }
     // Paper drawer: the note whose expiry date is being set from its card.
@@ -1693,9 +1695,15 @@ private fun NotesListScreen(
                 )
                 is NotesUiState.Loaded -> {
                     if (s.notes.isEmpty()) {
-                        if (folder == NoteFolder.NOTES && !remindersOnly && selectedLabel == null && selectedTags.isEmpty()) EmptyNotesHint()
-                        else if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel)) PaperDrawerIntro(onScan = onScanDocument)
-                        else CenteredText(stringResource(R.string.empty_collection))
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // An empty list is where this card matters most: every note may be gone from this phone.
+                            MissingNotes(board = true, onReview = { missingAsked = it })
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (folder == NoteFolder.NOTES && !remindersOnly && selectedLabel == null && selectedTags.isEmpty()) EmptyNotesHint()
+                                else if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel)) PaperDrawerIntro(onScan = onScanDocument)
+                                else CenteredText(stringResource(R.string.empty_collection))
+                            }
+                        }
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
                             if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel) && !paperTipClosed && filtered.isNotEmpty()) {
@@ -1717,6 +1725,7 @@ private fun NotesListScreen(
                                 )
                             }
                             SyncHoldLine()
+                            MissingNotes(board = true, onReview = { missingAsked = it })
                             SearchAndFilterBar(
                                 query = searchQuery,
                                 onQueryChange = { searchQuery = it },
@@ -1785,6 +1794,7 @@ private fun NotesListScreen(
             onFinish = onTutorialDone,
         )
     }
+    missingAsked?.let { list -> MissingDialog(list, onClose = { missingAsked = null }) }
     if (tagSheetOpen) {
         TagPickerSheet(
             allTags = allTagsAlpha,

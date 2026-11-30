@@ -20,7 +20,11 @@ export type LocalSide = {
   compareAndSet(path: string, expected: Uint8Array | null, replacement: Uint8Array | null): Promise<boolean>;
   conflict(path: string, revision: number, bytes: Uint8Array): Promise<unknown>;
 };
-export type SyncReport = { uploaded: number; downloaded: number; deleted: number; conflicts: number; skipped: string[] };
+/** A file that is gone from this device and was left in the cloud until the person answers: the cloud version the question is about. */
+export type MissingFile = { path: string; revision: number };
+/** The person's answer for a missing file: bring it back to this device, or delete it in the cloud after all. */
+export type MissingAnswer = { revision: number; restore: boolean };
+export type SyncReport = { uploaded: number; downloaded: number; deleted: number; conflicts: number; skipped: string[]; missing: MissingFile[] };
 export type TimelineFile = { id: string; revision: number; deleted: boolean };
 export type RestoreStep = { id: string; delete: true; baseRevision: number } | { id: string; delete?: undefined; revision: number; baseRevision: number };
 
@@ -31,12 +35,13 @@ export function fromHex(value: string): string;
 export function isPreserved(name: string): boolean;
 export function syncPath(value: string, allowPreserved?: boolean): string;
 export function copyName(path: string, suffix: string): string;
+export function asksFirst(lostNotes: number, knownNotes: number, lostAttachments: number, knownAttachments: number, folderMissing?: boolean): boolean;
 export function syncFolder(
   remote: RemoteSide,
   local: LocalSide,
   tracked: Record<string, Baseline>,
   persist: (tracked: Record<string, Baseline>) => unknown,
-  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number },
+  options?: { checkActive?: () => void; seen?: Seen; progress?: (done: number, total: number) => void; maxFileBytes?: number; answers?: Record<string, MissingAnswer>; folderMissing?: boolean; asked?: MissingFile[] },
 ): Promise<SyncReport>;
 export function remoteFiles(
   client: Pick<CloudClient, "listChanges" | "readManifest" | "readPieces">,

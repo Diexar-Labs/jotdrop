@@ -13,11 +13,12 @@ import { CloudClient } from './shared/client.mjs';
 import { accountInfo, confirmLogin, confirmSignup, logIn, providerSignUp, signUp } from './shared/account.mjs';
 import { bytesToBase64, encryptEnvelope, objectId, randomToken } from './shared/crypto.mjs';
 import { acceptInvite, createSpace, makeInvite, readInvite, removeMember, replaceSpace, spaceClient, spaceDetails } from './shared/spaces.mjs';
+import { remoteFiles } from './shared/sync.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 // Obsidian's requestUrl answers every status without throwing, like `throw: false`. A test can hold an answer with `afterRequest`.
 const obsidian = `
-export class Modal { open() { globalThis.opened?.push(this); } }; export class Notice { constructor(message) { globalThis.notices?.push(message); } }; export class Setting {}; export class ButtonComponent {}; export class FileSystemAdapter {};
+export class Modal { open() { globalThis.opened?.push(this); } }; export class Notice { constructor(message) { this.message = message; globalThis.notices?.push(message); } hide() { globalThis.hiddenNotices?.push(this.message); } }; export class Setting {}; export class ButtonComponent {}; export class FileSystemAdapter {};
 export class TFile { static [Symbol.hasInstance](value) { return value?.isTestFile === true; } };
 export const Platform = { isWin: true };
 export const normalizePath = (p) => p.replace(/\\\\/g, '/').replace(/\\/+/g, '/');
@@ -921,4 +922,451 @@ test('sync on hold: the plugin stops at /status, asks nothing between checks, ke
   globalThis.opened.length = 0;
   await second.finishSignIn(await confirmLogin(again, mails.filter((mail) => mail.kind === 'login').at(-1).code, { replaceDeviceId: own }), 'free@example.com');
   assert.deepEqual(globalThis.opened.map((modal) => modal.text), ['Sync now runs on this device, and Tablet is on hold. You can change that under Devices in the JotDrop settings.']);
+});
+
+// The brake on many deletions in the plugin (design A10, part 6.3): a vault with these files, synced, and a second
+// device on the same cloud that says what the cloud still has.
+async function missingSetup(t, files) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'jotdrop-plugin-missing-'));
+  const mails = [];
+  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100 });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${app.port}`;
+  const v = vault();
+  for (const path of files) v.put(path, `Text of ${path}`);
+  const cloud = new CloudController(v.plugin, v.store);
+  const pending = await signUp({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
+  const { client } = await confirmSignup(pending, mails.find((mail) => mail.kind === 'verify').code);
+  await cloud.finishSignIn(client, 'eric@example.com');
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.match(cloud.status, new RegExp(`^Synced\\. ${files.length} up, 0 down, 0 removed\\.$`));
+  const web = await CloudClient.claim({ pairingCode: (await client.makePairing('Website')).pairingCode });
+  // The cloud paths the cloud has as a file now.
+  const inCloud = async () => (await remoteFiles(web, { cursor: 0, objects: {} })).filter((file) => !file.deleted).map((file) => file.path).sort();
+  const remove = (paths) => { for (const path of paths) v.files.delete(path); };
+  // The notices the plugin showed, and the ones it took away again.
+  globalThis.notices = [];
+  globalThis.hiddenNotices = [];
+  t.after(() => { globalThis.notices = undefined; globalThis.hiddenNotices = undefined; });
+  return { v, cloud, url, mails, client, web, inCloud, remove };
+}
+const noteFiles = (count) => Array.from({ length: count }, (_, n) => `Mini Notes/Note ${String(n).padStart(2, '0')}.md`);
+const cloudPaths = (files) => files.map((path) => path.startsWith('Mini Notes/.attachments/') ? `attachments/${path.slice(24)}` : `notes/${path.slice(11)}`).sort();
+
+test('missing notes: a notes folder that is suddenly empty deletes nothing in the cloud, and "put them back" brings everything back', async (t) => {
+  const files = [...noteFiles(20), 'Mini Notes/Archive/Old.md', 'Mini Notes/Trash/Thrown.md', ...[1, 2, 3].map((n) => `Mini Notes/.attachments/photo-${n}.jpg`)];
+  const { v, cloud, inCloud, remove, url, mails } = await missingSetup(t, files);
+  // Another folder with the same name stands where the notes were: every file is gone, the folders are there.
+  remove(files);
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed. 21 notes are missing on this device. They are still in your cloud: choose what should happen with "Review".');
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  assert.equal(cloud.missing.length, 1);
+  assert.equal(cloud.missing[0].files.length, 25);
+  const said = cloud.missingWords(cloud.missing[0]);
+  assert.equal(said.title, '21 notes are missing on this device');
+  assert.equal(said.body, 'They were in "Mini Notes" at the last sync and are not there now. They are still in your cloud.');
+  assert.equal(said.also, 'Also missing: 3 attached files and 1 note from the trash. The same choice goes for them.');
+  assert.deepEqual([said.restore, said.remove], ['Put them back on this device', 'Delete all 25 files from the cloud too']);
+  // The way to answer is said once, not after every sync.
+  assert.deepEqual(globalThis.notices, ['21 notes are missing on this device. They are still in your cloud. Choose what should happen.']);
+  await cloud.syncNow();
+  assert.equal(globalThis.notices.length, 1);
+  assert.equal(cloud.missing[0].files.length, 25);
+  // Sync off and on again does not answer the question, and neither does logging in again. With sync off nothing is
+  // looked at, so the notice goes away, also when sync is turned off in the middle of a sync: the sync that is
+  // stopped does not put it back. The first sync after that says the question again.
+  let off;
+  t.after(() => { globalThis.afterRequest = undefined; });
+  globalThis.afterRequest = () => { globalThis.afterRequest = undefined; off = cloud.setEnabled(false); };
+  await cloud.syncNow();
+  await off;
+  assert.deepEqual(cloud.missing, []);
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [1, 1]);
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.equal(cloud.missing[0].files.length, 25);
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [2, 1]);
+  const again = await logIn({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
+  await cloud.finishSignIn(await confirmLogin(again, mails.filter((mail) => mail.kind === 'login').at(-1).code), 'eric@example.com');
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.equal(cloud.missing[0].files.length, 25);
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [3, 2]);
+  // A new note made meanwhile goes up as always.
+  v.put('Mini Notes/New.md', 'Made while the others wait');
+  await cloud.syncNow();
+  assert.match(cloud.status, /^Synced\. 1 up, 0 down, 0 removed\. 21 notes are missing on this device\./);
+  // The answer: everything comes back, nothing changed in the cloud.
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '21 notes and 4 other files are back on this device.');
+  assert.deepEqual(cloud.missing, []);
+  for (const path of files) assert.equal(decode(v.files.get(path)), `Text of ${path}`, path);
+  assert.equal(cloud.status, 'Synced. 0 up, 25 down, 0 removed.');
+  assert.deepEqual(await inCloud(), cloudPaths([...files, 'Mini Notes/New.md']));
+  // Nothing waits after the answer, so nothing new is said and the notice about the question goes away. An answer for
+  // a question that is gone changes nothing.
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [3, 3]);
+  assert.ok([...globalThis.notices, ...globalThis.hiddenNotices].every((text) => text === '21 notes are missing on this device. They are still in your cloud. Choose what should happen.'));
+  assert.equal(await cloud.answerMissing({ files: [{ path: 'notes/Note 00.md', revision: 1 }] }, false), 'Nothing was changed: the files you saw do not wait for an answer any more.');
+  assert.deepEqual(await inCloud(), cloudPaths([...files, 'Mini Notes/New.md']));
+});
+
+test('missing notes: "delete them in the cloud too" deletes what was shown, and notes gone since then wait for their own answer', async (t) => {
+  const files = noteFiles(20), gone = files.slice(0, 15), later = files.slice(15, 18);
+  const { v, cloud, inCloud, remove } = await missingSetup(t, files);
+  remove(gone);
+  await cloud.syncNow();
+  const shown = cloud.missing[0];
+  assert.equal(cloud.missingWords(shown).remove, 'Delete 15 from the cloud too');
+  // Three more notes go missing while the window is open: they were never shown.
+  remove(later);
+  assert.equal(await cloud.answerMissing(shown, false), "Deleted 15 notes in the cloud too. You can bring them back from the cloud's trash for 30 days.");
+  assert.deepEqual(await inCloud(), cloudPaths(files.slice(15)));
+  assert.deepEqual(cloud.missing.map((list) => list.files.map((file) => file.path)), [cloudPaths(later)]);
+  assert.match(cloud.status, /3 notes are missing on this device/);
+  // The window closes after an answer. A notice says what is left, and the one about the answered question goes away.
+  const first = '15 notes are missing on this device. They are still in your cloud. Choose what should happen.';
+  assert.deepEqual([globalThis.notices, globalThis.hiddenNotices], [[first, '3 notes are missing on this device. They are still in your cloud. Choose what should happen.'], [first]]);
+  // The same answer once more is for files that do not wait any more: the three stay.
+  assert.equal(await cloud.answerMissing(shown, false), 'Nothing was changed: the files you saw do not wait for an answer any more.');
+  assert.deepEqual(await inCloud(), cloudPaths(files.slice(15)));
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '3 notes are back on this device.');
+  assert.deepEqual(cloud.missing, []);
+  assert.ok(later.every((path) => v.files.has(path)));
+});
+
+test('missing notes: with the notes folder itself gone one note is enough, and the question stays when the folder is made again', async (t) => {
+  const files = noteFiles(3);
+  const { v, cloud, inCloud } = await missingSetup(t, files);
+  // The rest of the vault is still there; only the notes folder is gone.
+  v.put('Other/Elsewhere.md', 'Never part of the cloud');
+  await v.plugin.app.vault.adapter.rmdir('Mini Notes');
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed. Your notes folder is missing on this device. Your 3 notes are still in your cloud: choose what should happen with "Review".');
+  assert.equal(cloud.missingWords(cloud.missing[0]).body, '"Mini Notes" was there at the last sync and is gone now. Your 3 notes are still in your cloud.');
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  // A new note makes the folder again before the answer: the three still wait.
+  v.put('Mini Notes/New.md', 'A new note');
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 1 up, 0 down, 0 removed. 3 notes are missing on this device. They are still in your cloud: choose what should happen with "Review".');
+  assert.deepEqual(await inCloud(), cloudPaths([...files, 'Mini Notes/New.md']));
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '3 notes are back on this device.');
+  assert.ok(files.every((path) => v.files.has(path)));
+  // One note of one is under every limit: only the folder that is gone makes the sync ask. "Put it back" while the
+  // folder is still gone makes the folder again.
+  const single = noteFiles(1), second = await missingSetup(t, single);
+  await second.v.plugin.app.vault.adapter.rmdir('Mini Notes');
+  await second.cloud.syncNow();
+  assert.equal(second.cloud.status, 'Synced. 0 up, 0 down, 0 removed. Your notes folder is missing on this device. Your note is still in your cloud: choose what should happen with "Review".');
+  assert.deepEqual(await second.inCloud(), cloudPaths(single));
+  assert.equal(second.cloud.missingWords(second.cloud.missing[0]).restore, 'Put it back on this device');
+  assert.equal(await second.cloud.answerMissing(second.cloud.missing[0], true), '1 note is back on this device.');
+  assert.deepEqual([...second.v.files.keys()].sort(), single);
+  assert.equal(second.cloud.status, 'Synced. 0 up, 1 down, 0 removed.');
+  // With the folder still there, that one note is an ordinary deletion.
+  const third = await missingSetup(t, single);
+  third.remove(single);
+  await third.cloud.syncNow();
+  assert.equal(third.cloud.status, 'Synced. 0 up, 0 down, 1 removed.');
+  assert.deepEqual([third.cloud.missing, await third.inCloud()], [[], []]);
+});
+
+test('missing notes: 9 of 30 notes gone with the folder still there is under the limit, an ordinary deletion', async (t) => {
+  const files = noteFiles(30);
+  const { cloud, inCloud, remove } = await missingSetup(t, files);
+  remove(files.slice(0, 9));
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 9 removed.');
+  assert.deepEqual(cloud.missing, []);
+  assert.deepEqual(await inCloud(), cloudPaths(files.slice(9)));
+  assert.deepEqual(globalThis.notices, []);
+});
+
+test('missing notes: what an open question asked about waits on after an answer that was cut off, and an emptied trash goes on meanwhile', async (t) => {
+  const photos = Array.from({ length: 12 }, (_, n) => `Mini Notes/.attachments/photo-${String(n).padStart(2, '0')}.jpg`);
+  const trash = [1, 2, 3].map((n) => `Mini Notes/Trash/Thrown ${n}.md`);
+  const files = [...noteFiles(3), ...trash, ...photos];
+  const { v, cloud, inCloud, remove } = await missingSetup(t, files);
+  remove(photos);
+  await cloud.syncNow();
+  const said = cloud.missingWords(cloud.missing[0]);
+  assert.equal(said.title, '12 attached files are missing on this device');
+  assert.equal(said.body, 'They were in "Mini Notes/.attachments" at the last sync and are not there now. They are still in your cloud. Notes that show them lose them if you delete them.');
+  // "Put them back" loses its connection after 8 of the 12.
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  let reads = 0;
+  globalThis.fetch = async (url, options) => {
+    if ((options?.method ?? 'GET') === 'GET' && /\/api\/v1\/objects\/[^/?]+$/.test(String(url)) && ++reads > 8) throw new TypeError('fetch failed');
+    return real(url, options);
+  };
+  await assert.rejects(cloud.answerMissing(cloud.missing[0], true), TypeError);
+  globalThis.fetch = real;
+  assert.equal(photos.filter((path) => v.files.has(path)).length, 8);
+  // The 4 that are left are under the limit for attachments by themselves. They still wait: the question is open.
+  // The trash is emptied meanwhile: that was thrown away before, so it goes on.
+  remove(trash);
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 3 removed. 4 attached files are missing on this device. They are still in your cloud: choose what should happen with "Review".');
+  assert.deepEqual(await inCloud(), cloudPaths([...noteFiles(3), ...photos]));
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '4 files are back on this device.');
+  assert.ok(photos.every((path) => v.files.has(path)));
+  assert.deepEqual(cloud.missing, []);
+});
+
+test('missing notes: a shared group asks for its own notes, and "delete" is for everyone', async (t) => {
+  const { v, cloud, deleted, local } = await groupSetup(t);
+  globalThis.notices = [];
+  t.after(() => { globalThis.notices = undefined; });
+  const notes = [`${local}/Groceries.md`, `${local}/Second.md`];
+  for (const path of notes) v.files.delete(path);
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed. 2 notes of "Family" are missing on this device. They are still in the group: choose what should happen with "Review".');
+  assert.deepEqual([await deleted('notes/Groceries.md'), await deleted('notes/Second.md')], [false, false]);
+  assert.equal(cloud.missing.length, 1);
+  assert.equal(cloud.missing[0].group, 'Family');
+  const said = cloud.missingWords(cloud.missing[0]);
+  assert.deepEqual([said.title, said.body, said.remove], ['2 notes of "Family" are missing on this device', "They were in this group's folder at the last sync and are not there now. They are still in the group.", 'Delete 2 for everyone']);
+  assert.deepEqual(globalThis.notices, ['2 notes of "Family" are missing on this device. They are still in the group. Choose what should happen.']);
+  // A new start reads the question back from the group's own state: it is there before a sync has reached the cloud.
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+  const again = new CloudController(v.plugin, v.store);
+  await assert.rejects(again.syncNow(), TypeError);
+  globalThis.fetch = real;
+  assert.equal(again.missing[0]?.group, 'Family');
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '2 notes are back on this device.');
+  assert.ok(notes.every((path) => v.files.has(path)));
+  assert.deepEqual(cloud.missing, []);
+  // A window that is behind: it shows both notes, one came back by itself and went missing again. The answer is for
+  // the one the last sync still asked about, and the person hears that the other still waits.
+  for (const path of notes) v.files.delete(path);
+  await cloud.syncNow();
+  const behind = cloud.missing[0];
+  v.put(notes[1], 'Second');
+  await cloud.syncNow();
+  assert.deepEqual(cloud.missing[0].files.map((file) => file.path), ['notes/Groceries.md']);
+  v.files.delete(notes[1]);
+  assert.equal(await cloud.answerMissing(behind, true), '1 note is back on this device. 1 file still waits: choose again with "Review".');
+  assert.deepEqual(cloud.missing[0].files.map((file) => file.path), ['notes/Second.md']);
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '1 note is back on this device.');
+  assert.ok(notes.every((path) => v.files.has(path)));
+  assert.deepEqual(cloud.missing, []);
+  // Gone again, and now the answer is to delete: gone for everyone.
+  for (const path of notes) v.files.delete(path);
+  await cloud.syncNow();
+  assert.equal(await cloud.answerMissing(cloud.missing[0], false), 'Deleted 2 notes for everyone.');
+  assert.deepEqual([await deleted('notes/Groceries.md'), await deleted('notes/Second.md')], [true, true]);
+  assert.deepEqual(cloud.missing, []);
+  assert.doesNotMatch(cloud.status, /missing/);
+});
+
+test('missing notes: a file that iCloud took off this device is left alone, not read as deleted', async (t) => {
+  const files = [...noteFiles(4), 'Mini Notes/.attachments/photo.jpg'];
+  const { v, cloud, inCloud } = await missingSetup(t, files);
+  // iCloud leaves ".<name>.icloud" where the file was.
+  const away = [files[0], files[4]];
+  for (const path of away) {
+    v.files.delete(path);
+    v.put(path.replace(/[^/]+$/, (name) => `.${name}.icloud`), 'placeholder');
+  }
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed. 2 files are in iCloud and not on this device right now: photo.jpg, Note 00.md. They sync once iCloud has downloaded them.');
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  assert.deepEqual(cloud.missing, []);
+  // iCloud brings them back: nothing to say any more.
+  for (const path of away) {
+    v.files.delete(path.replace(/[^/]+$/, (name) => `.${name}.icloud`));
+    v.put(path, `Text of ${path}`);
+  }
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed.');
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+});
+
+test('missing notes: an answer for a group never reaches an own note of the same name, and the other way round', async (t) => {
+  for (const groupFirst of [true, false]) {
+    const { v, cloud, deleted, local } = await groupSetup(t);
+    const own = ['Mini Notes/Mine.md', 'Mini Notes/Groceries.md', 'Mini Notes/Second.md'], shared = [`${local}/Groceries.md`, `${local}/Second.md`];
+    v.put(own[1], 'My own groceries');
+    v.put(own[2], 'My own second note');
+    await cloud.syncNow();
+    // The own cloud, as this device's connection reads it.
+    const ownCloud = async () => (await remoteFiles(cloud.connection, { cursor: 0, objects: {} })).filter((file) => !file.deleted).map((file) => file.path).sort();
+    assert.deepEqual(await ownCloud(), ['notes/Groceries.md', 'notes/Mine.md', 'notes/Second.md']);
+    // All own notes and both notes of the group are gone from this device: two questions, each about its own files,
+    // and each with a notice of its own.
+    globalThis.notices = [];
+    globalThis.hiddenNotices = [];
+    t.after(() => { globalThis.notices = undefined; globalThis.hiddenNotices = undefined; });
+    const mine = '3 notes are missing on this device. They are still in your cloud. Choose what should happen.';
+    const family = '2 notes of "Family" are missing on this device. They are still in the group. Choose what should happen.';
+    for (const path of [...own, ...shared]) v.files.delete(path);
+    await cloud.syncNow();
+    assert.deepEqual(cloud.missing.map((list) => [list.group, list.files.map((file) => file.path)]), [[undefined, ['notes/Groceries.md', 'notes/Mine.md', 'notes/Second.md']], ['Family', ['notes/Groceries.md', 'notes/Second.md']]]);
+    assert.match(cloud.status, /3 notes are missing on this device\. .* 2 notes of "Family" are missing on this device\./);
+    assert.deepEqual([globalThis.notices, globalThis.hiddenNotices], [[mine, family], []]);
+    if (groupFirst) {
+      assert.equal(await cloud.answerMissing(cloud.missing[1], false), 'Deleted 2 notes for everyone.');
+      assert.deepEqual([await deleted('notes/Groceries.md'), await deleted('notes/Second.md')], [true, true]);
+      assert.deepEqual(await ownCloud(), ['notes/Groceries.md', 'notes/Mine.md', 'notes/Second.md'], 'The own notes are still in the own cloud');
+      assert.deepEqual(cloud.missing.map((list) => [list.group, list.files.length]), [[undefined, 3]]);
+      // The notice of the question that is answered goes; the other one stays on screen.
+      assert.deepEqual(globalThis.hiddenNotices, [family]);
+      assert.equal(await cloud.answerMissing(cloud.missing[0], true), '3 notes are back on this device.');
+      assert.equal(decode(v.files.get(own[1])), 'My own groceries');
+      assert.ok(shared.every((path) => !v.files.has(path)));
+      assert.deepEqual(globalThis.hiddenNotices, [family, mine]);
+    } else {
+      assert.equal(await cloud.answerMissing(cloud.missing[0], false), "Deleted 3 notes in the cloud too. You can bring them back from the cloud's trash for 30 days.");
+      assert.deepEqual(await ownCloud(), []);
+      assert.deepEqual([await deleted('notes/Groceries.md'), await deleted('notes/Second.md')], [false, false], "The group's notes are still in the group");
+      assert.deepEqual(cloud.missing.map((list) => [list.group, list.files.length]), [['Family', 2]]);
+      assert.deepEqual(globalThis.hiddenNotices, [mine]);
+      assert.equal(await cloud.answerMissing(cloud.missing[0], true), '2 notes are back on this device.');
+      assert.equal(decode(v.files.get(shared[1])), 'Second');
+      assert.ok(own.every((path) => !v.files.has(path)));
+      assert.deepEqual(globalThis.hiddenNotices, [mine, family]);
+    }
+    assert.deepEqual(cloud.missing, []);
+    assert.equal(globalThis.notices.length, 2);
+  }
+});
+
+test('missing notes: what is left of a question still waits after sync off and on, logging in again and a restart', async (t) => {
+  const files = noteFiles(8);
+  const { v, cloud, inCloud, remove, url, mails } = await missingSetup(t, files);
+  remove(files.slice(0, 5));
+  await cloud.syncNow();
+  assert.equal(cloud.missing[0].files.length, 5);
+  // Three come back without an answer that ended: the two that are left are under the limit by themselves.
+  for (const path of files.slice(0, 3)) v.put(path, `Text of ${path}`);
+  await cloud.syncNow();
+  const left = cloudPaths(files.slice(3, 5));
+  const waiting = (controller) => controller.missing.map((list) => list.files.map((file) => file.path));
+  assert.deepEqual(waiting(cloud), [left]);
+  assert.match(cloud.status, /^Synced\. 0 up, 0 down, 0 removed\. 2 notes are missing on this device\./);
+  // Sync off and on.
+  await cloud.setEnabled(false);
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.deepEqual([waiting(cloud), await inCloud()], [[left], cloudPaths(files)]);
+  // Logging in again on this device.
+  const again = await logIn({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
+  await cloud.finishSignIn(await confirmLogin(again, mails.filter((mail) => mail.kind === 'login').at(-1).code), 'eric@example.com');
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.deepEqual([waiting(cloud), await inCloud()], [[left], cloudPaths(files)]);
+  // Obsidian closes while a sync runs and another one waits behind it (as after an edit, or the minute timer): the
+  // notice goes, and the part of the plugin that stops says nothing more, also not from the sync that was waiting.
+  const said = globalThis.notices.length, taken = globalThis.hiddenNotices.length;
+  t.after(() => { globalThis.afterRequest = undefined; });
+  globalThis.afterRequest = () => { globalThis.afterRequest = undefined; cloud.lock(); };
+  await Promise.all([cloud.syncNow(), cloud.syncNow()]);
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [said, taken + 1]);
+  // Opened again: the question is read back before the first sync, that sync keeps it and says it once.
+  const restarted = new CloudController(v.plugin, v.store);
+  await restarted.syncNow();
+  assert.deepEqual([waiting(restarted), await inCloud()], [[left], cloudPaths(files)]);
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [said + 1, taken + 1]);
+  assert.equal(await restarted.answerMissing(restarted.missing[0], true), '2 notes are back on this device.');
+  assert.deepEqual([...v.files.keys()].sort(), files);
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+});
+
+test('missing notes: an answer from a window that is behind says what still waits, and an answer that was applied is told when the rest of that sync fails', async (t) => {
+  const files = noteFiles(20), gone = files.slice(0, 15);
+  const { v, cloud, inCloud, remove } = await missingSetup(t, files);
+  remove(gone);
+  await cloud.syncNow();
+  const behind = cloud.missing[0];
+  // Five come back by themselves, a sync sees that, and they go missing again: the window still shows all fifteen.
+  for (const path of gone.slice(0, 5)) v.put(path, `Text of ${path}`);
+  await cloud.syncNow();
+  assert.equal(cloud.missing[0].files.length, 10);
+  remove(gone.slice(0, 5));
+  assert.equal(await cloud.answerMissing(behind, true), '10 notes are back on this device. 5 files still wait: choose again with "Review".');
+  assert.deepEqual(cloud.missing[0].files.map((file) => file.path), cloudPaths(gone.slice(0, 5)));
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+  // The answer for those five is applied, and then something else in that sync fails: the person hears what the
+  // answer did, and the status says what went wrong.
+  const assets = v.plugin.resolveAssetsFolder;
+  v.plugin.resolveAssetsFolder = () => { if (gone.every((path) => v.files.has(path))) throw new Error('Something else failed.'); return assets(); };
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '5 notes are back on this device.');
+  v.plugin.resolveAssetsFolder = assets;
+  assert.equal(cloud.status, 'Something else failed.');
+  assert.deepEqual(cloud.missing, []);
+  // The notice about the question that is answered is gone, although that sync never came to its notices.
+  assert.equal(globalThis.hiddenNotices.at(-1), '5 notes are missing on this device. They are still in your cloud. Choose what should happen.');
+  await cloud.syncNow();
+  assert.equal(cloud.status, 'Synced. 0 up, 0 down, 0 removed.');
+  assert.deepEqual([...v.files.keys()].sort(), files);
+  assert.deepEqual(await inCloud(), cloudPaths(files));
+});
+
+test('missing notes: a photo that goes missing while a question is open joins it, and the notice follows what the question says', async (t) => {
+  const photo = 'Mini Notes/.attachments/photo.jpg', thrown = 'Mini Notes/Trash/Thrown.md';
+  const files = [...noteFiles(20), thrown, photo], gone = files.slice(0, 15);
+  const { v, cloud, inCloud, remove } = await missingSetup(t, files);
+  remove(gone);
+  await cloud.syncNow();
+  const first = '15 notes are missing on this device. They are still in your cloud. Choose what should happen.';
+  assert.deepEqual(globalThis.notices, [first]);
+  // "Delete forever" on the note in the trash takes its photo along: the note goes on, the photo waits with the 15.
+  remove([thrown, photo]);
+  await cloud.syncNow();
+  assert.match(cloud.status, /^Synced\. 0 up, 0 down, 1 removed\. 15 notes are missing on this device\./);
+  assert.deepEqual(await inCloud(), cloudPaths([...noteFiles(20), photo]));
+  assert.deepEqual(cloud.missing[0].files.map((file) => file.path), cloudPaths([...gone, photo]));
+  assert.equal(cloud.missingWords(cloud.missing[0]).also, 'Also missing: 1 attached file. The same choice goes for it.');
+  // The notice would say the same words, so it stays as it is.
+  assert.deepEqual([globalThis.notices, globalThis.hiddenNotices], [[first], []]);
+  // One more note is gone: the question says something else, so the old notice goes and a new one comes.
+  remove([files[15]]);
+  await cloud.syncNow();
+  assert.deepEqual([globalThis.notices.slice(1), globalThis.hiddenNotices], [['16 notes are missing on this device. They are still in your cloud. Choose what should happen.'], [first]]);
+  // The answer brings the photo back with the notes, and the notice about the question goes away.
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '16 notes and 1 other file are back on this device.');
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [2, 2]);
+  assert.ok(v.files.has(photo) && !v.files.has(thrown));
+  assert.deepEqual(await inCloud(), cloudPaths([...noteFiles(20), photo]));
+});
+
+test('missing notes: each open question has its own notice, which goes away when that question is answered', async (t) => {
+  const { v, cloud, local } = await groupSetup(t);
+  globalThis.notices = [];
+  globalThis.hiddenNotices = [];
+  t.after(() => { globalThis.notices = undefined; globalThis.hiddenNotices = undefined; });
+  const own = ['Mini Notes/Mine.md', 'Mini Notes/Two.md', 'Mini Notes/Three.md'];
+  v.put(own[1], 'Two');
+  v.put(own[2], 'Three');
+  await cloud.syncNow();
+  for (const path of own) v.files.delete(path);
+  await cloud.syncNow();
+  const first = '3 notes are missing on this device. They are still in your cloud. Choose what should happen.';
+  const family = '2 notes of "Family" are missing on this device. They are still in the group. Choose what should happen.';
+  assert.deepEqual(globalThis.notices, [first]);
+  // The group's notes go missing after that: the group gets a notice of its own, next to the first one, and a sync
+  // that changes nothing says neither again.
+  for (const path of [`${local}/Groceries.md`, `${local}/Second.md`]) v.files.delete(path);
+  await cloud.syncNow();
+  assert.deepEqual([globalThis.notices, globalThis.hiddenNotices], [[first, family], []]);
+  await cloud.syncNow();
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices.length], [2, 0]);
+  assert.deepEqual(cloud.missing.map((list) => [list.group, list.files.length]), [[undefined, 3], ['Family', 2]]);
+  // The own notes are put back: their notice goes, the group's stays as it is.
+  assert.equal(await cloud.answerMissing(cloud.missing[0], true), '3 notes are back on this device.');
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices], [2, [first]]);
+  // The same own notes go missing once more: a question that comes back is said again.
+  for (const path of own) v.files.delete(path);
+  await cloud.syncNow();
+  assert.deepEqual([globalThis.notices.slice(2), globalThis.hiddenNotices], [[first], [first]]);
+  // The group is answered: its notice goes, and the one about the own notes stays.
+  assert.equal(await cloud.answerMissing(cloud.missing[1], true), '2 notes are back on this device.');
+  assert.deepEqual([globalThis.notices.length, globalThis.hiddenNotices], [3, [first, family]]);
+  assert.deepEqual(cloud.missing.map((list) => [list.group, list.files.length]), [[undefined, 3]]);
 });
