@@ -81,6 +81,7 @@ interface CloudSyncLocal {
     fun list(): Map<String, CloudLocalFile>
     fun read(path: String): ByteArray
     fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean
+    /** The cloud's version stays next to the file as a copy: one for each cloud version, however often a sync finds the conflict. */
     fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray)
     /** [compareAndSet] for a version the person chose to give up. No cloud has it, so it stays on this device, out of the notes: in the trash. */
     fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean
@@ -136,6 +137,18 @@ object CloudSyncEngine {
     fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[3] }
     /** The cloud version a ".cloud-conflict" copy holds, or null for any other path. */
     fun conflictRevision(path: String): Int? = conflictCopy.find(path)?.groupValues?.get(2)?.toIntOrNull()
+
+    /**
+     * The ".cloud-conflict" copies of one cloud version that go when a sync finds that conflict again. [same]: for each
+     * copy of that version on this device, whether it still holds the cloud's version; the answer is their places in it.
+     *
+     * One copy for each cloud version is enough, and a sync writes one only when there is none: the cloud itself keeps
+     * that version. A copy changes on this device without anyone editing it (dragging a card can write a place into
+     * every card of the board), and a sync that wrote a new copy next to a changed one did so at every sync, for as long
+     * as the conflict waited. Those go here: next to a changed copy every unchanged one, and without a changed copy
+     * all but the first.
+     */
+    fun spareCopies(same: List<Boolean>): List<Int> = same.indices.filter { same[it] }.let { if (it.size < same.size) it else it.drop(1) }
 
     /**
      * "Keep both": the name for the cloud's version as a note of its own. "Plan.md" gives "Plan (cloud version).md", then

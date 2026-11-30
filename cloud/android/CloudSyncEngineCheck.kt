@@ -439,6 +439,11 @@ private fun checkChoices() {
     for (path in listOf(note, "notes/Plan.cloud-recovery-0123456789ab.md", "notes/Plan.cloud-conflict-rx.md", "notes/Plan.cloud-conflict-r5/x.md", "notes/Plan.cloud-conflict-r5-abc.md")) {
         check(CloudSyncEngine.conflictOriginal(path) == null) { path }
     }
+    // One copy for each cloud version. A copy that is here stays as it is, also when it changed since: no sync adds one.
+    for (alone in listOf(listOf(true), listOf(false), listOf(false, false))) check(CloudSyncEngine.spareCopies(alone).isEmpty()) { alone }
+    // Copies an earlier version made at every sync next to a changed one all go; without a changed one the first stays.
+    check(CloudSyncEngine.spareCopies(listOf(false, true, true, true)) == listOf(1, 2, 3) && CloudSyncEngine.spareCopies(listOf(true, false, true, false)) == listOf(0, 2))
+    check(CloudSyncEngine.spareCopies(listOf(true, true, true)) == listOf(1, 2) && CloudSyncEngine.spareCopies(emptyList()).isEmpty())
     check(CloudSyncEngine.twinName("notes/Sub/a.b.md", 1) == "notes/Sub/a.b (cloud version).md" && CloudSyncEngine.twinName("attachments/v1.2/scan", 2) == "attachments/v1.2/scan (cloud version 2)")
     // A copy restored from the trash becomes a note that syncs: the cloud's version or this phone's, whatever the trash added to its name.
     for ((copy, own) in listOf("Plan.cloud-conflict-r5.md" to "Plan (cloud version).md", "Plan.cloud-recovery-AbC_dEf-1234.md" to "Plan (phone version).md",
