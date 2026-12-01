@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { base64ToBytes, bytesToBase64, generateVaultKey } from './crypto.mjs';
 import { ADDRESS_ALPHABET, addressHash, importMailPrivate, mailAddress, mailKeyPair, mailToNote, openMailBody, openMailKey, openMailPart, sealMail, senderHash } from './mail.mjs';
+import { syncPath } from './sync.mjs';
 
 const vector = JSON.parse(readFileSync(new URL('./fixtures/mail-vectors.json', import.meta.url), 'utf8'));
 
@@ -78,4 +79,21 @@ test('mailToNote stays deterministic and safe for hostile subjects and names', (
   assert.ok(fallback.content.startsWith('# Mail\n\nFrom unknown sender on '));
   assert.throws(() => mailToNote(payload, '!!!', '2026-01-05T06:07:08.000Z'));
   assert.throws(() => mailToNote(payload, 'id9876', 'not a date'));
+});
+
+test('mailToNote only gives paths cloud sync takes, whatever the subject and names say', () => {
+  const names = ['a.cloud-recovery-b.pdf', 'a..cloud-conflict-b', 'x.cloud-.cloud-conflict-conflict-y', 'Invoice.cloud-recovery-', 'notes.cloud-sync.pdf'];
+  const payload = { v: 1, from: 'x', subject: 'Re x.cloud-conflict-y', date: '', text: '', attachments: names.map((name) => ({ name })) };
+  const note = mailToNote(payload, 'ABC123-rest', '2026-01-05T06:07:08.000Z');
+  assert.equal(note.path, 'notes/Mail/2026-01-05 Re xcloud-conflict-y abc123.md');
+  assert.deepEqual(note.attachments.map((attachment) => attachment.name), [
+    'mail-abc123-1 acloud-recovery-b.pdf', 'mail-abc123-2 acloud-conflict-b', 'mail-abc123-3 x.cloud-cloud-conflict-conflict-y',
+    'mail-abc123-4 Invoicecloud-recovery-', 'mail-abc123-5 notes.cloud-sync.pdf',
+  ]);
+  assert.ok(note.content.startsWith('# Re xcloud-conflict-y\n'));
+  assert.equal(syncPath(note.path), note.path);
+  for (const { name } of note.attachments) assert.equal(syncPath(`attachments/${name}`), `attachments/${name}`);
+  const ending = mailToNote({ ...payload, subject: 'Invoice..cloud-recovery-', attachments: [] }, 'ABC123-rest', '2026-01-05T06:07:08.000Z');
+  assert.equal(ending.path, 'notes/Mail/2026-01-05 Invoicecloud-recovery- abc123.md');
+  assert.equal(syncPath(ending.path), ending.path);
 });

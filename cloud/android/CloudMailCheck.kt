@@ -43,6 +43,14 @@ fun main(arguments: Array<String>) {
     check(fallback.path == "notes/Mail/2026-01-05 Mail id9876.md") { "Fallback path differs" }
     check(fallback.content.startsWith("# Mail\n\nFrom unknown sender on ")) { "Fallback content differs" }
     check(fallback.content.endsWith("#mail\n")) { "Fallback tag differs" }
+    val names = listOf("a.cloud-recovery-b.pdf", "a..cloud-conflict-b", "x.cloud-.cloud-conflict-conflict-y", "Invoice.cloud-recovery-", "notes.cloud-sync.pdf")
+    val ordinary = CloudMail.noteFor("Re x.cloud-conflict-y", "x", "", "", names, "ABC123-rest", "2026-01-05T06:07:08.000Z")
+    check(ordinary.path == "notes/Mail/2026-01-05 Re xcloud-conflict-y abc123.md") { "Ordinary path differs: ${ordinary.path}" }
+    check(ordinary.attachments == listOf("mail-abc123-1 acloud-recovery-b.pdf", "mail-abc123-2 acloud-conflict-b", "mail-abc123-3 x.cloud-cloud-conflict-conflict-y",
+        "mail-abc123-4 Invoicecloud-recovery-", "mail-abc123-5 notes.cloud-sync.pdf")) { "Ordinary names differ: ${ordinary.attachments}" }
+    check(ordinary.content.startsWith("# Re xcloud-conflict-y\n")) { "Ordinary title differs" }
+    val ending = CloudMail.noteFor("Invoice..cloud-recovery-", "x", "", "", emptyList(), "ABC123-rest", "2026-01-05T06:07:08.000Z")
+    check(ending.path == "notes/Mail/2026-01-05 Invoicecloud-recovery- abc123.md") { "Ending path differs: ${ending.path}" }
 
     val hash = CloudMail.addressHash("K7wmq3xbrn4p@in.jotdrop.net ")
     check(hash == CloudMail.addressHash("k7wmq3xbrn4p@in.jotdrop.net") && hash.matches(Regex("[0-9a-f]{64}"))) { "Address hash differs" }
