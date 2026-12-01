@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { createCloudServer } from './server.mjs';
 import { setPlusUntil } from './set-plus.mjs';
-import { CloudClient, identifyClient } from './shared/client.mjs';
+import { CloudClient } from './shared/client.mjs';
 import { accountInfo, confirmLogin, confirmSignup, logIn, providerSignUp, signUp } from './shared/account.mjs';
 import { bytesToBase64, encryptEnvelope, objectId, randomToken } from './shared/crypto.mjs';
 import { acceptInvite, createSpace, makeInvite, readInvite, removeMember, replaceSpace, spaceClient, spaceDetails } from './shared/spaces.mjs';
@@ -1459,6 +1459,8 @@ test('missing notes: each open question has its own notice, which goes away when
 // The same brake the other way in the plugin (design A10, phase R4): another device deleted many files in the cloud
 // and this device still has them. `dropInCloud` is that other device: an app from before the brake, or the web app.
 const dropInCloud = async (web, paths, revision = 1) => { for (const path of cloudPaths(paths)) await web.remove(await objectId(web.credentials.vaultKey, path), revision); };
+// The web app throws notes away: each deleted version says so itself, inside its encrypted manifest.
+const throwAwayInWebApp = async (web, paths, revision = 1) => { for (const path of cloudPaths(paths)) await web.removeByHand(await objectId(web.credentials.vaultKey, path), revision); };
 
 test('missing notes, the other way: many notes deleted in the cloud stay on this device, and "put them back" uploads them again', async (t) => {
   const files = [...noteFiles(20), ...[1, 2, 3].map((n) => `Mini Notes/.attachments/photo-${n}.jpg`)], gone = files.slice(0, 15);
@@ -1553,18 +1555,14 @@ test('missing notes, the other way: 9 of 30 notes deleted in the cloud is under 
 test('missing notes, the other way: notes thrown away in the web app go from this device as always, and nobody is asked; deleted forever there they wait', async (t) => {
   const files = [...noteFiles(20), 'Mini Notes/.attachments/photo-1.jpg'], gone = files.slice(0, 15);
   const { v, cloud, web } = await missingSetup(t, files);
-  // The web app says which app it is with every request, and the server keeps that with its device. Only this test's
-  // own clients say it from here on: the plugin under test has its own copy of the client.
-  identifyClient('web');
-  t.after(() => identifyClient());
-  await dropInCloud(web, gone);
+  await throwAwayInWebApp(web, gone);
   await cloud.syncNow();
   assert.equal(cloud.status, 'Synced. 0 up, 0 down, 15 removed.');
   assert.deepEqual([cloud.missing, globalThis.notices], [[], []]);
   assert.deepEqual(v.trashed.length, 15);
   assert.ok(gone.every((path) => !v.files.has(path)) && files.slice(15).every((path) => v.files.has(path)));
   // The 5 that are left, all of them, and the photo: thrown away there too, and gone here too.
-  await dropInCloud(web, files.slice(15));
+  await throwAwayInWebApp(web, files.slice(15));
   await cloud.syncNow();
   assert.equal(cloud.status, 'Synced. 0 up, 0 down, 6 removed.');
   assert.deepEqual([cloud.missing, v.files.size], [[], 0]);

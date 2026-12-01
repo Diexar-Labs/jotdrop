@@ -27,7 +27,8 @@ export type Prepared = { id: string; baseRevision: number; envelope: string; chu
 /** The cloud's version of a file after a write or delete. */
 export type SavedObject = { id: string; revision: number; sequence?: number };
 export type Piece = { name: string; size: number };
-export type Manifest = { path: string; modifiedAt: string; size: number; hash: string; pieces: Piece[]; bytes?: Uint8Array };
+/** `byHand`: the revision the web app made this version as when it threw the file away. */
+export type Manifest = { path: string; modifiedAt: string; size: number; hash: string; pieces: Piece[]; bytes?: Uint8Array; byHand?: number };
 /** `deviceId`: the device that made this version (a shared space does not say). `purged`: deleted forever. */
 export type StoredObject = { revision: number; deleted?: boolean; envelope: string; updatedAt?: string; deviceId?: string; purged?: boolean };
 export type CloudFile = { path: string; content: string; modifiedAt: string; bytes: Uint8Array };
@@ -72,6 +73,8 @@ export class CloudClient {
   read(id: string, revision?: number): Promise<StoredObject & { file: CloudFile }>;
   objectPath(id: string): string;
   remove(id: string, baseRevision: number): Promise<SavedObject>;
+  /** The web app throws a file away: the deleted version says so inside its encrypted manifest. */
+  removeByHand(id: string, baseRevision: number, options?: { signal?: AbortSignal }): Promise<SavedObject>;
   purge(path: string, baseRevision: number): Promise<SavedObject>;
   history(id: string): Promise<CloudAnswer>;
   restore(id: string, revision: number, baseRevision: number): Promise<SavedObject>;

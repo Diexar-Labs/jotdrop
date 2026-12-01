@@ -410,7 +410,7 @@ object CloudSyncManager {
         val store = CloudPreviewStore(context)
         val client = client(context) ?: throw CloudSyncException("Pair this device first")
         val index = loadIndex(store, client)
-        CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, { coroutine.ensureActive() }, { saveIndex(store, client, index) }, devices = client::deviceApps)
+        CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, { coroutine.ensureActive() }, { saveIndex(store, client, index) })
         index.objects.map { (id, file) -> CloudListedFile(id, file.path, file.revision, file.deleted) }
     }
 
@@ -944,7 +944,7 @@ object CloudSyncManager {
             val remote = object : CloudSyncRemote {
                 override fun list(): List<CloudSyncEntry> {
                     phase = CloudDiagnostics.Phase.REMOTE_LIST
-                    val files = CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, uploadActive, { saveIndex(store, client, index) }, progress("Reading the cloud..."), devices = client::deviceApps)
+                    val files = CloudSyncEngine.remoteFiles(index, client::changes, client::manifestOrNull, client::readPieces, uploadActive, { saveIndex(store, client, index) }, progress("Reading the cloud..."))
                     phase = CloudDiagnostics.Phase.RECONCILE
                     return files
                 }

@@ -1963,7 +1963,8 @@ async function performSync(signal) {
     const showBar = setTimeout(() => { if (activeGeneration === generation && !signal.aborted && !uploading.deleted) $('upload-progress').hidden = false; }, 1000);
     // The pieces the cloud does not have yet come from this browser's encrypted copy of the file.
     const source = !uploading.deleted && uploading.local ? base64ToBytes((await decryptEnvelope(activeClient.credentials.vaultKey, JSON.parse(uploading.local), aad(uploading.prepared.id))).content) : undefined;
-    try { result = uploading.deleted ? await activeClient.remove(uploading.prepared.id, uploading.prepared.baseRevision) : await activeClient.commitWrite(uploading.prepared, {
+    // Thrown away here: the deleted version says so itself, so other devices remove the file without asking.
+    try { result = uploading.deleted ? await activeClient.removeByHand(uploading.prepared.id, uploading.prepared.baseRevision, { signal }) : await activeClient.commitWrite(uploading.prepared, {
       resumable: true, signal, source,
       onProgress: ({ phase, transferredBytes, totalBytes }) => {
         if (activeGeneration !== generation || signal.aborted) return;
@@ -2904,7 +2905,7 @@ async function restoreMoment() {
       const object = then.get(entry.id);
       if (object?.revision === entry.revision) continue;
       if (!object || object.deleted) {
-        if (!entry.deleted) { await client.remove(entry.id, entry.revision); changed++; }
+        if (!entry.deleted) { await client.removeByHand(entry.id, entry.revision); changed++; }
       } else { await client.restore(entry.id, object.revision, entry.revision); changed++; }
     }
   } finally {

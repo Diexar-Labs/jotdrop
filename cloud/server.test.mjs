@@ -807,6 +807,37 @@ test('revoking a device denies pairing creation even when its request body is al
   assert.equal((await client.devices()).devices.length, 2);
 });
 
+test('a deletion may bring a manifest of its own: checked like a save, kept as the deleted version, and never refused for the size of the file', async (t) => {
+  const MiB = 1024 * 1024;
+  const app = await fixture(t, { maxFileBytes: 2 * MiB });
+  const { client } = await app.create();
+  const photo = Uint8Array.from({ length: 1536 * 1024 }, (_, index) => index % 251);
+  const saved = await client.write('attachments/photo.bin', photo, 0);
+  const stored = await client.call(`/objects/${saved.id}`);
+  const pieces = (await client.readManifest(saved.id)).manifest.pieces.map((piece) => piece.name);
+  const remove = (body) => client.call(`/objects/${saved.id}`, 'DELETE', { baseRevision: 1, ...body });
+  // A manifest goes with the names of its pieces, is a sealed envelope, and names only pieces the cloud has.
+  await assert.rejects(remove({ envelope: stored.envelope }), (error) => error.status === 400);
+  await assert.rejects(remove({ envelope: 'not an envelope', chunks: pieces }), (error) => error.status === 400);
+  await assert.rejects(remove({ envelope: JSON.stringify({ v: 1, iv: 'A'.repeat(16), ciphertext: 'B'.repeat(64) }), chunks: ['0'.repeat(64)] }), (error) => error.status === 409);
+  await assert.rejects(remove({ envelope: 'x'.repeat(300 * 1024), chunks: pieces }), (error) => error.status === 413);
+  assert.equal((await client.history(saved.id)).versions.length, 1);
+  await app.close();
+  // The plan takes smaller files now than the one that is thrown away: that never stands in the way of a deletion.
+  const smaller = await createCloudServer({ freeDeviceLimit: 100, dataDir: app.dataDir, enrollmentToken: app.enrollmentToken, maxFileBytes: MiB });
+  try {
+    const reopened = new CloudClient({ ...client.credentials, url: `http://127.0.0.1:${smaller.port}` });
+    await assert.rejects(reopened.write('attachments/photo.bin', Uint8Array.from(photo, (byte) => byte ^ 1), 1), (error) => error.status === 413);
+    assert.equal((await reopened.removeByHand(saved.id, 1)).revision, 2);
+    const gone = await reopened.readManifest(saved.id);
+    assert.deepEqual([gone.deleted, gone.manifest.byHand, gone.manifest.pieces.map((piece) => piece.name)], [true, 2, pieces]);
+    assert.deepEqual((await reopened.history(saved.id)).versions.map((version) => [version.revision, version.deleted]), [[2, true], [1, false]]);
+    // The deleted version is a version like any other: it can be put back, and its pieces are still there.
+    await reopened.restore(saved.id, 2, 2);
+    assert.deepEqual([...(await reopened.read(saved.id)).file.bytes.subarray(0, 8)], [...photo.subarray(0, 8)]);
+  } finally { await smaller.close(); }
+});
+
 test('auth and metadata routes bound request bodies separately from encrypted file uploads', async (t) => {
   const app = await fixture(t);
   const { client } = await app.create();

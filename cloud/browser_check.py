@@ -318,7 +318,8 @@ def main(check=check_browser, history_limit=5, camera=False, with_data=False):
                     result = check(browser, f"http://127.0.0.1:{port}", token, *([Path(directory)] if with_data else []))
                     with closing(sqlite3.connect((Path(directory) / "cloud.db").as_uri() + "?mode=ro", uri=True)) as database:
                         if check is check_browser:
-                            for table, count in [("revisions", 5), ("changes", 5), ("envelopes", 3), ("devices", 2), ("pairings", 1)]:
+                            # Four envelopes: the note thrown away keeps a deleted version of its own (removeByHand).
+                            for table, count in [("revisions", 5), ("changes", 5), ("envelopes", 4), ("devices", 2), ("pairings", 1)]:
                                 assert database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == count
                         assert database.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                         assert not database.execute("PRAGMA foreign_key_check").fetchall()

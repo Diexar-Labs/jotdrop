@@ -7,10 +7,12 @@ data class CloudPreviewFile(val id: String, val revision: Int, val path: String,
 /**
  * A cloud file's manifest: path and fingerprint without downloading its pieces. [hash] has the form of
  * [CloudSyncEngine.hash]; [bytes] is set when the file is inside the manifest (a v1 object or a small v2 file).
- * [deviceId]: the device that made this version, which a shared space does not say. [purged]: deleted forever.
+ * [byHand]: the revision the web app made this version as when it threw the file away. It comes from inside the
+ * encrypted manifest; whether the version is that deletion is for [CloudSyncEngine.remoteFiles] to compare.
+ * [purged]: deleted forever.
  */
 class CloudManifest(val id: String, val revision: Int, val path: String, val deleted: Boolean, val size: Int, val hash: String, val pieces: List<CloudPiece>, val bytes: ByteArray?,
-    val deviceId: String? = null, val purged: Boolean = false)
+    val byHand: Int? = null, val purged: Boolean = false)
 data class CloudPiece(val name: String, val size: Int)
 /** What the cloud acknowledged for a write or delete; a delete can give [hash] without the file's bytes. */
 data class CloudSyncObject(val path: String, val bytes: ByteArray, val revision: Int, val deleted: Boolean = false, val hash: String = CloudSyncEngine.hash(bytes))
@@ -499,16 +501,21 @@ object CloudSyncEngine {
      * manifest, or null for a file cleared from a full free cloud after 30 days in the trash; [download] gives the
      * file's bytes from its manifest, only for a file that is missing or different here.
      *
-     * A read names the device that made the version it gives ([CloudManifest.deviceId]; in a shared space it does not),
-     * and [devices] gives the cloud's devices, each with the app it runs. A deleted file gets [CloudIndexedFile.byHand]
-     * when the cloud lists that device as the web app. A file deleted forever ([CloudManifest.purged]) gets none: that
-     * also goes on top of a deletion some other device made, and leaves no history that says which. In every doubt a
-     * file gets none, and [sync] asks as for any other.
+     * A deleted file gets [CloudIndexedFile.byHand] when its encrypted manifest says the web app threw it away, as
+     * this very version ([CloudManifest.byHand]). What the server says about who deleted a file does not count: only a
+     * device with the key can write that, and it cannot be moved to another version. A file deleted forever
+     * ([CloudManifest.purged]) gets none: that also goes on top of a deletion some other device made, and leaves no
+     * history that says which. Nor does a file in a shared space ([skipBad]), where another person writes the
+     * manifests. In every doubt a file gets none, and [sync] asks as for any other.
+     *
+     * A file whose path this sync does not take ([path]: outside the note and attachment folders, hidden, or named
+     * like a copy a device keeps for itself) is left out, in your own cloud too: it is no file of this device, it is
+     * never counted as missing, and it does not stop the sync of the others.
      */
     fun remoteFiles(index: CloudRemoteIndex, changes: (Long) -> CloudChanges, read: (String) -> CloudManifest?, download: (CloudManifest) -> ByteArray,
         checkActive: () -> Unit = {}, save: () -> Unit = {}, progress: (Int, Int) -> Unit = { _, _ -> },
         // In a shared space another person writes the files: one bad one is left out instead of stopping the sync for everyone.
-        skipBad: ((String) -> Boolean)? = null, devices: () -> Map<String, String?> = { emptyMap() }): List<CloudSyncEntry> {
+        skipBad: ((String) -> Boolean)? = null): List<CloudSyncEntry> {
         do {
             checkActive()
             val page = changes(index.cursor)
@@ -520,8 +527,6 @@ object CloudSyncEngine {
             index.cursor = page.cursor
         } while (page.hasMore)
         save()
-        // The web app's devices, read once and only when a deletion some device made is read.
-        val web by lazy { devices().filterValues { it == "web" }.keys }
         val loaded = mutableMapOf<String, ByteArray>()
         var kept = 0
         var savedAt = System.currentTimeMillis()
@@ -536,13 +541,12 @@ object CloudSyncEngine {
                 checkActive()
                 progress(done, waiting.size)
                 val file = try { read(id) } catch (_: CloudBadFile) { leaveOut(id); continue }
-                // Before the file counts as read: when the devices cannot be read, the next sync reads it again.
-                val byHand = file != null && file.deleted && !file.purged && file.deviceId != null && file.deviceId in web
-                index.pending.remove(id)
-                if (file == null) { index.objects.remove(id); continue }
+                if (file == null) { index.pending.remove(id); index.objects.remove(id); continue }
                 require(file.id == id && file.revision > 0) { "Invalid cloud file or revision" }
-                if (skipBad != null && (runCatching { path(file.path) }.isFailure || skipBad(file.path))) { index.pending[id] = file.revision; leaveOut(id); continue }
-                index.objects[id] = CloudIndexedFile(path(file.path), file.revision, file.deleted, file.hash, byHand = byHand)
+                if (runCatching { path(file.path) }.isFailure || skipBad?.invoke(file.path) == true) { index.pending[id] = file.revision; leaveOut(id); continue }
+                index.pending.remove(id)
+                val byHand = skipBad == null && file.deleted && !file.purged && file.byHand == file.revision
+                index.objects[id] = CloudIndexedFile(file.path, file.revision, file.deleted, file.hash, byHand = byHand)
                 file.bytes?.let { if (kept + it.size <= KEPT_BYTES) { loaded[id] = it; kept += it.size } }
                 if (System.currentTimeMillis() - savedAt >= SAVE_EVERY_MS) { save(); savedAt = System.currentTimeMillis() }
             }

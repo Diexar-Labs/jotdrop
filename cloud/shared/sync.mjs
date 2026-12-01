@@ -300,10 +300,16 @@ export async function syncFolder(remote, local, tracked, persist, { checkActive 
  * The cloud side for syncFolder, kept up to date from the changes feed so a sync only reads what changed.
  * `index` is `{ cursor, objects: { [id]: { path, revision, deleted, hash } }, pending: { [id]: revision } }` and is
  * updated in place; `save` keeps it, so a first sync cut off halfway goes on from where it was.
- * A read names the device that made the version it gives (in a shared space it does not). A deleted file gets
- * `byHand` when the cloud lists that device as the web app. A file deleted forever gets none: that also goes on top of
- * a deletion some other device made, and leaves no history that says which. In every doubt a file gets none, and
- * syncFolder asks as for any other.
+ * A deleted file gets `byHand` when its encrypted manifest says the web app threw it away, as this very version
+ * (CloudClient.removeByHand). What the server says about who deleted a file does not count: only a device with the
+ * key can write that, and it cannot be moved to another version. A file deleted forever gets none: that also goes on
+ * top of a deletion some other device made, and leaves no history that says which. Nor does a file in a shared space
+ * (`skipBad`), where another person writes the manifests. In every doubt a file gets none, and syncFolder asks as for
+ * any other.
+ * A file whose path this sync does not take (syncPath: outside the note and attachment folders, hidden, or named
+ * like a copy a device keeps for itself) is left out, in your own cloud too: it is no file of this device, it is never
+ * counted as missing, and it does not stop the sync of the others. `skipBad` (a shared space) also leaves out a file
+ * that does not open, or that it names itself.
  */
 export async function remoteFiles(client, index, { checkActive = () => {}, save = async () => {}, progress = (done, total) => {}, skipBad = /** @type {((path: string) => boolean) | undefined} */ (undefined) } = {}) {
   index.pending ??= {};
@@ -319,8 +325,6 @@ export async function remoteFiles(client, index, { checkActive = () => {}, save 
     more = page.hasMore;
   }
   await save();
-  // The web app's devices, read once and only when a deletion some device made is read.
-  let web;
   const loaded = new Map(), waiting = Object.keys(index.pending);
   let kept = 0, savedAt = Date.now();
   // The version before stays, marked: a path with a baseline must not vanish. A later good version replaces it.
@@ -346,13 +350,11 @@ export async function remoteFiles(client, index, { checkActive = () => {}, save 
         continue;
       }
       const { manifest } = entry;
-      if (skipBad) {
-        let bad = true;
-        try { syncPath(manifest.path); bad = skipBad(manifest.path); } catch { /* Not a path this sync accepts. */ }
-        if (bad) { index.pending[id] = entry.revision; leaveOut(id); continue; }
-      }
-      const byHand = Boolean(entry.deleted && !entry.purged && entry.deviceId) && (web ??= new Set((await client.devices()).devices.filter((device) => device.app === 'web').map((device) => device.id))).has(entry.deviceId);
-      index.objects[id] = { path: syncPath(manifest.path), revision: entry.revision, deleted: Boolean(entry.deleted), hash: fromHex(manifest.hash), ...(byHand ? { byHand } : {}) };
+      let bad = true;
+      try { syncPath(manifest.path); bad = Boolean(skipBad?.(manifest.path)); } catch { /* Not a path this sync accepts. */ }
+      if (bad) { index.pending[id] = entry.revision; leaveOut(id); continue; }
+      const byHand = !skipBad && Boolean(entry.deleted && !entry.purged) && manifest.byHand === entry.revision;
+      index.objects[id] = { path: manifest.path, revision: entry.revision, deleted: Boolean(entry.deleted), hash: fromHex(manifest.hash), ...(byHand ? { byHand } : {}) };
       delete index.pending[id];
       if (manifest.bytes && kept + manifest.size <= KEPT_BYTES) { loaded.set(id, manifest.bytes); kept += manifest.size; }
       if (Date.now() - savedAt >= SAVE_EVERY_MS) { await save(); savedAt = Date.now(); }

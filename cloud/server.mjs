@@ -14,6 +14,8 @@ import { MAILS_PER_DAY, MAILS_PER_HOUR, MAX_MAIL_BYTES, MAX_PENDING_BYTES, MAX_P
 const directory = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 12 * 1024 * 1024;
 const MAX_METADATA_BODY = 16 * 1024;
+// A deletion may bring the manifest of the file it throws away: a file of up to 64 KiB inside it, or the names of its pieces.
+const MAX_DELETE_BODY = 256 * 1024;
 // A sealed 20 MB mail arrives from the mailin process as base64 with some envelope overhead.
 const MAX_MAILIN_BODY = 32 * 1024 * 1024;
 const MAX_MAIL_PARTS = 20, MAX_MAIL_SENDERS = 200;
@@ -1104,7 +1106,11 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     if (space.frozenAt) fail(403, 'This shared space is read-only.', { code: 'space-frozen' });
     if (!fits(vaultId, 0, deviceId, id)) storageFull(vaultId);
   }
-  /** `pieces`: for a v2 save, the names of its encrypted pieces, already uploaded (none for a small file); a stored envelope keeps its own. */
+  /**
+   * `pieces`: for a v2 save, the names of its encrypted pieces, already uploaded (none for a small file); a stored envelope keeps its own.
+   * A deletion without an envelope keeps the envelope of the version it deletes. With one, the device made the deleted
+   * version itself: the same file, with what it has to say about the deletion inside, where only devices can read it.
+   */
   function append(vaultId, deviceId, id, baseRevision, envelope, deleted, pieces = null) {
     return transaction(() => {
       requireAccess(vaultId, deviceId);
@@ -1116,7 +1122,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (receipt) return { id, ...receipt };
       requireWritable(vaultId, deviceId, id);
       if ((current?.revision || 0) !== baseRevision) fail(409, 'Another version was saved. Review both versions.', { currentRevision: current?.revision || 0 });
-      if (deleted) { if (!current) fail(404, 'File not found'); envelope = current.envelope; }
+      if (deleted) { if (!current) fail(404, 'File not found'); envelope ??= current.envelope; }
       let size = envelopeSize(envelope);
       const envelopeHash = hash(envelope);
       const stored = one('SELECT envelope FROM envelopes WHERE vaultId=? AND id=? AND envelopeHash=?', vaultId, id, envelopeHash);
@@ -1130,7 +1136,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           if (!piece) fail(409, 'An encrypted piece is missing. Upload it again.');
           total += piece.size;
         }
-        if (pieces && total - 28 * pieces.length > maxFileFor(vaultId)) {
+        // Not for a deletion: its pieces are those of the file that is thrown away, which must always be possible.
+        if (pieces && !deleted && total - 28 * pieces.length > maxFileFor(vaultId)) {
           const message = `Files can be at most ${Math.round(maxFileFor(vaultId) / 1048576)} MB on your plan.`;
           if (isPlus(vaultId)) fail(413, message, { code: 'file-too-large' });
           planLimit('file-size', vaultId, 413, message);
@@ -3191,10 +3198,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         reply(200, withoutDevice({ id, revision: entry.revision, deleted: Boolean(entry.deleted), envelope: entry.envelope, updatedAt: entry.updatedAt, deviceId: entry.deviceId, ...(purgedRevision(vaultId, id, entry.revision) ? { purged: true } : {}) })); return;
       }
       if ((method === 'PUT' || method === 'DELETE') && !action || method === 'POST' && action === 'restore') {
-        const value = await body(req, method === 'PUT' ? MAX_BODY : MAX_METADATA_BODY);
+        const value = await body(req, method === 'PUT' ? MAX_BODY : method === 'DELETE' ? MAX_DELETE_BODY : MAX_METADATA_BODY);
+        // Without a manifest of its own a deletion stays a small request, like the other metadata routes.
+        if (method === 'DELETE' && value.envelope === undefined && JSON.stringify(value).length > MAX_METADATA_BODY) fail(413, 'Request exceeds size limit');
         requireValue(Number.isSafeInteger(value.baseRevision) && value.baseRevision >= 0 && value.baseRevision < Number.MAX_SAFE_INTEGER, 'Invalid base revision');
         let envelope = value.envelope;
-        if (method === 'DELETE') { if (!current) fail(404, 'File not found'); if (purged) fail(409, 'This note was deleted forever.', { currentRevision: current.revision }); envelope = current.envelope; }
+        if (method === 'DELETE') {
+          if (!current) fail(404, 'File not found');
+          if (purged) fail(409, 'This note was deleted forever.', { currentRevision: current.revision });
+          requireValue(envelope === undefined || typeof envelope === 'string' && value.chunks !== undefined, 'Invalid delete');
+        }
         if (action === 'restore') {
           requireValue(Number.isSafeInteger(value.revision) && value.revision >= 1, 'Invalid restore revision');
           requireOpenVersion(vaultId, id, value.revision);
@@ -3204,7 +3217,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           envelope = old.envelope;
         }
         let pieces = null;
-        if (method === 'PUT' && value.chunks !== undefined) {
+        if ((method === 'PUT' || method === 'DELETE' && envelope !== undefined) && value.chunks !== undefined) {
           requireValue(Array.isArray(value.chunks) && value.chunks.length <= MAX_PIECES && value.chunks.every(validHash), 'Invalid piece names');
           pieces = value.chunks;
         }
