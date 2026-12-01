@@ -10,13 +10,60 @@ const source = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 
 (async () => {
   const result = await esbuild.build({
-    stdin: { contents: `export { fileKind, isFileEmbed, cleanFileName, uniqueFileName, collectEmbedBasenames, formatFileSize } from "./src/fileKinds.ts";`, resolveDir: ROOT },
+    stdin: { contents: `export { fileKind, isFileEmbed, cleanFileName, uniqueFileName, collectEmbedBasenames, formatFileSize, realExtension, opensDirectly, visibleName } from "./src/fileKinds.ts";`, resolveDir: ROOT },
     bundle: true, platform: "node", format: "cjs", write: false,
     alias: { obsidian: path.join(__dirname, "mock-obsidian.cjs") },
   });
   const loaded = { exports: {} };
   new Function("module", "exports", "require", result.outputFiles[0].text)(loaded, loaded.exports, require);
-  const { fileKind, isFileEmbed, cleanFileName, uniqueFileName, collectEmbedBasenames, formatFileSize } = loaded.exports;
+  const { fileKind, isFileEmbed, cleanFileName, uniqueFileName, collectEmbedBasenames, formatFileSize, realExtension, opensDirectly, visibleName } = loaded.exports;
+
+  // A click hands only kinds that show something to the system's own app; never a program, script, shortcut,
+  // web page, SVG or Office file with macros, also not when dots, spaces or direction marks hide the real extension.
+  for (const name of ["a.pdf", "Photo.JPG", "x/y/report.docx", "C:\\v\\memo.m4a", "film.mp4", "sheet.xlsx", "notes.txt"]) {
+    assert.ok(opensDirectly(name), name);
+  }
+  for (const name of ["setup.exe", "a.exe.", "a.exe ", "a.exe. . ", "a.pdf.exe", "run.js", "x.hta", "x.lnk", "x.url", "x.svg",
+    "x.html", "x.htm", "x.xml", "x.docm", "x.xlsm", "x.pptm", "x.bat", "x.cmd", "x.ps1", "x.vbs", "x.msi", "x.scr", "x.jar",
+    "x.apk", "x.pdf:evil.exe", "noext", ".pdf", `rapport\u202efdp.exe`, "C:\\v\\a.pdf\\b.exe"]) {
+    assert.ok(!opensDirectly(name), name);
+  }
+  assert.equal(realExtension("a.EXE. "), "exe");
+  assert.equal(realExtension("noext"), "");
+  assert.equal(visibleName(`rapport\u202efdp.exe`), "rapportfdp.exe");
+  assert.equal(visibleName(`a\u200eb\u2066c\u2069.pdf`), "abc.pdf");
+
+  // Opening on a computer: a pdf goes to its app; an .exe is only shown in its folder, with a notice naming it truly.
+  const opener = await esbuild.build({
+    entryPoints: [path.join(ROOT, "src/openOnComputer.ts")],
+    bundle: true, platform: "node", format: "cjs", write: false, external: ["electron", "obsidian"],
+  });
+  const mock = require("./mock-obsidian.cjs");
+  const shellCalls = [];
+  const electron = { shell: {
+    openPath: async (p) => { shellCalls.push(["open", p]); return ""; },
+    showItemInFolder: (p) => { shellCalls.push(["folder", p]); },
+  } };
+  const openerModule = { exports: {} };
+  new Function("module", "exports", "require", opener.outputFiles[0].text)(openerModule, openerModule.exports, (id) => id === "electron" ? electron : id === "obsidian" ? mock : require(id));
+  mock.notices.length = 0;
+  assert.equal(await openerModule.exports.openOnComputer("C:\\vault\\Notes\\a.pdf"), "");
+  assert.equal(await openerModule.exports.openOnComputer(`C:\\vault\\Notes\\rapport\u202efdp.exe`), "");
+  assert.equal(await openerModule.exports.openOnComputer("C:\\vault\\Notes\\a.exe."), "");
+  assert.deepEqual(shellCalls, [["open", "C:\\vault\\Notes\\a.pdf"], ["folder", `C:\\vault\\Notes\\rapport\u202efdp.exe`], ["folder", "C:\\vault\\Notes\\a.exe."]]);
+  assert.equal(mock.notices.length, 2);
+  assert.match(mock.notices[0], /"rapportfdp\.exe"/);
+
+  // Nothing goes around that one door: no other file opens with the system app, and on a phone the same kinds only.
+  for (const file of fs.readdirSync(path.join(ROOT, "src")).filter((name) => name.endsWith(".ts"))) {
+    const text = source(`src/${file}`);
+    if (file !== "openOnComputer.ts") assert.doesNotMatch(text, /\bopenPath\s*\(|showItemInFolder\s*\(/, `${file} opens files with the system app itself`);
+    if (file !== "main.ts") assert.doesNotMatch(text, /openWithDefaultApp/, `${file} hands files to the phone itself`);
+  }
+  const openAttachment = source("src/main.ts").split("async openAttachment(")[1].split("\n  }\n")[0];
+  assert.match(openAttachment, /if \(!opensDirectly\(c\.vaultPath\)\)[^\n]*return; \}[\s\S]*openWithDefaultApp\(c\.vaultPath\)/, "the phone gets only kinds that show something");
+  assert.match(openAttachment, /openOnComputer\(/);
+  assert.match(source("src/lightbox.ts"), /openOnComputer\(/);
 
   // Kinds come from the shared list, case-insensitive.
   assert.equal(fileKind("Offerte.PDF"), "pdf");

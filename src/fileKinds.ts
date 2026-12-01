@@ -27,6 +27,27 @@ export function affectsView(path: string, folders: string[]): boolean {
   return !name.endsWith(".md") && fileKind(path) !== "file";
 }
 
+// Kinds a click may hand to the computer's or phone's own app: they only show something. Programs, scripts,
+// shortcuts, web pages, SVG and Office files with macros can run code, so those are never started from a card.
+const OPENS_DIRECTLY = new Set([
+  "jpg", "jpeg", "png", "gif", "webp", "bmp",
+  "m4a", "mp3", "wav", "ogg", "aac", "flac", "3gp", "amr", "webm",
+  "mp4", "mov", "mkv", "avi",
+  "pdf", "txt", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+]);
+
+/** The extension the system goes by: Windows ignores dots and spaces at the end, so `a.exe.` is an `.exe`. */
+export function realExtension(path: string): string {
+  const name = (path.split(/[\\/]/).pop() ?? "").replace(/[\s.]+$/, "");
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+export const opensDirectly = (path: string): boolean => OPENS_DIRECTLY.has(realExtension(path));
+
+// Direction marks can make "rapport\u202efdp.exe" look like "rapportexe.pdf"; a name JotDrop shows never has them.
+export const visibleName = (name: string): string => name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+
 /** An embed of a file, not of another note or an Excalidraw drawing. */
 export function isFileEmbed(name: string): boolean {
   const extension = extensionOf(name);
@@ -107,15 +128,16 @@ async function attachmentSize(plugin: JotDropPlugin, note: TFile, name: string):
  */
 export function renderFileChip(plugin: JotDropPlugin, parent: HTMLElement, note: TFile, name: string, options: { open?: () => void; remove?: () => void } = {}): HTMLElement {
   const chip = parent.createDiv({ cls: "jotdrop-file-chip" });
-  const button = chip.createEl("button", { cls: "jotdrop-file-chip-open", attr: { "aria-label": t("attach_open", name), title: name } });
+  const shown = visibleName(name);
+  const button = chip.createEl("button", { cls: "jotdrop-file-chip-open", attr: { "aria-label": t("attach_open", shown), title: shown } });
   setIcon(button.createSpan({ cls: "jotdrop-file-chip-icon" }), isFileEmbed(name) ? FILE_KIND_ICON[fileKind(name)] : "link");
-  button.createSpan({ cls: "jotdrop-file-chip-name", text: name });
+  button.createSpan({ cls: "jotdrop-file-chip-name", text: shown });
   if (isFileEmbed(name)) {
     void attachmentSize(plugin, note, name).then((bytes) => {
       if (bytes === null) return;
       const size = formatFileSize(bytes);
       button.createSpan({ cls: "jotdrop-file-chip-size", text: size });
-      button.setAttr("aria-label", `${t("attach_open", name)}, ${size}`);
+      button.setAttr("aria-label", `${t("attach_open", shown)}, ${size}`);
     });
   }
   button.addEventListener("click", (e) => {
@@ -126,7 +148,7 @@ export function renderFileChip(plugin: JotDropPlugin, parent: HTMLElement, note:
   });
   if (options.remove) {
     const remove = options.remove;
-    const cross = chip.createEl("button", { cls: "jotdrop-file-chip-remove", text: "×", attr: { "aria-label": t("attach_remove", name), title: t("attach_remove", name) } });
+    const cross = chip.createEl("button", { cls: "jotdrop-file-chip-remove", text: "×", attr: { "aria-label": t("attach_remove", shown), title: t("attach_remove", shown) } });
     cross.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); remove(); });
   }
   return chip;

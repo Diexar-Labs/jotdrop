@@ -11,7 +11,8 @@ import { identifyClient } from "../cloud/shared/client.mjs";
 import { MAX_CHUNKED_BYTES } from "../cloud/shared/crypto.mjs";
 import { fetchOg, safeMarkdownLink } from "./ogfetch";
 import { legacyAssetsPath } from "./attachments";
-import { affectsView, cleanFileName, collectEmbedBasenames, isFileEmbed, uniqueFileName } from "./fileKinds";
+import { affectsView, cleanFileName, collectEmbedBasenames, isFileEmbed, opensDirectly, uniqueFileName, visibleName } from "./fileKinds";
+import { openOnComputer } from "./openOnComputer";
 import { ExcalidrawPreviews } from "./excalidraw";
 import { AiKeyCloud, AiSettingsStore } from "./ai";
 import { ConfirmModal } from "./confirmModal";
@@ -414,12 +415,12 @@ export default class JotDropPlugin extends Plugin {
     for (const c of this.resolveAssetCandidates(note, name)) {
       if (c.file?.extension === "md" || !(await adapter.exists(c.vaultPath))) continue;
       if (adapter instanceof FileSystemAdapter) {
-        // Electron's shell — desktop only; not part of Obsidian's plugin TS types.
-        const { shell } = require("electron") as { shell: { openPath(path: string): Promise<string> } };
-        const error = await shell.openPath(adapter.getFullPath(c.vaultPath));
+        const error = await openOnComputer(adapter.getFullPath(c.vaultPath));
         if (error) new Notice(t("notice_error", error));
         return;
       }
+      // A kind that could start a program (an .apk on a phone) is not handed over.
+      if (!opensDirectly(c.vaultPath)) { new Notice(t("attach_blocked_mobile", visibleName(c.vaultPath.split("/").pop() ?? ""))); return; }
       // Obsidian mobile hands the file to the phone ("Open in default app"); not in the plugin TS types.
       const app = this.app as unknown as { openWithDefaultApp?: (path: string) => unknown };
       if (typeof app.openWithDefaultApp === "function") { await app.openWithDefaultApp(c.vaultPath); return; }

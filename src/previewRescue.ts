@@ -1,4 +1,4 @@
-import { Notice, TAbstractFile, TFile } from "obsidian";
+import { Notice, TAbstractFile, TFile, normalizePath } from "obsidian";
 import { fetchOg, buildLinkNote, detectUrl } from "./ogfetch";
 import type JotDropPlugin from "./main";
 import { t } from "./i18n";
@@ -19,7 +19,8 @@ import { t } from "./i18n";
 
 // Accept all three markers — `obsidrop-preview` and `diexar-preview` are kept
 // for placeholders that arrived from older Android builds (before each rename).
-const PENDING_MARKER_REGEX = /<!--\s*(?:jotdrop|obsidrop|diexar)-preview:\s*pending\s*-->/;
+// Only on a line of its own, as Android writes it, never inside a task or other text.
+const PENDING_MARKER_REGEX = /^[ \t]*<!--\s*(?:jotdrop|obsidrop|diexar)-preview:\s*pending\s*-->[ \t]*\r?$/m;
 function hasPendingMarker(content: string): boolean {
   return PENDING_MARKER_REGEX.test(content);
 }
@@ -83,6 +84,7 @@ export class PreviewRescue {
     const files = this.plugin.app.vault.getMarkdownFiles();
     let count = 0;
     for (const file of files) {
+      if (this.fromSomeoneElse(file)) continue;
       let content: string;
       try {
         content = await this.plugin.app.vault.read(file);
@@ -102,7 +104,14 @@ export class PreviewRescue {
     return count;
   }
 
+  /** Mail to JotDrop and shared groups bring notes from other people: those never make this device fetch a link. */
+  private fromSomeoneElse(file: TFile): boolean {
+    const notes = normalizePath(this.plugin.settings.notesFolder).replace(/\/+$/, "");
+    return file.path.startsWith(`${notes}/Mail/`) || file.path.startsWith(`${notes}/Shared/`);
+  }
+
   private async maybeSchedule(file: TFile): Promise<void> {
+    if (this.fromSomeoneElse(file)) return;
     let content: string;
     try {
       content = await this.plugin.app.vault.read(file);
