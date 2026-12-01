@@ -567,7 +567,11 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   }
   // A given-up address reaches nobody, for good: mail still sent to it must never land in another account. Only the
   // hash stays, with its cloud while that cloud exists, so the owner can turn the same address on again.
-  const retireMail = (vaultId, keepCloud, except = '') => run('INSERT OR REPLACE INTO mail_retired(addressHash,vaultId,retiredAt) SELECT addressHash,?,? FROM mail_accounts WHERE vaultId=? AND addressHash<>?', keepCloud ? vaultId : null, clock(), vaultId, except);
+  const retireMail = (vaultId, keepCloud, except = '') => {
+    run('INSERT OR REPLACE INTO mail_retired(addressHash,vaultId,retiredAt) SELECT addressHash,?,? FROM mail_accounts WHERE vaultId=? AND addressHash<>?', keepCloud ? vaultId : null, clock(), vaultId, except);
+    // A cloud that goes away takes its link to every address it gave up earlier: only the hash and the date stay.
+    if (!keepCloud) run('UPDATE mail_retired SET vaultId=NULL WHERE vaultId=?', vaultId);
+  };
   // Abandoned payments do not use a founder place.
   const founderPrice = () => Boolean(stripe?.founderYearPrice) && one('SELECT COUNT(DISTINCT vaultId) AS count FROM subscriptions WHERE paidUntil>0').count < (stripe.founderLimit ?? 500);
   const stripeCall = (path, init = {}, timeout = 15000) => fetcher(`https://api.stripe.com/v1${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${stripe.secretKey}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(timeout) });
