@@ -82,6 +82,27 @@ const page = (id, desc, extra = {}) => `<html><head><title>TikTok - Make Your Da
   preview = await fetchOg(app, "Mini Notes/.attachments", music, false);
   assert.equal(preview?.title, "♬ original-sound - xaeryum");
 
+  // A link can come from someone else (mail, a group, a web page): no address on this computer or its network is
+  // ever asked for, also not through the TikTok route or a written-out form of a local address.
+  for (const target of [
+    "http://127.0.0.1:9/x?vm.tiktok.com", "http://192.168.1.1/#vt.tiktok.com", "http://[::ffff:127.0.0.1]/", "http://[::ffff:7f00:1]/",
+    "http://[64:ff9b::7f00:1]/", "http://[fe80::1]/", "http://localhost./", "http://router.local./", "http://100.64.0.1/",
+    "http://2130706433/", "http://0x7f.1/", "http://127.0.0.1./", "http://10.0.0.1/", "http://169.254.169.254/",
+    "http://router/", "http://intranet./", "http://[::]/", "http://[fd00::1]/", "http://0/",
+  ]) {
+    const before = requests.length;
+    assert.equal(await fetchOg(app, "Mini Notes/.attachments", target, true), null, target);
+    assert.deepEqual(requests.slice(before), [], target);
+  }
+  // A public site, also by a public IPv6 address, is still asked for; a name that only contains tiktok.com is not TikTok.
+  for (const target of ["https://example.com/a", "https://[2606:4700::1111]/", "https://www.tiktok.com.evil.example/x"]) {
+    pages.set(target, "<html><head><title>A page</title></head></html>");
+    const before = requests.length;
+    assert.equal((await fetchOg(app, "Mini Notes/.attachments", target, false))?.title, "A page", target);
+    assert.equal(requests[before], target, target);
+    assert.ok(!requests.slice(before).some((url) => url.startsWith("https://www.tiktok.com/oembed")), target);
+  }
+
   assert.equal(parseTikTokVideo("<title>TikTok - Make Your Day</title>"), null);
   assert.ok(isGenericTikTokTitle(" TikTok - Make Your Day ") && !isGenericTikTokTitle("TikTok · Eric"));
   console.log("TikTok preview checks passed");

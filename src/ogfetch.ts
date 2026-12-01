@@ -38,7 +38,7 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
  * (they can even arrive tokenless via the obsidian:// handler), so any
  * non-public target is refused. Hostname-literal check — a public DNS name
  * that *resolves* to a private IP is not caught here (requestUrl offers no
- * per-hop hook), but this closes the direct and redirect-literal cases.
+ * per-hop hook).
  */
 function isForbiddenTarget(url: string): boolean {
   let u: URL;
@@ -48,17 +48,23 @@ function isForbiddenTarget(url: string): boolean {
     return true;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return true;
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // The URL parser already writes 2130706433, 0x7f.1 and 127.0.0.1. as 127.0.0.1; a name keeps its final dot.
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  // A name without a dot (router, intranet) is a name on this network, never a public site.
+  if (!host.includes(".") && !host.includes(":")) return true;
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
-  // IPv6 literals: loopback, link-local (fe80::/10), unique-local (fc00::/7).
+  // IPv6: only global unicast (2000::/3) is public. That also refuses loopback, link-local, unique-local and the
+  // forms that carry an IPv4 address (::ffff:7f00:1, 64:ff9b::/96).
   if (host.includes(":")) {
-    return host === "::1" || host === "::" || /^(fe8|fe9|fea|feb|fc|fd)/.test(host);
+    const first = host.startsWith(":") ? 0 : parseInt(host.split(":")[0], 16);
+    return !(first >= 0x2000 && first <= 0x3fff);
   }
   const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];
     return (
       a === 127 || a === 10 || a === 0 ||
+      (a === 100 && b >= 64 && b <= 127) || // carrier-grade NAT (100.64.0.0/10)
       (a === 192 && b === 168) ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 169 && b === 254) ||
@@ -109,13 +115,15 @@ export async function fetchOg(
   downloadImages = true,
 ): Promise<OgPreview | null> {
   try {
+    if (isForbiddenTarget(url)) return null;
     let oembed: OgPreview | null = null;
     let fetchUrl = rewriteForScraping(url);
-    if (/tiktok\.com/i.test(url)) {
+    const tikTok = tikTokLink(url);
+    if (tikTok) {
       // vm./vt. shortlinks do not accept the oEmbed endpoint — it hangs for
       // 10+ seconds before giving up. Resolve to the canonical URL first via
       // the redirect target's `<link rel="canonical">` or `og:url`.
-      const canonical = /vm\.tiktok\.com|vt\.tiktok\.com/i.test(url)
+      const canonical = tikTok === "short"
         ? await resolveCanonicalUrl(url)
         : url;
       // oEmbed gives no title or thumbnail for videos any more; the page itself does.
@@ -179,12 +187,25 @@ export async function fetchOg(
   }
 }
 
+/** TikTok by the link's own host, not by text anywhere in it: `…?vm.tiktok.com` on another address is not TikTok. */
+function tikTokLink(url: string): "short" | "page" | null {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+  } catch {
+    return null;
+  }
+  if (host === "vm.tiktok.com" || host === "vt.tiktok.com") return "short";
+  return host === "tiktok.com" || host.endsWith(".tiktok.com") ? "page" : null;
+}
+
 /**
  * Follows vm./vt.tiktok.com shortlinks to the canonical `/@user/video/<id>` URL.
  * Obsidian's `requestUrl` follows 3xx automatically — we then extract the
  * canonical link or og:url meta from the final HTML.
  */
 async function resolveCanonicalUrl(shortUrl: string): Promise<string> {
+  if (isForbiddenTarget(shortUrl)) return shortUrl;
   try {
     const res = await requestUrl({
       url: shortUrl,

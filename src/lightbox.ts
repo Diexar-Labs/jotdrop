@@ -3,6 +3,7 @@ import type JotDropPlugin from "./main";
 import { EditNoteModal } from "./edit";
 import { voidAsync } from "./asyncUtil";
 import { t } from "./i18n";
+import { openOnComputer } from "./openOnComputer";
 
 /**
  * Modal that shows the card's associated image at full size. Opened when the
@@ -91,10 +92,7 @@ export class LightboxModal extends Modal {
       });
       externalBtn.addEventListener("click", voidAsync(async () => {
         try {
-          const fullPath = adapter.getFullPath(this.vaultPath!);
-          // Electron's shell — desktop only; not part of Obsidian's plugin TS types.
-          const { shell } = require("electron") as { shell: { openPath(path: string): Promise<string> } };
-          const err = await shell.openPath(fullPath);
+          const err = await openOnComputer(adapter.getFullPath(this.vaultPath!));
           if (err) {
             new Notice(t("notice_error", err));
           } else {
