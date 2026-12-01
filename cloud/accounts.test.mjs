@@ -367,6 +367,8 @@ test('with an authenticator, starting over also needs its code, and the email co
   const done = await first.again({ totp: totp(secret, app.time()) });
   assert.equal(done.status, 201);
   await assert.rejects(phone.status(), (error) => error.status === 401);
+  // Started over with its code, the authenticator stays on.
+  assert.equal((await app.api('/account', undefined, deviceHeaders(done.client))).body.totp, true);
   await settle();
   assert.deepEqual(app.mails.filter((mail) => mail.kind === 'cloud-restarted').map((mail) => mail.to), ['guard@example.com']);
 });
@@ -382,6 +384,9 @@ test('for 30 days after starting over, the email code alone is enough to start o
   const mine = await restartCloud(app, 'back@example.com', 'my own long password');
   assert.equal(mine.status, 201);
   await assert.rejects(theirs.client.status(), (error) => error.status === 401);
+  // Started over without its code, their authenticator goes too: signing in asks for the email code again.
+  assert.equal((await app.api('/account', undefined, deviceHeaders(mine.client))).body.totp, false);
+  assert.ok((await logIn(app, 'back@example.com', 'my own long password')) instanceof CloudClient);
   // After those 30 days the authenticator guards starting over again.
   await enableTotp(app, mine.client, 'back@example.com', 'my own long password');
   app.advance(31 * DAY);

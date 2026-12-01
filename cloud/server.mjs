@@ -2335,6 +2335,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           // Failing here rolls back, so the email code stays valid for a second try with the authenticator code.
           if (account.totpSecret && !step && account.restartedAt + RESTART_TAKEBACK <= clock()) fail(409, 'This account is protected by an authenticator app. Enter its code to start over (no field for it here? Use the web app at app.jotdrop.net). Lost it too? Write to hello@jotdrop.net.', { code: 'authenticator-required' });
           if (step) run('UPDATE accounts SET totpLastStep=? WHERE id=?', step, account.id);
+          // Without its code the authenticator goes too: whoever takes the account back must not keep someone else's.
+          else run('UPDATE accounts SET totpSecret=NULL,totpPending=NULL WHERE id=?', account.id);
           run('UPDATE accounts SET restartedAt=? WHERE id=?', clock(), account.id);
           // Sign-in with Google or GitHub goes too: a link someone else once made must not outlive the old cloud.
           run('DELETE FROM identities WHERE accountId=?', account.id);
