@@ -47,4 +47,4 @@ export function completeApproval(approved: Approved, options: { newPassword?: st
 export function listApprovals(client: CloudClient): Promise<WaitingDevice[]>;
 export function approveDevice(client: CloudClient, approval: { id: string; publicKey: string }): Promise<CloudAnswer>;
 export function rejectDevice(client: CloudClient, id: string): Promise<CloudAnswer>;
-export function startOver(reset: ResetPending, options: { code: string; newPassword: string; deviceName: string }, more?: WithFetcher): Promise<Connected>;
+export function startOver(reset: ResetPending, options: { code: string; newPassword: string; deviceName: string; totp?: string }, more?: WithFetcher): Promise<Connected>;

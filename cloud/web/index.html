@@ -115,6 +115,10 @@
       <div id="reset-restart" hidden>
         <p>This deletes everything stored in the cloud. Nobody can read it any more without your keys. Notes on your phone or computer are not touched, and they upload again when those devices connect to the new cloud.</p>
         <label class="check-label"><input id="reset-restart-confirm" type="checkbox">Delete the old cloud data and start empty</label>
+        <div id="reset-totp" hidden>
+          <label for="reset-totp-code">Code from your authenticator app</label>
+          <input id="reset-totp-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+        </div>
       </div>
       <label for="reset-password">New password (at least 12 characters)</label>
       <input id="reset-password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>

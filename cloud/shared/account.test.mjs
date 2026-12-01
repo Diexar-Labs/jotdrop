@@ -189,3 +189,17 @@ test('starting over gives an empty cloud and a new recovery code', async (t) => 
   assert.deepEqual((await result.client.listChanges()).changes, []);
   await assert.rejects(phone.status(), (error) => error.status === 401);
 });
+
+test('starting over with an authenticator sends its code along, after the server asked for it', async (t) => {
+  const app = await fixture(t);
+  const { client: phone } = await register(app, 'guard@example.com');
+  const { secret } = await setupTotp(phone);
+  await enableTotp(phone, { password: PASSWORD, code: totp(secret) });
+  const reset = await startReset({ url: app.url, email: 'guard@example.com' });
+  const options = { code: app.code('guard@example.com', 'reset'), newPassword: 'fresh start password', deviceName: 'Laptop' };
+  await assert.rejects(startOver(reset, options), (error) => error.code === 'authenticator-required');
+  // The same email code still works; the next time step's code is within the drift window.
+  const result = await startOver(reset, { ...options, totp: totp(secret, Date.now() + 30000) });
+  assert.deepEqual((await result.client.listChanges()).changes, []);
+  await assert.rejects(phone.status(), (error) => error.status === 401);
+});
