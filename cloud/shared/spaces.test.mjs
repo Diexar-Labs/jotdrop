@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createCloudServer } from '../server.mjs';
 import { CloudClient } from './client.mjs';
 import { encryptEnvelope, generateVaultKey, hashToken, objectId, randomToken } from './crypto.mjs';
+import { remoteFiles } from './sync.mjs';
 import { acceptInvite, copyCurrentFiles, createSpace, deleteSpace, leaveSpace, listSpaces, makeInvite, readInvite, removeMember, replaceSpace, saveSpacePrefs, spaceClient, spaceDetails, unreadableFile, withdrawInvite, writeUnderFreeName } from './spaces.mjs';
 
 const text = (value) => new TextEncoder().encode(value);
@@ -117,6 +118,20 @@ test('a free name never overwrites, and a retry never doubles', async (t) => {
   await owner.remove(id, 1);
   assert.equal(await writeUnderFreeName(owner, 'notes/a.md', text('three')), 'notes/a.md');
   assert.equal(read((await owner.read(id)).file.bytes), 'three');
+});
+
+test('a copy from a group into your own cloud skips paths your own sync cannot take', async (t) => {
+  const app = await fixture(t);
+  const { owner, ana, space } = await group(app);
+  const theirs = spaceClient(ana, space.id, space.key);
+  // A member's modified client can save any path in the group; the group's own sync skips these.
+  const bad = ['x/a.bin', 'notes/a.txt', 'notes/.a.md', 'attachments/a.cloud-conflict-1.bin', `notes/Shared/${space.id}/a.md`];
+  for (const path of [...bad, 'notes/fine.md']) await theirs.write(path, text(path), 0);
+  for (const path of [...bad, 'notes/fine.md']) await writeUnderFreeName(owner, path, text(path));
+  // The owner's own sync still runs, and only the good file came over.
+  const index = { cursor: 0, objects: {} };
+  await remoteFiles(owner, index);
+  assert.deepEqual(Object.values(index.objects).map((entry) => entry.path), ['notes/fine.md']);
 });
 
 test('replacing: new key, only current files, the old group frozen, and a change during the copy is not lost', async (t) => {

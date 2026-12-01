@@ -1,5 +1,5 @@
 import { CloudClient } from './client.mjs';
-import { decryptEnvelope, encryptEnvelope, generateVaultKey, hashToken, objectId, randomToken, validId } from './crypto.mjs';
+import { decryptEnvelope, encryptEnvelope, generateVaultKey, hashToken, isSpacePath, normalizePath, objectId, randomToken, validId } from './crypto.mjs';
 
 // A shared space from the app's side: a small vault of its own, reached through the account's membership.
 // The files go through an ordinary CloudClient with the space's id and key; this file is about who is in it.
@@ -110,8 +110,20 @@ async function fileAt(target, path) {
 }
 const sameBytes = (left, right) => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-/** Writes under this name, or the first free one ("name 2.md"). The same bytes already there count as written, so a retry never doubles. */
+// The paths cloud sync takes (syncPath in sync.mjs, which the web page does not load). A file from a group at any
+// other path would stop the person's own sync on every device for good, so a copy leaves it out.
+const syncable = (path) => {
+  try { normalizePath(path); } catch { return false; }
+  return (path.startsWith('notes/') ? /\.md$/i.test(path) : path.startsWith('attachments/')) && !isSpacePath(path) &&
+    !path.split('/').some((part) => part.startsWith('.') || part.includes('.cloud-conflict-') || part.includes('.cloud-recovery-'));
+};
+
+/**
+ * Writes under this name, or the first free one ("name 2.md"). The same bytes already there count as written, so a
+ * retry never doubles. A path cloud sync does not take is left out: undefined.
+ */
 export async function writeUnderFreeName(target, path, bytes) {
+  if (!syncable(path)) return undefined;
   const dot = path.lastIndexOf('.'), stem = dot > path.lastIndexOf('/') ? path.slice(0, dot) : path, end = dot > path.lastIndexOf('/') ? path.slice(dot) : '';
   for (let copy = 1; copy < 1000; copy++) {
     const candidate = copy === 1 ? path : `${stem} ${copy}${end}`;
