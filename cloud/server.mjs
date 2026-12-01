@@ -2007,6 +2007,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const challenges = turnstile ? ' https://challenges.cloudflare.com' : '';
   let server, activeRequests = 0;
   const visitors = new Map(), maxPerVisitor = Math.max(1, maxConcurrentRequests - Math.ceil(maxConcurrentRequests / 4));
+  // The page's own files of at most 1 MiB skip the request slots; the OCR files of a few MB still take one each.
+  const lightAssets = new Set([...assets].filter(([, [file]]) => { try { return statSync(file).size <= 1024 * 1024; } catch { return false; } }).map(([path]) => path));
   server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2022,8 +2024,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (origin && (admin ? origin !== adminOrigin : origin !== (loopback ? `http://${req.headers.host}` : publicOrigin) && !corsOrigins.includes(origin))) fail(403, 'Origin not allowed');
       if (origin && !admin && corsOrigins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
       const url = new URL(req.url, `http://${req.headers.host}`), method = req.method, pathname = url.pathname;
-      // The web app's own files come from memory and never wait for a slot, so a page loading many modules is never "busy".
-      if (admin || !((method === 'GET' || method === 'HEAD') && assets.has(pathname))) {
+      // The web app's own small files never wait for a slot, so a page loading many modules at once is never "busy".
+      if (admin || !((method === 'GET' || method === 'HEAD') && lightAssets.has(pathname))) {
         // Behind the proxy one visitor (an IPv6 /64 counts as one) gets at most three quarters of the slots.
         const forwarded = forwardedAddress(req), visitor = forwarded && networkOf(forwarded);
         if (activeRequests >= maxConcurrentRequests || visitor && (visitors.get(visitor) ?? 0) >= maxPerVisitor) {

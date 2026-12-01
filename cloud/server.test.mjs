@@ -884,7 +884,7 @@ test('a connection that sends and reads nothing gives its slot back', { timeout:
   assert.notEqual((await fetch(`${app.url}/api/v1/status`)).status, 503);
 });
 
-test('the web app files do not take request slots', { timeout: 5000 }, async (t) => {
+test('the small web app files do not take request slots, the large OCR files do', { timeout: 5000 }, async (t) => {
   let observe;
   const app = await fixture(t, { maxConcurrentRequests: 1, clock: () => { observe?.(); return Date.now(); } });
   const seen = new Promise((done) => { observe = done; });
@@ -892,6 +892,9 @@ test('the web app files do not take request slots', { timeout: 5000 }, async (t)
   await seen;
   observe = undefined;
   assert.equal((await fetch(`${app.url}/app.js`)).status, 200);
+  const large = await fetch(`${app.url}/ocr/eng.traineddata.gz`);
+  await large.arrayBuffer();
+  assert.equal(large.status, 503);
 });
 
 test('concurrent request admission bounds slow uploads across vaults and never commits rejected writes', { timeout: 5000 }, async (t) => {
