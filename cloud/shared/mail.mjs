@@ -121,9 +121,11 @@ export const openMailPart = (key, vaultId, mailId, n, sealed) => openBytes(key, 
 
 // One explicit whitespace class, so Kotlin collapses exactly the same characters (CloudMail.kt).
 const SPACES = new RegExp('[ \\t\\n\\r\\f\\v\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', 'g');
+// Names from a mail stay ordinary file names for cloud sync (isPreserved in sync.mjs).
+const KEPT_COPY_DOTS = /\.+(?=cloud-(?:conflict|recovery)-)/g;
 const safeText = (value, fallback, length) => {
   const text = typeof value === 'string' ? value.replace(/[\\/:\x00-\x1f\x7f#[\]|^]/g, ' ').replace(SPACES, ' ').trim().slice(0, length).trim() : '';
-  return text.replace(/^[. ]+|[. ]+$/g, '') || fallback;
+  return text.replace(/^[. ]+|[. ]+$/g, '').replace(KEPT_COPY_DOTS, '') || fallback;
 };
 
 // For lines inside the note, where only control characters are a problem.

@@ -44,6 +44,6 @@ export function reportSpace(client: CloudClient, spaceId: string, report: { reas
 export function blockMember(client: CloudClient, spaceId: string, accountId: string): Promise<CloudAnswer>;
 export function takeOverSpace(client: CloudClient, spaceId: string): Promise<CloudAnswer>;
 export function deleteSpace(client: CloudClient, spaceId: string): Promise<CloudAnswer>;
-export function writeUnderFreeName(target: CloudClient, path: string, bytes: Uint8Array): Promise<string>;
+export function writeUnderFreeName(target: CloudClient, path: string, bytes: Uint8Array): Promise<string | undefined>;
 export function copyCurrentFiles(from: CloudClient, to: CloudClient, seen?: Map<string, { revision: number; path?: string }>): Promise<Map<string, { revision: number; path?: string }>>;
 export function replaceSpace(client: CloudClient, space: SpaceKey & { name?: string | null }, options?: { memberName?: string; attempts?: number }): Promise<SpaceKey>;

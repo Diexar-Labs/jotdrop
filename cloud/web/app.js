@@ -4225,6 +4225,7 @@ async function copyNote(target, entry, text) {
   const attachments = noteAttachments(entry, noteParts(noteText(entry.file), entry.file.path), available);
   for (const attachment of attachments) {
     const written = await writeUnderFreeName(target, attachment.file.path, base64ToBytes(attachment.file.content));
+    if (!written) continue;
     const before = attachment.file.path.split('/').pop(), after = written.split('/').pop();
     if (before !== after) for (const [from, to] of [[encodeURI(before), encodeURI(after)], [before, after]]) {
       text = text.replace(new RegExp(`(^|[/(\\[])${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[)\\]|#\\s]|$)`, 'gm'), (_all, start) => `${start}${to}`);

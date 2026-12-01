@@ -215,6 +215,11 @@ test('an address that was given up never goes to another account', async (t) => 
   await staysAway(address);
   // A fresh address still works for anyone.
   assert.equal((await enableMail(ben.client, ben.vaultKey)).address.endsWith(DOMAIN), true);
+  // Once a cloud is gone, none of the addresses it gave up still points at it: only the hash and the date stay.
+  const db = new DatabaseSync(cloud.dbPath);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM mail_retired').get().count, 3);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM mail_retired WHERE vaultId IS NOT NULL AND vaultId NOT IN (SELECT id FROM vaults)').get().count, 0);
+  db.close();
 });
 
 test('a server without mail settings says so and serves no mailin routes', async (t) => {

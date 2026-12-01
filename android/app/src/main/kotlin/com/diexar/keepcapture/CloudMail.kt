@@ -96,10 +96,12 @@ object CloudMail {
     private val pathUnsafe = Regex("[\\\\/:\\x00-\\x1f\\x7f#\\[\\]|^]")
     private val controls = Regex("[\\x00-\\x1f\\x7f]")
     private val dotsAtEdges = Regex("^[. ]+|[. ]+$")
+    // Names from a mail stay ordinary file names for cloud sync, exactly like KEPT_COPY_DOTS in cloud/shared/mail.mjs.
+    private val keptCopyDots = Regex("\\.+(?=cloud-(?:conflict|recovery)-)")
 
     private fun safeText(value: String?, fallback: String, length: Int): String {
         val text = (value ?: "").replace(pathUnsafe, " ").replace(spaces, " ").trim(' ').take(length).trim(' ')
-        return text.replace(dotsAtEdges, "").ifEmpty { fallback }
+        return text.replace(dotsAtEdges, "").replace(keptCopyDots, "").ifEmpty { fallback }
     }
 
     private fun lineText(value: String?, fallback: String, length: Int): String =
