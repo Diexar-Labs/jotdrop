@@ -11,6 +11,7 @@ import { CloudClient } from './shared/client.mjs';
 import { decryptEnvelope, encryptEnvelope, generateVaultKey, hashToken, randomToken } from './shared/crypto.mjs';
 
 const KDF = { memory: 65536, passes: 3, parallelism: 1 };
+const DAY = 24 * 60 * 60 * 1000;
 const PASSWORD = 'correct horse battery staple';
 const text = (value) => new TextEncoder().encode(value);
 const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
@@ -333,11 +334,16 @@ test('starting over deletes the unreadable old cloud and signs out every old dev
   const vaultKey = generateVaultKey(), reset = await startReset(app, 'over@example.com', 'fresh start password', vaultKey);
   const restart = { ...reset, recoveryTokenHash: await hashToken(randomToken()) };
   assert.equal((await app.api('/auth/reset/restart', restart)).status, 400);
-  const done = await app.api('/auth/reset/restart', { ...restart, confirm: 'DELETE CLOUD DATA' });
+  // The phone used the cloud a moment ago, so the request waits its 7 days first; nothing is gone until then.
+  assert.equal((await app.api('/auth/reset/restart', { ...restart, confirm: 'DELETE CLOUD DATA' })).body.code, 'restart-waiting');
+  assert.equal((await phone.listChanges()).changes.length, 1);
+  app.advance(7 * DAY);
+  const again = await startReset(app, 'over@example.com', 'fresh start password', vaultKey);
+  const done = await app.api('/auth/reset/restart', { ...again, recoveryTokenHash: restart.recoveryTokenHash, confirm: 'DELETE CLOUD DATA' });
   assert.equal(done.status, 201);
   assert.notEqual(done.body.vaultId, phone.credentials.vaultId);
   await assert.rejects(phone.status(), (error) => error.status === 401);
-  const laptop = new CloudClient({ url: app.url, vaultId: done.body.vaultId, deviceId: done.body.deviceId, token: reset.deviceToken, vaultKey });
+  const laptop = new CloudClient({ url: app.url, vaultId: done.body.vaultId, deviceId: done.body.deviceId, token: again.deviceToken, vaultKey });
   assert.deepEqual((await laptop.listChanges()).changes, []);
   assert.equal((await laptop.status()).plan.name, 'plus');
   const relogged = await logIn(app, 'over@example.com', 'fresh start password');
@@ -348,7 +354,6 @@ test('starting over deletes the unreadable old cloud and signs out every old dev
   } finally { db.close(); }
 });
 
-const DAY = 24 * 60 * 60 * 1000;
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test('with an authenticator, starting over also needs its code, and the email code stays valid until then', async (t) => {
@@ -376,7 +381,9 @@ test('with an authenticator, starting over also needs its code, and the email co
 test('for 30 days after starting over, the email code alone is enough to start over again', async (t) => {
   const app = await fixture(t);
   await signUp(app, 'back@example.com');
-  // Someone who reads the mail starts over and turns on an authenticator of their own: the owner can still take the account back.
+  // Someone who reads the mail starts over a cloud nobody looked at for a month, and turns on an authenticator of their own:
+  // the owner can still take the account back, also while their device is signed in.
+  app.advance(31 * DAY);
   const theirs = await restartCloud(app, 'back@example.com', 'their own long password');
   assert.equal(theirs.status, 201);
   await enableTotp(app, theirs.client, 'back@example.com', 'their own long password');
@@ -398,6 +405,7 @@ test('for 30 days after starting over, the email code alone is enough to start o
 test('for 7 days after starting over, no new device can be approved', async (t) => {
   const app = await fixture(t);
   const phone = await signUp(app, 'seven@example.com');
+  app.advance(31 * DAY);
   const theirs = await restartCloud(app, 'seven@example.com', 'their own long password');
   assert.equal(theirs.status, 201);
   // The owner asks to approve a new device: the request would reach the other person's device, which could hand it their key.
@@ -408,15 +416,145 @@ test('for 7 days after starting over, no new device can be approved', async (t) 
   const refused = await ask();
   assert.equal(refused.status, 409);
   assert.equal(refused.body.code, 'cloud-restarted');
-  assert.match(refused.body.error, /started over on 22 October 2026/);
+  assert.match(refused.body.error, /started over on 22 November 2026/);
   assert.deepEqual((await app.api('/account/approvals', undefined, deviceHeaders(theirs.client))).body, { approvals: [] });
   app.advance(7 * DAY);
   assert.equal((await ask()).status, 201);
 });
 
+const restartOf = async (app, client) => (await app.api('/account', undefined, deviceHeaders(client))).body.restart;
+
+test('while a device was used in the last 30 days, starting over waits 7 days and the devices hear of it', async (t) => {
+  const app = await fixture(t);
+  const email = 'wait@example.com', phone = await signUp(app, email), requested = app.time();
+  const first = await restartCloud(app, email, 'a new long password');
+  assert.equal(first.status, 409);
+  assert.equal(first.body.code, 'restart-waiting');
+  assert.equal(first.body.readyAt, new Date(requested + 7 * DAY).toISOString());
+  assert.match(first.body.error, /29 October 2026/);
+  // The request used up the email code. Nothing is deleted, and the signed-in device is told.
+  assert.equal((await first.again()).status, 401);
+  const pending = { requestedAt: new Date(requested).toISOString(), readyAt: first.body.readyAt };
+  assert.deepEqual(await restartOf(app, phone), pending);
+  assert.deepEqual((await phone.status()).restart, pending);
+  await settle();
+  assert.deepEqual(app.mails.filter((mail) => mail.kind === 'restart-requested').map((mail) => [mail.to, mail.readyAt]), [[email, first.body.readyAt]]);
+  // Asking again keeps the same day and sends no second mail.
+  app.advance(2 * DAY);
+  const second = await restartCloud(app, email, 'a new long password');
+  assert.equal(second.body.code, 'restart-waiting');
+  assert.equal(second.body.readyAt, first.body.readyAt);
+  await settle();
+  assert.equal(app.mails.filter((mail) => mail.kind === 'restart-requested').length, 1);
+  // From that day on the same choice starts over, and the request is gone.
+  app.advance(5 * DAY);
+  const done = await restartCloud(app, email, 'a new long password');
+  assert.equal(done.status, 201);
+  await assert.rejects(phone.status(), (error) => error.status === 401);
+  const account = (await app.api('/account', undefined, deviceHeaders(done.client))).body;
+  assert.equal(account.restart, undefined);
+  assert.equal(account.restartedAt, new Date(app.time()).toISOString());
+  await settle();
+  assert.equal(app.mails.filter((mail) => mail.kind === 'cloud-restarted').length, 1);
+});
+
+test('a signed-in device stops a waiting start-over, and so do a new password and a newly turned-on authenticator', async (t) => {
+  const app = await fixture(t);
+  const email = 'stop@example.com', phone = await signUp(app, email);
+  const cancel = async (client) => (await fetch(`${app.url}/api/v1/account/restart`, { method: 'DELETE', headers: deviceHeaders(client) })).status;
+  assert.equal((await restartCloud(app, email, 'their own long password')).body.code, 'restart-waiting');
+  assert.ok(await restartOf(app, phone));
+  assert.equal(await cancel(phone), 200);
+  assert.equal(await restartOf(app, phone), undefined);
+  // Seven days later there is nothing to finish: asking again starts a new wait.
+  app.advance(7 * DAY);
+  const again = await restartCloud(app, email, 'their own long password');
+  assert.equal(again.body.code, 'restart-waiting');
+  assert.equal(again.body.readyAt, new Date(app.time() + 7 * DAY).toISOString());
+  // The owner getting in another way ends the request too: "Change password" ...
+  const authKey = derive(PASSWORD, (await app.api('/auth/prelogin', { email })).body.kdf).authKey;
+  assert.equal((await app.api('/account/password', { currentAuthKey: authKey, ...await credentials('second long password', phone.credentials.vaultKey) }, deviceHeaders(phone))).status, 200);
+  assert.equal(await restartOf(app, phone), undefined);
+  // ... and "Forgot password" with the recovery code.
+  app.advance(61 * 1000);
+  assert.equal((await restartCloud(app, email, 'their own long password')).body.code, 'restart-waiting');
+  const recover = await startReset(app, email, 'third long password', phone.credentials.vaultKey);
+  assert.equal((await app.api('/auth/reset/recover', { ...recover, recoveryToken: phone.recoveryToken })).status, 201);
+  assert.equal(await restartOf(app, phone), undefined);
+  // A device of another account stops nothing here.
+  const other = await signUp(app, 'other@example.com');
+  app.advance(61 * 1000);
+  assert.equal((await restartCloud(app, email, 'their own long password')).body.code, 'restart-waiting');
+  assert.equal(await cancel(other), 200);
+  assert.ok(await restartOf(app, phone));
+  // Turning on an authenticator app takes the password on a signed-in device: the request ends there too,
+  // so it cannot turn that authenticator off again when its day comes.
+  await enableTotp(app, phone, email, 'third long password');
+  assert.equal(await restartOf(app, phone), undefined);
+});
+
+test('a waiting start-over that nobody finishes ends a week after its day', async (t) => {
+  const app = await fixture(t);
+  const email = 'late@example.com', phone = await signUp(app, email);
+  const first = await restartCloud(app, email, 'a new long password');
+  assert.equal(first.body.code, 'restart-waiting');
+  app.advance(14 * DAY - 1000);
+  assert.ok(await restartOf(app, phone));
+  app.advance(1000);
+  assert.equal(await restartOf(app, phone), undefined);
+  const next = await restartCloud(app, email, 'a new long password');
+  assert.equal(next.body.code, 'restart-waiting');
+  assert.equal(next.body.readyAt, new Date(app.time() + 7 * DAY).toISOString());
+});
+
+test('without an authenticator and without a device used in the last 30 days, the email code starts over at once', async (t) => {
+  const app = await fixture(t);
+  const phone = await signUp(app, 'idle@example.com');
+  app.advance(30 * DAY + 1000);
+  assert.equal((await restartCloud(app, 'idle@example.com', 'a new long password')).status, 201);
+  await assert.rejects(phone.status(), (error) => error.status === 401);
+});
+
+test('whoever lost the authenticator app too waits 7 days, and starting over then turns it off', async (t) => {
+  const app = await fixture(t);
+  const email = 'lost@example.com', phone = await signUp(app, email);
+  const secret = await enableTotp(app, phone, email);
+  // Also when no device looked at the cloud for a month: the authenticator alone asks for the wait.
+  app.advance(31 * DAY);
+  const first = await restartCloud(app, email, 'a new long password');
+  assert.equal(first.body.code, 'authenticator-required');
+  const waiting = await first.again({ withoutAuthenticator: true });
+  assert.equal(waiting.status, 409);
+  assert.equal(waiting.body.code, 'restart-waiting');
+  await settle();
+  assert.equal(app.mails.filter((mail) => mail.kind === 'restart-requested').length, 1);
+  // A wrong authenticator code never becomes a request.
+  app.advance(61 * 1000);
+  const wrong = String((Number(totp(secret, app.time())) + 1) % 1000000).padStart(6, '0');
+  assert.equal((await restartCloud(app, email, 'a new long password', { totp: wrong, withoutAuthenticator: true })).status, 401);
+  app.advance(7 * DAY);
+  const back = await restartCloud(app, email, 'a new long password');
+  assert.equal(back.body.code, 'authenticator-required');
+  const done = await back.again({ withoutAuthenticator: true });
+  assert.equal(done.status, 201);
+  assert.equal((await app.api('/account', undefined, deviceHeaders(done.client))).body.totp, false);
+});
+
+test('the authenticator code starts over at once while a request waits, and ends the request', async (t) => {
+  const app = await fixture(t);
+  const email = 'both@example.com', phone = await signUp(app, email);
+  const secret = await enableTotp(app, phone, email);
+  assert.equal((await restartCloud(app, email, 'their own long password', { withoutAuthenticator: true })).body.code, 'restart-waiting');
+  const done = await restartCloud(app, email, 'my own long password', { totp: totp(secret, app.time()) });
+  assert.equal(done.status, 201);
+  assert.equal(await restartOf(app, done.client), undefined);
+  const db = new DatabaseSync(app.dbPath, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT COUNT(*) AS count FROM restarts').get().count, 0); } finally { db.close(); }
+});
+
 test('a changed password, a new start and a switched-off authenticator each send the owner a mail', async (t) => {
   const app = await fixture(t);
-  const email = 'notice@example.com', notices = ['password-changed', 'cloud-restarted', 'authenticator-off'];
+  const email = 'notice@example.com', notices = ['password-changed', 'cloud-restarted', 'authenticator-off', 'restart-requested'];
   const sent = async () => { await settle(); return app.mails.filter((mail) => notices.includes(mail.kind)).map((mail) => [mail.to, mail.kind]); };
   const phone = await signUp(app, email);
   const authKey = async (password) => derive(password, (await app.api('/auth/prelogin', { email })).body.kdf).authKey;
@@ -435,9 +573,12 @@ test('a changed password, a new start and a switched-off authenticator each send
   // The authenticator turned on sends nothing; turned off it does.
   await enableTotp(app, phone, email, 'fourth long password');
   assert.equal((await app.api('/account/totp/disable', { currentAuthKey: await authKey('fourth long password') }, deviceHeaders(phone))).status, 200);
+  // The phone is in use, so starting over is asked first and happens a week later: a mail each time.
   app.advance(61 * 1000);
+  assert.equal((await restartCloud(app, email, 'fifth long password')).body.code, 'restart-waiting');
+  app.advance(7 * DAY);
   assert.equal((await restartCloud(app, email, 'fifth long password')).status, 201);
-  assert.deepEqual((await sent()).slice(3), [[email, 'authenticator-off'], [email, 'cloud-restarted']]);
+  assert.deepEqual((await sent()).slice(3), [[email, 'authenticator-off'], [email, 'restart-requested'], [email, 'cloud-restarted']]);
 });
 
 test('a free account at its device limit signs in by replacing a lost device, with the same code', async (t) => {

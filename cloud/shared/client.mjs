@@ -67,8 +67,9 @@ export async function request(url, path, { method = 'GET', body, headers = {}, f
   try { result = JSON.parse(chunks.join('')); } catch { throw new CloudError('The server did not return a valid response.', response.status); }
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new CloudError('The server did not return a valid response.', response.status);
   // `code` names a plan limit ('device-limit' lists the devices to choose from, 'plus-required', 'device-paused' when sync
-  // is on hold on this device: its plan and devices still answer, plan.sync in /status says more).
-  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices });
+  // is on hold on this device: its plan and devices still answer, plan.sync in /status says more). 'restart-waiting' comes
+  // with `readyAt`, the moment from which starting over can be finished.
+  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt });
   return result;
 }
 

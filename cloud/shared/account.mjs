@@ -234,10 +234,15 @@ export const rejectDevice = (client, id) => client.call(`/account/approvals/${id
 
 /**
  * Last resort: deletes the unreadable cloud and starts an empty one; notes on devices are not touched.
- * With an authenticator the server answers code 'authenticator-required' first; the same email code then goes again with `totp`.
+ * With an authenticator the server answers code 'authenticator-required' first; the same email code then goes again with `totp`,
+ * or with `withoutAuthenticator` when the app is lost too. When starting over has to wait 7 days, the server answers code
+ * 'restart-waiting' with `readyAt`: nothing is deleted yet, the email code is used up, and the same choice works from that moment.
  */
-export async function startOver(reset, { code, newPassword, deviceName, totp }, { fetcher } = {}) {
+export async function startOver(reset, { code, newPassword, deviceName, totp, withoutAuthenticator }, { fetcher } = {}) {
   const vaultKey = generateVaultKey(), recoveryToken = randomToken(), device = await newDevice(deviceName);
-  const result = await post(reset.url, '/auth/reset/restart', { resetId: reset.resetId, code, ...(totp ? { totp } : {}), confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(recoveryToken), ...await newCredentials(newPassword, vaultKey), ...device.fields }, fetcher);
+  const result = await post(reset.url, '/auth/reset/restart', { resetId: reset.resetId, code, ...(totp ? { totp } : {}), ...(withoutAuthenticator ? { withoutAuthenticator: true } : {}), confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(recoveryToken), ...await newCredentials(newPassword, vaultKey), ...device.fields }, fetcher);
   return { client: connect(reset.url, result, device.deviceToken, vaultKey, fetcher), recoveryCode: encodeRecovery({ vaultId: result.vaultId, vaultKey, recoveryToken }) };
 }
+
+/** Signed-in device: stops a start-over that waits; accountInfo and the cloud's status name it as `restart`. */
+export const cancelRestart = (client) => client.call('/account/restart', 'DELETE');

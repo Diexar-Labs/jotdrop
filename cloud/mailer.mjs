@@ -31,6 +31,8 @@ const APP_NAMES = { android: 'Android app', web: 'web app', obsidian: 'Obsidian'
 const deviceName = ({ name, app }) => APP_NAMES[app] && !name.toLowerCase().includes(APP_NAMES[app].toLowerCase()) ? `${name} (${APP_NAMES[app]})` : name;
 const listed = (devices) => { const names = devices.map(deviceName); return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`; };
 const longDay = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+/** A moment that reads the same wherever the reader is: "8 December 2026 at 14:30 UTC". */
+export const utcMoment = (iso) => `${longDay(iso)} at ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`;
 // Which devices go on hold on which day, which go on, and that the notes stay.
 function syncLine(sync) {
   return `From ${longDay(sync.pauseAt)}, sync goes on hold on ${listed(sync.onHold)}. The notes already there stay there, but changes no longer travel to or from ${sync.onHold.length === 1 ? 'it' : 'them'}. ${listed(sync.syncing)} ${sync.syncing.length === 1 ? 'keeps' : 'keep'} syncing. To pick other devices, open JotDrop and go to Devices.`;
@@ -50,7 +52,7 @@ function aboveFreeLines(trial) {
 }
 
 /** The subject and plain text of each mail the server sends. */
-export function mailText({ kind, code, provider, report, trial, sync }) {
+export function mailText({ kind, code, provider, report, trial, sync, readyAt }) {
   const texts = {
     verify: [`Your JotDrop code: ${code}`, `Enter this code to finish creating your JotDrop account:\n\n${code}\n\nThe code works for 15 minutes. If you did not sign up, you can ignore this email.`],
     login: [`Your JotDrop sign-in code: ${code}`, `Enter this code to sign in to JotDrop:\n\n${code}\n\nThe code works for 15 minutes. If you did not try to sign in, change your password.`],
@@ -68,6 +70,8 @@ export function mailText({ kind, code, provider, report, trial, sync }) {
     'authenticator-off': ['The authenticator app for your JotDrop account was turned off', 'Your JotDrop account no longer asks for a code from your authenticator app. Turning it off takes your password and a signed-in device.\n\nIf you turned it off yourself, you can ignore this email. Otherwise someone has both: change your password, sign out the devices you do not know, and turn the authenticator on again.'],
     'cloud-restarted': ['Your JotDrop cloud was started over', 'Your JotDrop account was started over with "Forgot password" and "start an empty cloud". Everything stored in your JotDrop Cloud was deleted and every device was signed out. The account has a new password, and Google or GitHub sign-in was unlinked. If an authenticator app was on and its code was not entered, it was turned off too. Notes on your own devices were not touched.\n\nIf you did this yourself, sign in on your other devices with the new password or the new recovery code. Approving a new device from a signed-in one is off for 7 days.\n\nIf it was not you, someone can read your email. Change your email password first. Then open JotDrop, choose "Forgot password" and "I lost both: start an empty cloud" to take the account back. Do this within 30 days: after that, an authenticator app they may have turned on can block it.'],
   };
+  // A start-over that waits 7 days (Humanizer, 1 Dec 2026). The case "not you" comes first here: that reader has to act.
+  if (kind === 'restart-requested') texts[kind] = ['Someone asked to start your JotDrop cloud over', `Someone chose "Forgot password" and "start an empty cloud" for your JotDrop account, with a code we sent to this address. Nothing is deleted yet. Starting over waits 7 days, so that you can stop it. From ${utcMoment(readyAt)}, and for a week after, it can be finished: that deletes everything stored in your JotDrop Cloud and signs out every device. Notes on your own devices are not touched.\n\nYou did not ask for this? Then someone can read your email. Change your email password before anything else. After that, sign in at app.jotdrop.net and choose "Cancel the request" on the notice about it. A new JotDrop password stops the request too.\n\nIf you did ask, there is nothing to do for now. Come back once the 7 days are over, choose "Forgot password" and "start an empty cloud" again, and it goes through.`];
   if (kind === 'trial-ending') {
     const lines = aboveFreeLines(trial), day = new Date(trial.endsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
     const now = lines.length ? `This is what you use now that goes beyond Free:\n${lines.join('\n')}` : 'Everything you use now also fits in Free: 250 MB, 2 devices, one shared note, one note link and 30 days of history.';
@@ -96,8 +100,8 @@ const FONT = "'Instrument Sans', -apple-system, 'Segoe UI', Roboto, Helvetica, A
 
 /** The same mail dressed in the house style "paper and ink" (Eric, 27 Oct): the code large in an amber box, easy to copy.
  * Tables and inline styles only, since mail apps ignore style sheets; the plain text goes along for apps that show no HTML. */
-export function mailHtml({ kind, code, provider, report, trial, sync }) {
-  const { subject, body } = mailText({ kind, code, provider, report, trial, sync });
+export function mailHtml({ kind, code, provider, report, trial, sync, readyAt }) {
+  const { subject, body } = mailText({ kind, code, provider, report, trial, sync, readyAt });
   const paragraphs = body.split('\n\n');
   const closing = paragraphs.pop();
   const content = paragraphs.map((paragraph) => paragraph === code
@@ -138,9 +142,9 @@ export function createBrevoList({ apiKey, listId, fetcher = globalThis.fetch }) 
 export function createSesMailer({ region, accessKeyId, secretAccessKey, from, fetcher = globalThis.fetch, clock = Date.now }) {
   if (![region, accessKeyId, secretAccessKey, from].every((value) => typeof value === 'string' && value.length > 0) || !/^[a-z]{2}-[a-z]+-\d$/.test(region)) throw new Error('Provide the SES region, access key, secret key and sender address.');
   const url = `https://email.${region}.amazonaws.com/v2/email/outbound-emails`;
-  return async ({ to, kind, code, provider, report, trial, sync }) => {
-    const { subject, body: text } = mailText({ kind, code, provider, report, trial, sync });
-    const html = mailHtml({ kind, code, provider, report, trial, sync });
+  return async ({ to, kind, code, provider, report, trial, sync, readyAt }) => {
+    const { subject, body: text } = mailText({ kind, code, provider, report, trial, sync, readyAt });
+    const html = mailHtml({ kind, code, provider, report, trial, sync, readyAt });
     const body = JSON.stringify({ FromEmailAddress: from, Destination: { ToAddresses: [to] }, Content: { Simple: { Subject: { Data: subject, Charset: 'UTF-8' }, Body: { Text: { Data: text, Charset: 'UTF-8' }, Html: { Data: html, Charset: 'UTF-8' } } } } });
     const headers = signRequest({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-amz-content-sha256': sha256(body) }, body, service: 'ses', region, accessKeyId, secretAccessKey, date: new Date(clock()) });
     const response = await fetcher(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10000) });

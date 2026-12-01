@@ -435,6 +435,8 @@ test('deleting the account removes its pause and promise; starting over takes th
 
   const eve = await account(cloud, 'eve', FOUR);
   setDevicePromise(cloud.dbPath, eve.email, 3);
+  // Nobody used this cloud for a month, so starting over does not wait 7 days.
+  cloud.advance(31 * DAY);
   const started = await cloud.api('/auth/reset/start', { email: eve.email });
   const code = cloud.mails.filter((mail) => mail.to === eve.email && mail.kind === 'reset').at(-1).code;
   const restarted = await cloud.api('/auth/reset/restart', { resetId: started.body.resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 },

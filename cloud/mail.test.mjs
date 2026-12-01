@@ -166,7 +166,8 @@ test('starting over with a new vault key works while Mail to JotDrop is on, and 
   const { address } = await enableMail(client, vaultKey, 'senders');
   await client.call('/mail/senders', 'POST', { senders: [await senderHash('mother@example.test')] });
   assert.equal((await deliver(cloud, address, { v: 1, subject: 'hi' }, [Uint8Array.of(1, 2, 3)], { sender: 'mother@example.test' })).outcome.accept, true);
-  cloud.advance(MINUTE + 1);
+  // Nobody used this cloud for a month, so starting over does not wait 7 days.
+  cloud.advance(31 * DAY);
   const { resetId } = (await cloud.api('/auth/reset/start', { email })).body;
   const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code, newKey = generateVaultKey();
   const restarted = await cloud.api('/auth/reset/restart', { resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New phone', deviceTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 }, wrappedVaultKey: JSON.stringify(await encryptEnvelope(randomToken(), { vaultKey: newKey }, 'jotdrop:wrap:v1')) });
@@ -207,10 +208,16 @@ test('an address that was given up never goes to another account', async (t) => 
   await staysAway(second.address);
   // Starting over with a new vault key.
   const { address } = await enableMail(cy.client, cy.vaultKey);
-  cloud.advance(MINUTE + 1);
-  const { resetId } = (await cloud.api('/auth/reset/start', { email: cy.email })).body;
-  const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code;
-  const restarted = await cloud.api('/auth/reset/restart', { resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New phone', deviceTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 }, wrappedVaultKey: JSON.stringify(await encryptEnvelope(randomToken(), { vaultKey: generateVaultKey() }, 'jotdrop:wrap:v1')) });
+  // Cy's phone used the cloud this week, so starting over is asked first and happens 7 days later (Ben's Plus still runs then).
+  const restart = async () => {
+    cloud.advance(MINUTE + 1);
+    const { resetId } = (await cloud.api('/auth/reset/start', { email: cy.email })).body;
+    const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code;
+    return cloud.api('/auth/reset/restart', { resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New phone', deviceTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 }, wrappedVaultKey: JSON.stringify(await encryptEnvelope(randomToken(), { vaultKey: generateVaultKey() }, 'jotdrop:wrap:v1')) });
+  };
+  assert.equal((await restart()).body.code, 'restart-waiting');
+  cloud.advance(7 * DAY);
+  const restarted = await restart();
   assert.equal(restarted.status, 201, JSON.stringify(restarted.body));
   await staysAway(address);
   // A fresh address still works for anyone.

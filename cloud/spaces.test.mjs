@@ -193,7 +193,7 @@ const id64 = 'a'.repeat(64), other = '12345678-1234-4234-8234-123456789012';
 const refusedInSpace = [
   ['GET', '/account'], ['POST', '/account', {}], ['POST', '/account/totp', {}], ['POST', '/account/totp/enable', {}], ['POST', '/account/totp/disable', {}],
   ['GET', '/account/approvals'], ['POST', `/account/approvals/${other}`, {}], ['DELETE', `/account/approvals/${other}`, {}],
-  ['POST', '/account/password', {}], ['POST', '/account/delete', { confirm: 'DELETE MY CLOUD' }], ['POST', '/recovery', { recoveryTokenHash: id64 }],
+  ['DELETE', '/account/restart'], ['POST', '/account/password', {}], ['POST', '/account/delete', { confirm: 'DELETE MY CLOUD' }], ['POST', '/recovery', { recoveryTokenHash: id64 }],
   ['POST', '/account/trial', {}], ['GET', '/account/roadmap'], ['POST', '/account/roadmap', { itemId: 'mail-in', vote: true }], ['POST', '/account/checkout', { interval: 'month' }], ['GET', '/snapshot?at=2026-11-02T08:00:00Z'],
   ['GET', '/links'], ['POST', '/links', { id: other, days: 7 }], ['DELETE', `/links/${other}`],
   ['GET', '/list-links'], ['POST', '/list-links', { id: other, days: 7 }], ['PUT', `/list-links/${other}`, { baseRevision: 1 }], ['DELETE', `/list-links/${other}`],
@@ -732,7 +732,8 @@ test('starting over with a new vault key leaves every space the same way', async
   const app = await fixture(t);
   const { owner, space, members: [ana] } = await group(app, 'owner', 'ana');
   await owner.files(space).write('notes/a.md', text('a'), 0);
-  app.advance(MINUTE + 1);
+  // Nobody used this cloud for a month, so starting over does not wait 7 days.
+  app.advance(31 * DAY);
   const { resetId } = (await app.api('/auth/reset/start', { email: owner.email })).body;
   const code = app.mails.filter((mail) => mail.kind === 'reset').at(-1).code, token = randomToken();
   const restarted = await app.api('/auth/reset/restart', { resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New', deviceTokenHash: await hashToken(token), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 }, wrappedVaultKey: JSON.stringify(await encryptEnvelope(randomToken(), { vaultKey: generateVaultKey() }, 'jotdrop:wrap:v1')) });

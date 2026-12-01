@@ -118,6 +118,7 @@
         <div id="reset-totp" hidden>
           <label for="reset-totp-code">Code from your authenticator app</label>
           <input id="reset-totp-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+          <label class="check-label"><input id="reset-totp-lost" type="checkbox">I lost my authenticator app too</label>
         </div>
       </div>
       <label for="reset-password">New password (at least 12 characters)</label>
@@ -132,6 +133,11 @@
       <button class="primary" type="submit">Continue</button>
       <div class="access-links"><button data-show="login-form" type="button">Back</button></div>
     </form>
+    <section id="restart-wait" data-access hidden aria-labelledby="restart-wait-title">
+      <h2 id="restart-wait-title">Your request is in</h2>
+      <p id="restart-wait-text" role="status"></p>
+      <div class="access-links"><button data-show="login-form" type="button">Back to log in</button></div>
+    </section>
     <section id="approval-wait" data-access hidden aria-labelledby="approval-wait-title">
       <h2 id="approval-wait-title">Approve on your other device</h2>
       <p>Open JotDrop on your phone or another connected device and approve this request. Only approve if it shows exactly these four words:</p>
@@ -218,6 +224,7 @@
         <div class="timeline-actions"><button id="timeline-restore" class="primary" type="button" hidden>Restore this moment</button><button id="timeline-close" type="button">Back to now</button></div>
       </section>
       <p id="workspace-message" class="message" role="status" aria-live="polite"></p>
+      <div id="restart-notice" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="sync-hold" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="plus-nudge" class="plus-nudge" hidden><p id="plus-reason" role="status"></p><button id="start-trial" class="primary" type="button">Try JotDrop Plus free for 14 days</button><button id="get-plus" class="primary" type="button">Get JotDrop Plus</button><button id="plus-not-now" type="button">Not now</button></div>
       <div id="selection-bar" class="selection-bar" role="toolbar" aria-label="Selected notes" hidden></div>

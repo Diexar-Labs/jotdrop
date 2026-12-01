@@ -14,6 +14,8 @@ export class CloudError extends Error {
   /** A plan limit, such as 'device-limit', 'plus-required' or 'device-paused'. */
   code?: string;
   devices?: unknown;
+  /** With code 'restart-waiting': from when starting over can be finished. */
+  readyAt?: unknown;
 }
 
 export function validateUrl(value: string): string;

@@ -55,10 +55,23 @@ test('a report reads clearly, and what its writer typed cannot pose as our own l
 
 test('every kind of mail the server sends has a text, and codes appear only where they belong', () => {
   for (const kind of ['verify', 'login', 'reset']) assert.match(mailText({ kind, code: '654321' }).body, /654321/);
-  for (const kind of ['signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted']) assert.doesNotMatch(mailText({ kind }).body, /\d{6}/);
+  for (const kind of ['signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted', 'restart-requested']) assert.doesNotMatch(mailText({ kind, readyAt: '2026-12-08T14:30:00.000Z' }).body, /\d{6}/);
   assert.throws(() => mailText({ kind: 'unknown' }), /Unknown mail kind/);
   // Public text: no em dashes.
-  for (const kind of ['verify', 'login', 'reset', 'signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted']) assert.doesNotMatch(JSON.stringify(mailText({ kind, code: '1' })), /\u2014/);
+  for (const kind of ['verify', 'login', 'reset', 'signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted', 'restart-requested']) assert.doesNotMatch(JSON.stringify(mailText({ kind, code: '1', readyAt: '2026-12-08T14:30:00.000Z' })), /\u2014/);
+});
+
+test('the mail about a start-over that waits names its moment, also through the SES mailer', async () => {
+  const mail = { kind: 'restart-requested', readyAt: '2026-12-08T14:30:00.000Z' };
+  assert.match(mailText(mail).body, /From 8 December 2026 at 14:30 UTC, and for a week after/);
+  assert.match(mailText(mail).body, /"Cancel the request"/);
+  assert.doesNotMatch(mailHtml(mail), /font-size:38px/);
+  const sent = [];
+  const mailer = createSesMailer({ region: 'eu-central-1', accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret', from: 'noreply@jotdrop.net',
+    fetcher: async (url, options) => { sent.push(JSON.parse(options.body)); return new Response('{}', { status: 200 }); } });
+  await mailer({ to: 'person@example.com', ...mail });
+  assert.match(sent[0].Content.Simple.Body.Text.Data, /8 December 2026 at 14:30 UTC/);
+  assert.match(sent[0].Content.Simple.Body.Html.Data, /8 December 2026 at 14:30 UTC/);
 });
 
 test('each mail also goes as HTML in the house style, the code large in its own box (Eric, 27 Oct)', async () => {
