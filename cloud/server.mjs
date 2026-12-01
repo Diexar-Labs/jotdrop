@@ -44,6 +44,9 @@ const LOCK_TIME = 15 * 60 * 1000;
 const CODE_LOCK_TIME = 24 * 60 * 60 * 1000;
 const APPROVAL_LIFETIME = 10 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
+// After starting over: for 7 days no new device can be approved, and for 30 days the email code alone can start over again.
+const APPROVALS_PAUSED_AFTER_RESTART = 7 * DAY;
+const RESTART_TAKEBACK = 30 * DAY;
 // JotDrop Plus: the free plan keeps 30 days of open history; after Plus ends, 90 more days stay open.
 const FREE_HISTORY = 30 * DAY;
 const PLUS_GRACE = 90 * DAY;
@@ -363,6 +366,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (!all('PRAGMA table_info(signups)').some((column) => column.name === 'newsletter')) db.exec('ALTER TABLE signups ADD COLUMN newsletter INTEGER NOT NULL DEFAULT 0;');
       // Which JotDrop app and version a device runs, from its X-JotDrop-Client header; NULL for an app from before that header.
       if (!all('PRAGMA table_info(devices)').some((column) => column.name === 'app')) db.exec('ALTER TABLE devices ADD COLUMN app TEXT; ALTER TABLE devices ADD COLUMN appVersion TEXT;');
+      // When the account last started over with an empty cloud (0: never); an older server ignores the column.
+      if (!all('PRAGMA table_info(accounts)').some((column) => column.name === 'restartedAt')) db.exec('ALTER TABLE accounts ADD COLUMN restartedAt INTEGER NOT NULL DEFAULT 0;');
       // A trial that runs: when its 14 days end, and `mail` 1 = "ends in 3 days" sent, 2 = "ended" sent or not needed.
       // Its own table, so `plans` keeps three columns for an older server after a rollback.
       db.exec('CREATE TABLE IF NOT EXISTS trials(vaultId TEXT PRIMARY KEY, trialUntil INTEGER NOT NULL, mail INTEGER NOT NULL DEFAULT 0);');
@@ -918,6 +923,13 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     if (one('SELECT 1 FROM identities WHERE provider=? AND subject=?', ticket.provider, ticket.subject)) return;
     run('INSERT INTO identities VALUES(?,?,?,?)', ticket.provider, ticket.subject, account.id, new Date(clock()).toISOString());
     sendMailLater({ to: account.email, kind: 'provider-linked', provider: providers[ticket.provider].name });
+  }
+  // For 7 days after starting over no new device can be approved. The request would reach the device of whoever started over;
+  // if that was someone who reads the owner's mail, approving would give the owner's new device their key, and its notes would follow.
+  function refuseApprovalAfterRestart(account) {
+    if (account.restartedAt + APPROVALS_PAUSED_AFTER_RESTART <= clock()) return;
+    const day = new Date(account.restartedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    fail(409, `This account's cloud was started over on ${day}, so for 7 days no new device can be approved. If you did that, sign in with your new password or your recovery code. If you did not, someone can read your email: change your email password first, then choose "Forgot password" and "I lost both: start an empty cloud".`, { code: 'cloud-restarted' });
   }
   const totpAad = (accountId) => Buffer.from(`jotdrop:totp:v1:${accountId}`);
   function sealTotp(secret, accountId) {
@@ -2254,12 +2266,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const value = await body(req, MAX_METADATA_BODY);
         requireValue(validId(value.resetId) && validToken(value.recoveryToken), 'Invalid reset request');
         const next = await newDeviceCredentials(value);
+        let email;
         reply(201, redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, emailCode(`reset:${value.resetId}`, value.code), (reset) => {
-          const account = one('SELECT a.id,a.vaultId,v.recoveryHash FROM accounts a JOIN vaults v ON v.id=a.vaultId WHERE a.id=?', reset.accountId);
+          const account = one('SELECT a.id,a.vaultId,a.email,v.recoveryHash FROM accounts a JOIN vaults v ON v.id=a.vaultId WHERE a.id=?', reset.accountId);
           if (!equal(hash(value.recoveryToken), account.recoveryHash)) fail(401, 'Invalid recovery code');
           setCredentials(account.id, next);
+          email = account.email;
           return addDevice(account.vaultId, value.deviceName, value.deviceTokenHash, value.replaceDeviceId);
-        })); return;
+        }));
+        // Mails go only once the change is saved: a mail queued inside a transaction would still go if it rolled back.
+        sendMailLater({ to: email, kind: 'password-changed' }); return;
       }
       if (method === 'POST' && route === '/auth/reset/approval') {
         requireAccounts();
@@ -2267,6 +2283,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const value = await body(req, MAX_METADATA_BODY);
         requireValue(validId(value.resetId) && validHash(value.claimTokenHash) && typeof value.publicKey === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value.publicKey), 'Invalid approval request');
         reply(201, redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, emailCode(`reset:${value.resetId}`, value.code), (reset) => {
+          // Refused after the code was checked, so the answer never tells a stranger anything; the code stays valid.
+          refuseApprovalAfterRestart(one('SELECT restartedAt FROM accounts WHERE id=?', reset.accountId));
           const approvalId = randomUUID(), expiresAt = clock() + APPROVAL_LIFETIME;
           run('DELETE FROM device_approvals WHERE expiresAt<=?', clock());
           run('INSERT INTO device_approvals VALUES(?,?,?,?,NULL,?)', approvalId, reset.accountId, value.publicKey, value.claimTokenHash, expiresAt);
@@ -2286,12 +2304,15 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         // Without new password fields (sign-in with Google or GitHub) the password stays as it is.
         const next = value.authKey === undefined ? null : await newDeviceCredentials(value);
         if (!next) { deviceName(value.deviceName); requireValue(validHash(value.deviceTokenHash), 'Invalid token hash'); }
+        let email;
         reply(201, transaction(() => {
           if (run('DELETE FROM device_approvals WHERE id=? AND envelope IS NOT NULL', request.id).changes !== 1) fail(401, 'Invalid or expired approval');
-          const account = one('SELECT id,vaultId FROM accounts WHERE id=?', request.accountId);
+          const account = one('SELECT id,vaultId,email FROM accounts WHERE id=?', request.accountId);
           if (next) setCredentials(account.id, next);
+          email = account.email;
           return addDevice(account.vaultId, value.deviceName, value.deviceTokenHash, value.replaceDeviceId);
-        })); return;
+        }));
+        if (next) sendMailLater({ to: email, kind: 'password-changed' }); return;
       }
       if (method === 'POST' && route === '/auth/reset/restart') {
         requireAccounts();
@@ -2299,8 +2320,25 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const value = await body(req, MAX_METADATA_BODY);
         requireValue(validId(value.resetId) && validHash(value.recoveryTokenHash) && value.confirm === 'DELETE CLOUD DATA', 'Confirm deleting the cloud data');
         const next = await newDeviceCredentials(value);
-        reply(201, redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, emailCode(`reset:${value.resetId}`, value.code), (reset) => {
-          const account = one('SELECT id,vaultId FROM accounts WHERE id=?', reset.accountId), vaultId = randomUUID();
+        // With `totp` the authenticator code must be right too; a wrong one counts as a wrong email code.
+        let step = 0, email;
+        const codeMatches = emailCode(`reset:${value.resetId}`, value.code);
+        reply(201, redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, (reset) => {
+          if (!codeMatches(reset)) return false;
+          if (value.totp === undefined) return true;
+          const account = one('SELECT * FROM accounts WHERE id=?', reset.accountId);
+          return (step = totpStep(account, account.totpSecret, value.totp)) > 0;
+        }, (reset) => {
+          const account = one('SELECT id,vaultId,email,totpSecret,restartedAt FROM accounts WHERE id=?', reset.accountId), vaultId = randomUUID();
+          // An authenticator guards starting over too. Not in the 30 days after the last start-over: whoever started over then,
+          // with only the mail, could otherwise turn on an authenticator of their own and keep the owner out for good.
+          // Failing here rolls back, so the email code stays valid for a second try with the authenticator code.
+          if (account.totpSecret && !step && account.restartedAt + RESTART_TAKEBACK <= clock()) fail(409, 'This account is protected by an authenticator app. Enter its code to start over (no field for it here? Use the web app at app.jotdrop.net). Lost it too? Write to hello@jotdrop.net.', { code: 'authenticator-required' });
+          if (step) run('UPDATE accounts SET totpLastStep=? WHERE id=?', step, account.id);
+          run('UPDATE accounts SET restartedAt=? WHERE id=?', clock(), account.id);
+          // Sign-in with Google or GitHub goes too: a link someone else once made must not outlive the old cloud.
+          run('DELETE FROM identities WHERE accountId=?', account.id);
+          email = account.email;
           // The vault key changes, so the wrapped space keys can no longer be opened.
           leaveAllSpaces(account);
           run('INSERT INTO vaults VALUES(?,?,?)', vaultId, value.recoveryTokenHash, 'account');
@@ -2319,7 +2357,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'ai_keys', 'ai_key_times', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'sync_pauses', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, account.vaultId);
           run('DELETE FROM vaults WHERE id=?', account.vaultId);
           return addDevice(vaultId, value.deviceName, value.deviceTokenHash);
-        })); return;
+        }));
+        sendMailLater({ to: email, kind: 'cloud-restarted' }); return;
       }
       if (method === 'GET' && route === '/auth/providers') { reply(200, { providers: Object.keys(providers), googleClientId: providers.google?.clientId ?? null, turnstileSiteKey: turnstile?.siteKey ?? null }); return; }
       const oauthRoute = /^\/auth\/oauth\/([a-z]{1,20})\/(start|callback)$/.exec(route);
@@ -2402,6 +2441,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         requireValue(validHash(value.claimTokenHash) && typeof value.publicKey === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value.publicKey), 'Invalid approval request');
         reply(201, transaction(() => {
           const ticket = oauthTicket(value), account = oauthAccount(ticket) ?? fail(404, 'No account for this sign-in. Create one first.');
+          // Before linking: a link made now would outlive the refusal, and its mail would go out for nothing.
+          refuseApprovalAfterRestart(account);
           run('DELETE FROM oauth_tickets WHERE id=?', ticket.id);
           linkIdentity(ticket, account);
           const approvalId = randomUUID(), expiresAt = clock() + APPROVAL_LIFETIME;
@@ -2526,6 +2567,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const account = accountFor(vaultId);
         await requirePassword(account, value.currentAuthKey);
         run('UPDATE accounts SET totpSecret=NULL,totpPending=NULL WHERE id=?', account.id);
+        sendMailLater({ to: account.email, kind: 'authenticator-off' });
         reply(200, { ok: true }); return;
       }
       if (route === '/account/approvals' && method === 'GET') {
@@ -2575,6 +2617,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
             run('DELETE FROM page_sessions WHERE vaultId=? AND deviceId<>?', vaultId, deviceId);
           }
         });
+        sendMailLater({ to: account.email, kind: 'password-changed' });
         reply(200, { ok: true }); return;
       }
       // Deletes the whole cloud and its account; the notes on the person's own devices stay. A running subscription is

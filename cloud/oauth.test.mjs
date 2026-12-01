@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createCloudServer } from './server.mjs';
-import { approveDevice, availableProviders, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, providerApproval, providerRecover, providerSignUp, providerTicket, resetWithRecoveryCode, signUp, startProviderSignIn, startReset, listApprovals, accountInfo, changePassword } from './shared/account.mjs';
+import { approveDevice, availableProviders, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, providerApproval, providerRecover, providerSignUp, providerTicket, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset, listApprovals, accountInfo, changePassword } from './shared/account.mjs';
 import { randomToken } from './shared/crypto.mjs';
 
 const text = (value) => new TextEncoder().encode(value);
@@ -196,4 +196,28 @@ test("Android's own account picker: a Google ID token for this server becomes a 
   assert.deepEqual([info.provider, info.email, info.account], ['google', 'ann@example.com', false]);
   const { client } = await providerSignUp(info, { deviceName: 'Phone' });
   assert.deepEqual(await accountInfo(client), { email: 'ann@example.com', totp: false, password: false, providers: ['google'] });
+});
+
+test('starting over unlinks Google and GitHub, and for 7 days a provider sign-in cannot ask for an approval', async (t) => {
+  const cloud = await fixture(t);
+  const first = await cloud.signIn('google', 'ann');
+  const { client: laptop } = await providerSignUp(await providerTicket({ url: cloud.url, ...first }), { deviceName: 'Laptop' });
+  assert.deepEqual((await accountInfo(laptop)).providers, ['google']);
+  // Someone who reads Ann's mail starts over: Google no longer opens the account.
+  const reset = await startReset({ url: cloud.url, email: 'ann@example.com' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code;
+  const { client: theirs } = await startOver(reset, { code, newPassword: 'their own long password', deviceName: 'Theirs' });
+  assert.deepEqual((await accountInfo(theirs)).providers, []);
+  // Ann signs in with Google again: no request reaches their device, and nothing is linked or mailed.
+  const again = await cloud.signIn('google', 'ann');
+  await assert.rejects(providerApproval(await providerTicket({ url: cloud.url, ...again })), (error) => error.code === 'cloud-restarted');
+  assert.deepEqual(await listApprovals(theirs), []);
+  assert.deepEqual((await accountInfo(theirs)).providers, []);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cloud.mails.filter((mail) => mail.kind === 'provider-linked').length, 0);
+  cloud.advance(7 * 24 * 60 * 60 * 1000);
+  const later = await cloud.signIn('google', 'ann');
+  await providerApproval(await providerTicket({ url: cloud.url, ...later }));
+  assert.equal((await listApprovals(theirs)).length, 1);
 });

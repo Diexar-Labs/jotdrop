@@ -55,10 +55,10 @@ test('a report reads clearly, and what its writer typed cannot pose as our own l
 
 test('every kind of mail the server sends has a text, and codes appear only where they belong', () => {
   for (const kind of ['verify', 'login', 'reset']) assert.match(mailText({ kind, code: '654321' }).body, /654321/);
-  for (const kind of ['signup-exists', 'recovery-changed']) assert.doesNotMatch(mailText({ kind }).body, /\d{6}/);
+  for (const kind of ['signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted']) assert.doesNotMatch(mailText({ kind }).body, /\d{6}/);
   assert.throws(() => mailText({ kind: 'unknown' }), /Unknown mail kind/);
   // Public text: no em dashes.
-  for (const kind of ['verify', 'login', 'reset', 'signup-exists', 'recovery-changed']) assert.doesNotMatch(JSON.stringify(mailText({ kind, code: '1' })), /\u2014/);
+  for (const kind of ['verify', 'login', 'reset', 'signup-exists', 'recovery-changed', 'password-changed', 'authenticator-off', 'cloud-restarted']) assert.doesNotMatch(JSON.stringify(mailText({ kind, code: '1' })), /\u2014/);
 });
 
 test('each mail also goes as HTML in the house style, the code large in its own box (Eric, 27 Oct)', async () => {
@@ -69,6 +69,7 @@ test('each mail also goes as HTML in the house style, the code large in its own 
   assert.match(html, /The code works for 15 minutes/);
   // A mail without a code has no code box, and text is escaped.
   assert.doesNotMatch(mailHtml({ kind: 'signup-exists' }), /font-size:38px/);
+  for (const kind of ['password-changed', 'authenticator-off', 'cloud-restarted']) assert.doesNotMatch(mailHtml({ kind }), /font-size:38px/);
   assert.match(mailHtml({ kind: 'provider-linked', provider: '<b>Google</b>' }), /&#60;b&#62;Google/);
   assert.doesNotMatch(mailHtml({ kind: 'reset', code: '1' }), /—/);
   const sent = [];

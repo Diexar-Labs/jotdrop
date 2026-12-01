@@ -3279,6 +3279,8 @@ accessForm('code-form', async () => {
 });
 accessForm('forgot-form', async () => {
   reset = await startReset({ url: location.origin, email: $('forgot-email').value.trim() });
+  $('reset-totp').hidden = true;
+  $('reset-totp-code').value = '';
   showAccess('reset-form');
   $('access-message').textContent = 'If this address has an account, we emailed it a code.';
 });
@@ -3296,8 +3298,14 @@ accessForm('reset-form', async () => {
     await withDeviceChoice(async (replaceDeviceId) => finishAccess(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, replaceDeviceId }), { password: newPassword, remember }));
   } else if (resetRoute() === 'restart') {
     if (!$('reset-restart-confirm').checked) throw new Error('Tick the box to confirm deleting the old cloud data.');
-    const { client: connected, recoveryCode } = await startOver(reset, { ...options, code });
-    await finishAccess(connected, { password: newPassword, remember, recoveryCode });
+    const totp = $('reset-totp').hidden ? undefined : $('reset-totp-code').value.trim();
+    let started;
+    try { started = await startOver(reset, { ...options, code, totp }); } catch (error) {
+      // With an authenticator the server asks for its code first; the email code stays valid, so the same form goes again.
+      if (error?.code === 'authenticator-required' && $('reset-totp').hidden) { $('reset-totp').hidden = false; $('reset-totp-code').focus(); }
+      throw error;
+    }
+    await finishAccess(started.client, { password: newPassword, remember, recoveryCode: started.recoveryCode });
   } else {
     const pending = await requestApproval(reset, code);
     waitForApproval(pending, (approved, replaceDeviceId) => completeApproval(approved, { ...options, replaceDeviceId }), { password: newPassword, remember }, 'Approved. Setting your new password...');
