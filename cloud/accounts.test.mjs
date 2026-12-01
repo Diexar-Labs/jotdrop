@@ -154,6 +154,21 @@ test('ten wrong passwords lock the account for fifteen minutes', async (t) => {
   assert.ok((await logIn(app, 'lock@example.com')) instanceof CloudClient);
 });
 
+test('wrong passwords behind a device token count toward the same lock', async (t) => {
+  const app = await fixture(t);
+  const phone = await signUp(app, 'token@example.com');
+  const next = await credentials('a brand new passphrase', phone.credentials.vaultKey);
+  for (let attempt = 0; attempt < 10; attempt++) assert.equal((await app.api('/account/password', { currentAuthKey: randomToken(), ...next }, deviceHeaders(phone))).status, 401);
+  // Past the per-minute limit: what answers now is the account lock, also for the right password and for signing in.
+  app.advance(61 * 1000);
+  const { kdf } = (await app.api('/auth/prelogin', { email: 'token@example.com' })).body;
+  const right = { currentAuthKey: derive(PASSWORD, kdf).authKey, ...next };
+  assert.equal((await app.api('/account/password', right, deviceHeaders(phone))).status, 429);
+  assert.equal((await logIn(app, 'token@example.com')).status, 429);
+  app.advance(15 * 60 * 1000);
+  assert.equal((await app.api('/account/password', right, deviceHeaders(phone))).status, 200);
+});
+
 test('changing the password keeps the vault key and can sign out other devices', async (t) => {
   const app = await fixture(t);
   const phone = await signUp(app, 'change@example.com');

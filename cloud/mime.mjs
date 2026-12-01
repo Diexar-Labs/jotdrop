@@ -55,9 +55,10 @@ function parseParams(value = '') {
   const [type, ...rest] = value.split(';');
   const params = {}, extended = {};
   for (const part of rest) {
-    const match = /^\s*([^=\s]+)\s*=\s*(.*?)\s*$/.exec(part);
-    if (!match) continue;
-    const raw = match[2].replace(/^"(.*)"$/s, '$1');
+    // Trimmed in code: `\s*(.*?)\s*$` backtracks quadratically on a long run of spaces before a lone CR.
+    const match = /^\s*([^=\s]+)\s*=(.*)$/s.exec(part), value = match?.[2].trim();
+    if (!match || !/^.*$/.test(value)) continue;
+    const raw = value.replace(/^"(.*)"$/s, '$1');
     const star = /^([^*]+)\*(\d+)?(\*)?$/.exec(match[1]);
     if (!star) { params[match[1].toLowerCase()] ??= raw; continue; }
     const name = star[1].toLowerCase();
@@ -84,16 +85,38 @@ function decodeBody(bytes, encoding) {
   return bytes;
 }
 
+// The HTML steps below do what `<(script|style|head)\b[\s\S]*?<\/\1\s*>`, `<!--[\s\S]*?-->`, `<li\b[^>]*>` and
+// `<[^>]+>` did, in one pass each: those regexes searched the rest of the mail again for every opener without an
+// end, so a mail full of `<` took hours. A search for an end that failed is never repeated.
+
+/** Each `opener` up to the first match of `closer` after it becomes `replacement`; an opener with no end stays. */
+function replaceSpans(html, opener, closer, replacement) {
+  let out = '', from = 0, match;
+  const missing = new Set();
+  while ((match = opener.exec(html))) {
+    const end = closer(match);
+    if (missing.has(end.source)) continue;
+    end.lastIndex = opener.lastIndex;
+    const found = end.exec(html);
+    if (!found) { missing.add(end.source); continue; }
+    out += html.slice(from, match.index) + replacement;
+    from = opener.lastIndex = found.index + found[0].length;
+  }
+  return out + html.slice(from);
+}
+const endOf = (name) => new RegExp(`<\\/${name}\\s*>`, 'gi');
+const tagEnd = () => />/g;
+
 /** Just enough HTML to read a mail that has no plain-text part. Never rendered: notes are plain text. */
 export function htmlToText(html) {
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', mdash: ' - ', ndash: '-', hellip: '...', copy: '(c)' };
-  return html
-    .replace(/<(script|style|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+  let text = replaceSpans(html, /<(script|style|head)\b/gi, (match) => endOf(match[1].toLowerCase()), ' ');
+  text = replaceSpans(text, /<!--/g, () => /-->/g, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|pre|table)\s*>/gi, '\n')
-    .replace(/<li\b[^>]*>/gi, '- ')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|pre|table)\s*>/gi, '\n');
+  text = replaceSpans(text, /<li\b/gi, tagEnd, '- ');
+  // `<[^>]+>`: at least one character between `<` and `>`.
+  return replaceSpans(text, /<(?!>)/g, tagEnd, '')
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
     .replace(/&([a-z]+);/gi, (_, name) => entities[name.toLowerCase()] ?? ' ')

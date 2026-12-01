@@ -280,3 +280,54 @@ test('a version another device moved first is skipped, not an error', async (t) 
   assert.equal((await client.status()).pieces.legacy, 0);
   assert.deepEqual((await client.read(saved.id)).file.bytes, bytes);
 });
+
+const retiredBytes = (app) => {
+  const db = new DatabaseSync(app.dbPath, { readOnly: true });
+  try { return db.prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM retired_envelopes').get().bytes; } finally { db.close(); }
+};
+// A hand-made conversion: any envelope, pointing at a piece the cloud already has.
+async function convertTo(client, note, content, piece) {
+  const { vaultKey, vaultId } = client.credentials;
+  const from = await sha256Hex(text((await client.readManifest(note.id)).envelope));
+  const envelope = JSON.stringify(await encryptEnvelope(vaultKey, content, `jotdrop:object:v1:${vaultId}:${note.id}`));
+  return client.call(`/objects/${note.id}/convert`, 'POST', { from, envelope, chunks: [piece] });
+}
+
+test('a conversion cannot bring a large envelope past the storage limit', async (t) => {
+  const { client } = await fixture(t, { quotaBytes: 3 * MiB });
+  const file = await client.write('attachments/piece.bin', new Uint8Array(randomBytes(1.5 * MiB)), 0);
+  const piece = (await client.readManifest(file.id)).manifest.pieces[0].name;
+  const note = await writeLegacy(client, 'notes/t.md', text('t'), 0);
+  await assert.rejects(convertTo(client, note, { path: 'notes/t.md', content: bytesToBase64(randomBytes(2 * MiB)) }, piece), (error) => error.status === 400 || error.status === 507);
+  const status = await client.status();
+  assert.ok(status.usedBytes <= 3 * MiB, `used ${status.usedBytes}`);
+  assert.equal(new TextDecoder().decode((await client.read(note.id)).file.bytes), 't');
+});
+
+test('a conversion that makes a version larger has to fit', async (t) => {
+  const { client } = await fixture(t, { quotaBytes: 140 * 1024 });
+  const file = await client.write('attachments/piece.bin', new Uint8Array(randomBytes(100 * 1024)), 0);
+  const piece = (await client.readManifest(file.id)).manifest.pieces[0].name;
+  const note = await writeLegacy(client, 'notes/t.md', text('t'), 0);
+  // About 54 KB: under the manifest cap, over the room that is left.
+  await assert.rejects(convertTo(client, note, { path: 'notes/t.md', padding: bytesToBase64(randomBytes(30 * 1024)) }, piece), (error) => error.status === 507);
+  assert.ok((await client.status()).usedBytes <= 140 * 1024);
+});
+
+test('envelopes set aside by conversions stay within the storage limit, and the hourly sweep clears them', async (t) => {
+  const { app, client, advance } = await fixture(t, { quotaBytes: 4 * MiB, sweepEvery: 20 });
+  const file = await client.write('attachments/piece.bin', new Uint8Array(randomBytes(100 * 1024)), 0);
+  const piece = (await client.readManifest(file.id)).manifest.pieces[0].name;
+  const results = [];
+  for (let index = 0; index < 3; index++) {
+    const path = `notes/n${index}.md`, note = await writeLegacy(client, path, new Uint8Array(randomBytes(MiB)), 0);
+    results.push(await convertTo(client, note, { v: 2, path, size: 1, hash: '0'.repeat(64) }, piece).then(() => 200, (error) => error.status));
+  }
+  // Each 1 MB file was a 1.8 MB envelope: two fit beside a 4 MB limit, the third does not.
+  assert.deepEqual(results, [200, 200, 507]);
+  assert.ok(retiredBytes(app) <= 4 * MiB, `retired ${retiredBytes(app)}`);
+  // A cloud that writes nothing more still loses them after seven days.
+  advance(7 * 24 * 60 * 60 * 1000 + 1);
+  for (let tries = 0; retired(app) && tries < 100; tries++) await new Promise((done) => setTimeout(done, 20));
+  assert.equal(retired(app), 0);
+});
