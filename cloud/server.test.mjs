@@ -833,6 +833,70 @@ test('auth and metadata routes bound request bodies separately from encrypted fi
   assert.equal((await client.read(saved.id)).deleted, false);
 });
 
+/** A request whose body never finishes: it holds its slot until the server lets go. */
+function slowRequest(t, app, path, headers = {}) {
+  let pending;
+  const status = new Promise((done, reject) => {
+    pending = request(`${app.url}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': 1000, ...headers } }, (res) => { res.resume(); done(res.statusCode); });
+    pending.on('error', reject);
+    pending.write('{');
+  });
+  status.catch(() => {});
+  t.after(() => pending.destroy());
+  return { status, closed: new Promise((done) => pending.on('close', done)) };
+}
+
+test('one visitor behind the proxy cannot take every request slot', { timeout: 5000 }, async (t) => {
+  let observe;
+  const app = await fixture(t, { maxConcurrentRequests: 4, publicOrigin: 'https://app.example.test', clock: () => { observe?.(); return Date.now(); } });
+  const from = (ip) => ({ Host: 'app.example.test', 'X-JotDrop-Client-IP': ip });
+  // Admitted requests reach the rate limit, which reads the clock.
+  const admitted = () => new Promise((done) => { observe = done; });
+  for (let index = 0; index < 3; index++) {
+    const seen = admitted();
+    slowRequest(t, app, '/api/v1/recover', from('203.0.113.1'));
+    await seen;
+  }
+  const fourth = slowRequest(t, app, '/api/v1/recover', from('203.0.113.1'));
+  assert.equal(await Promise.race([fourth.status, admitted().then(() => 'admitted')]), 503);
+  observe = undefined;
+  const other = await new Promise((done, reject) => request(`${app.url}/api/v1/status`, { headers: from('198.51.100.2') }, (res) => { res.resume(); done(res.statusCode); }).on('error', reject).end());
+  assert.equal(other, 401);
+});
+
+test('an IPv6 visitor counts as its whole /64', { timeout: 5000 }, async (t) => {
+  let observe;
+  const app = await fixture(t, { maxConcurrentRequests: 2, publicOrigin: 'https://app.example.test', clock: () => { observe?.(); return Date.now(); } });
+  const from = (ip) => ({ Host: 'app.example.test', 'X-JotDrop-Client-IP': ip });
+  const seen = new Promise((done) => { observe = done; });
+  slowRequest(t, app, '/api/v1/recover', from('2001:db8:0:5::1'));
+  await seen;
+  observe = undefined;
+  assert.equal(await slowRequest(t, app, '/api/v1/recover', from('2001:0db8:0000:0005:ffff::2')).status, 503);
+  const other = await new Promise((done, reject) => request(`${app.url}/api/v1/status`, { headers: from('2001:db8:0:6::1') }, (res) => { res.resume(); done(res.statusCode); }).on('error', reject).end());
+  assert.equal(other, 401);
+});
+
+test('a connection that sends and reads nothing gives its slot back', { timeout: 5000 }, async (t) => {
+  const app = await fixture(t, { maxConcurrentRequests: 1, idleTimeout: 200 });
+  const stalled = slowRequest(t, app, '/api/v1/recover');
+  await stalled.closed;
+  assert.notEqual((await fetch(`${app.url}/api/v1/status`)).status, 503);
+});
+
+test('the small web app files do not take request slots, the large OCR files do', { timeout: 5000 }, async (t) => {
+  let observe;
+  const app = await fixture(t, { maxConcurrentRequests: 1, clock: () => { observe?.(); return Date.now(); } });
+  const seen = new Promise((done) => { observe = done; });
+  slowRequest(t, app, '/api/v1/recover');
+  await seen;
+  observe = undefined;
+  assert.equal((await fetch(`${app.url}/app.js`)).status, 200);
+  const large = await fetch(`${app.url}/ocr/eng.traineddata.gz`);
+  await large.arrayBuffer();
+  assert.equal(large.status, 503);
+});
+
 test('concurrent request admission bounds slow uploads across vaults and never commits rejected writes', { timeout: 5000 }, async (t) => {
   let observe;
   const app = await fixture(t, { maxConcurrentRequests: 2, enrollmentLimit: 2, clock: () => { observe?.(); return Date.now(); } });

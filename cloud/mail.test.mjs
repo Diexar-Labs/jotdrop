@@ -179,6 +179,44 @@ test('starting over with a new vault key works while Mail to JotDrop is on, and 
   db.close();
 });
 
+/** Registers an address someone already knows, as a modified client could. */
+async function claimAddress(client, vaultKey, address) {
+  const pair = await mailKeyPair(vaultKey);
+  const envelope = JSON.stringify(await encryptEnvelope(vaultKey, { address }, 'jotdrop:mail-address:v1'));
+  return client.call('/mail', 'POST', { action: 'enable', publicKey: pair.publicKey, addressHash: await addressHash(address), addressEnvelope: envelope });
+}
+
+test('an address that was given up never goes to another account', async (t) => {
+  const cloud = await fixture(t);
+  const ana = await signUp(cloud, 'ana'), ben = await signUp(cloud, 'ben'), cy = await signUp(cloud, 'cy');
+  const staysAway = async (address) => {
+    await assert.rejects(claimAddress(ben.client, ben.vaultKey, address), (error) => error.status === 409);
+    assert.deepEqual((await cloud.mailin('/mailin/rcpt', { addressHash: await addressHash(address) })).body, { accept: false, code: 'unknown' });
+  };
+  // "New address": the old one is gone for good, not free for the next account.
+  const first = await enableMail(ana.client, ana.vaultKey);
+  const second = await enableMail(ana.client, ana.vaultKey);
+  await staysAway(first.address);
+  // Turned off: still nobody else's, and the owner can turn the same address on again.
+  await ana.client.call('/mail', 'DELETE', {});
+  await staysAway(second.address);
+  await claimAddress(ana.client, ana.vaultKey, second.address);
+  assert.equal((await cloud.mailin('/mailin/rcpt', { addressHash: await addressHash(second.address) })).body.accept, true);
+  // The account deleted.
+  await ana.client.call('/account/delete', 'POST', { confirm: 'DELETE MY CLOUD', currentAuthKey: ana.authKey });
+  await staysAway(second.address);
+  // Starting over with a new vault key.
+  const { address } = await enableMail(cy.client, cy.vaultKey);
+  cloud.advance(MINUTE + 1);
+  const { resetId } = (await cloud.api('/auth/reset/start', { email: cy.email })).body;
+  const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code;
+  const restarted = await cloud.api('/auth/reset/restart', { resetId, code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New phone', deviceTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: { salt: b64(randomBytes(16)), memory: 65536, passes: 3, parallelism: 1 }, wrappedVaultKey: JSON.stringify(await encryptEnvelope(randomToken(), { vaultKey: generateVaultKey() }, 'jotdrop:wrap:v1')) });
+  assert.equal(restarted.status, 201, JSON.stringify(restarted.body));
+  await staysAway(address);
+  // A fresh address still works for anyone.
+  assert.equal((await enableMail(ben.client, ben.vaultKey)).address.endsWith(DOMAIN), true);
+});
+
 test('a server without mail settings says so and serves no mailin routes', async (t) => {
   const cloud = await fixture(t, { mailDomain: undefined, mailinToken: undefined });
   const { client, vaultKey } = await signUp(cloud, 'fem');

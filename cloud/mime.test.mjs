@@ -98,3 +98,27 @@ test('a mail with only LF line endings parses the same', () => {
   assert.equal(payload.text, 'De bon zit erbij.');
   assert.equal(new TextDecoder().decode(parts[0]), '%PDF-1.4 fake receipt for the desk lamp');
 });
+
+test('hostile HTML and parameters cannot stall the parser', () => {
+  // Before, each of these took seconds (and a 20 MB mail hours), with mail-in waiting for everyone.
+  const bodies = ['<'.repeat(8e4), '<head '.repeat(3e4), '<!--'.repeat(3e4), '<li'.repeat(3e4), '<script>'.repeat(3e4), `<p>${'<br'.repeat(3e4)}`];
+  for (const body of bodies) {
+    const started = performance.now();
+    parseMail(Buffer.from(`Content-Type: text/html\r\n\r\n${body}`, 'latin1'));
+    assert.ok(performance.now() - started < 1000, `${body.slice(0, 8)}: ${Math.round(performance.now() - started)} ms`);
+  }
+  const started = performance.now();
+  parseMail(Buffer.from(`Content-Type: text/plain; a=x${' '.repeat(6e4)}\ry\r\n\r\nhi`, 'latin1'));
+  assert.ok(performance.now() - started < 1000, `parameter: ${Math.round(performance.now() - started)} ms`);
+});
+
+test('HTML without closing tags keeps its text, as before', () => {
+  // HTML may leave out </head>: the text after it stays.
+  assert.equal(htmlToText('<html><head><title>T</title><body><p>Hi <b>there</b></p><li>one<li>two'), 'THi there\n- one- two');
+  assert.equal(htmlToText('<style>p{}</style>a<!-- x -->b<!-- open c'), 'a b<!-- open c');
+  assert.equal(htmlToText('a <> b < c'), 'a <> b < c');
+  assert.equal(htmlToText('<SCRIPT>x</script >y<head>z'), 'yz');
+  assert.equal(htmlToText('<li class="a"\n>k</li><br/>m &amp; &#x41;'), '- k\n\nm & A');
+  const { attachments } = parseMail(Buffer.from('Content-Type: text/plain; charset = "utf-8" ; name=a\r\nContent-Disposition: attachment; filename="b.txt"   \r\n\r\nhi', 'latin1')).payload;
+  assert.deepEqual(attachments, [{ name: 'b.txt', type: 'text/plain', size: 2 }]);
+});

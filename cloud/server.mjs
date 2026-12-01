@@ -31,6 +31,8 @@ const TRANSFER_CHUNK_BYTES = 64 * 1024;
 // v2 objects: encrypted pieces of up to 1 MiB of file plus a 28-byte IV and tag.
 const PIECE_BYTES = 1024 * 1024;
 const MAX_PIECES = 200;
+// A manifest of pieces: a path of at most 512 characters and 200 piece names and sizes, about 27 KB once encrypted.
+const MAX_MANIFEST_BYTES = 64 * 1024;
 // A v1 envelope (base64 inside base64, about 16/9 of the file) above this size holds more than 64 KiB, which
 // pieces store at its real size; smaller files stay inside a manifest either way.
 const LEGACY_ENVELOPE_BYTES = 116508;
@@ -221,6 +223,15 @@ async function credentialValue(value) {
   return { kdf, authHash: await hashAuthKey(value.authKey), wrappedVaultKey: value.wrappedVaultKey };
 }
 
+// An IPv6 visitor can use every address of its /64, so the /64 is one visitor.
+function networkOf(address) {
+  if (isIP(address) !== 6) return address;
+  const [head, tail] = address.toLowerCase().split('::');
+  const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
 function envelopeSize(value, limit = 8 * 1024 * 1024) {
   requireValue(typeof value === 'string' && Buffer.byteLength(value) <= limit, 'Invalid envelope size');
   let envelope;
@@ -253,7 +264,7 @@ async function body(req, maximum = MAX_BODY) {
 }
 
 /** Loopback-only server behind a trusted HTTPS proxy. Accounts need a mailer; no billing or provider credentials. `quotaBytes` and `freeDeviceLimit` are the free plan's limits. */
-export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED, devicesKeptBefore = DEVICES_KEPT_BEFORE }) {
+export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, idleTimeout = 2 * 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED, devicesKeptBefore = DEVICES_KEPT_BEFORE }) {
   if (!dataDir || (enrollmentToken !== undefined && !validToken(enrollmentToken)) || [quotaBytes, plusQuotaBytes, freeDeviceLimit].some((value) => !Number.isSafeInteger(value) || value < 1)) throw new Error('Provide a data directory, random 32-byte enrollment token and positive quota.');
   if (mailer !== undefined && typeof mailer !== 'function') throw new Error('Provide the mailer as a function.');
   // Google Play reviewers cannot receive email codes: this one address confirms with a fixed code and gets no mail. The password stays required.
@@ -362,7 +373,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         CREATE TABLE IF NOT EXISTS mail_senders(vaultId TEXT NOT NULL, senderHash TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(vaultId,senderHash));
         CREATE TABLE IF NOT EXISTS mail_items(vaultId TEXT NOT NULL, id TEXT NOT NULL, receivedAt INTEGER NOT NULL, size INTEGER NOT NULL, ephemeralKey TEXT NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(vaultId,id));
         CREATE TABLE IF NOT EXISTS mail_parts(vaultId TEXT NOT NULL, itemId TEXT NOT NULL, n INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(vaultId,itemId,n));
-        CREATE TABLE IF NOT EXISTS mail_log(vaultId TEXT NOT NULL, receivedAt INTEGER NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS mail_log(vaultId TEXT NOT NULL, receivedAt INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS mail_retired(addressHash TEXT PRIMARY KEY, vaultId TEXT, retiredAt INTEGER NOT NULL);`);
       // Shared spaces. No foreign key to accounts and no higher user_version: an older server must keep starting and deleting accounts.
       db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY REFERENCES vaults(id), ownerAccountId TEXT NOT NULL, nameEnvelope TEXT NOT NULL, createdAt INTEGER NOT NULL, frozenAt INTEGER, replaces TEXT UNIQUE, replacedBy TEXT, ownerGoneAt INTEGER);
         CREATE INDEX IF NOT EXISTS spaces_by_owner ON spaces(ownerAccountId);
@@ -449,11 +461,13 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const rate = new Map();
   // Behind the reverse proxy every request arrives from loopback, so limits would be shared by all visitors.
   // Caddy sets X-JotDrop-Client-IP to the visitor's address, replacing anything the visitor sent.
-  function clientAddress(req) {
-    const socket = req.socket.remoteAddress;
-    const proxied = (publicHost && req.headers.host === publicHost || adminEnabled && req.headers.host === adminHost) && LOOPBACK_ADDRESSES.has(socket);
+  function forwardedAddress(req) {
+    const proxied = (publicHost && req.headers.host === publicHost || adminEnabled && req.headers.host === adminHost) && LOOPBACK_ADDRESSES.has(req.socket.remoteAddress);
     const forwarded = proxied ? req.headers['x-jotdrop-client-ip'] : undefined;
-    return typeof forwarded === 'string' && isIP(forwarded) ? forwarded : socket;
+    return typeof forwarded === 'string' && isIP(forwarded) ? forwarded : undefined;
+  }
+  function clientAddress(req) {
+    return forwardedAddress(req) ?? req.socket.remoteAddress;
   }
   function limit(key, maximum) {
     const now = clock();
@@ -551,6 +565,9 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     const pending = mailPending(vaultId);
     return { domain: mailDomain ?? null, enabled: Boolean(row), publicKey: row?.publicKey ?? null, address: row?.addressEnvelope ?? null, mode: row?.mode ?? null, pending: pending.count, pendingBytes: pending.bytes };
   }
+  // A given-up address reaches nobody, for good: mail still sent to it must never land in another account. Only the
+  // hash stays, with its cloud while that cloud exists, so the owner can turn the same address on again.
+  const retireMail = (vaultId, keepCloud, except = '') => run('INSERT OR REPLACE INTO mail_retired(addressHash,vaultId,retiredAt) SELECT addressHash,?,? FROM mail_accounts WHERE vaultId=? AND addressHash<>?', keepCloud ? vaultId : null, clock(), vaultId, except);
   // Abandoned payments do not use a founder place.
   const founderPrice = () => Boolean(stripe?.founderYearPrice) && one('SELECT COUNT(DISTINCT vaultId) AS count FROM subscriptions WHERE paidUntil>0').count < (stripe.founderLimit ?? 500);
   const stripeCall = (path, init = {}, timeout = 15000) => fetcher(`https://api.stripe.com/v1${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${stripe.secretKey}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(timeout) });
@@ -812,10 +829,19 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   }
   const accountFor = (vaultId) => one('SELECT * FROM accounts WHERE vaultId=?', vaultId) ?? fail(404, 'No account for this cloud');
   // An account made with Google or GitHub has no password until "Forgot password" adds one.
+  // Wrong passwords here count toward the same lock as signing in, so a stolen device token does not make guessing cheaper.
   async function requirePassword(account, authKey) {
     if (!account.authHash) fail(409, 'This account signs in with Google or GitHub and has no password yet. Add one with "Forgot password" first.', { code: 'no-password' });
     requireValue(validToken(authKey), 'Invalid login key');
-    if (!await checkAuthKey(authKey, account.authHash)) fail(401, 'Current password is incorrect');
+    if (account.lockedUntil > clock()) fail(429, 'Too many attempts. Try again later.');
+    if (!await checkAuthKey(authKey, account.authHash)) {
+      transaction(() => {
+        run('UPDATE accounts SET failedLogins=failedLogins+1 WHERE id=?', account.id);
+        run('UPDATE accounts SET failedLogins=0,lockedUntil=? WHERE id=? AND failedLogins>=10', clock() + LOCK_TIME, account.id);
+      });
+      fail(401, 'Current password is incorrect');
+    }
+    run('UPDATE accounts SET failedLogins=0 WHERE id=?', account.id);
   }
   const requireProvider = (name) => (Object.hasOwn(providers, name) ? providers[name] : fail(404, 'This sign-in method is not available on this server'));
   // Who the provider says signed in: a stable ID and an email address the provider has verified.
@@ -1385,6 +1411,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       run('DELETE FROM code_failures WHERE scope IN (?,?,?)', `login:${account.id}`, `reset:${account.id}`, `signup:${account.email}`);
       run('DELETE FROM accounts WHERE id=?', account.id);
     }
+    retireMail(vaultId, false);
     for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'plans', 'trials', 'subscriptions', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'ai_keys', 'ai_key_times', 'sync_pauses', 'device_promises', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, vaultId);
     run('DELETE FROM vaults WHERE id=?', vaultId);
   }
@@ -1979,6 +2006,9 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // Turnstile's widget is the one script and frame from elsewhere, and only when the person check is on.
   const challenges = turnstile ? ' https://challenges.cloudflare.com' : '';
   let server, activeRequests = 0;
+  const visitors = new Map(), maxPerVisitor = Math.max(1, maxConcurrentRequests - Math.ceil(maxConcurrentRequests / 4));
+  // The page's own files of at most 1 MiB skip the request slots; the OCR files of a few MB still take one each.
+  const lightAssets = new Set([...assets].filter(([, [file]]) => { try { return statSync(file).size <= 1024 * 1024; } catch { return false; } }).map(([path]) => path));
   server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1994,14 +2024,24 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (origin && (admin ? origin !== adminOrigin : origin !== (loopback ? `http://${req.headers.host}` : publicOrigin) && !corsOrigins.includes(origin))) fail(403, 'Origin not allowed');
       if (origin && !admin && corsOrigins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
       const url = new URL(req.url, `http://${req.headers.host}`), method = req.method, pathname = url.pathname;
-      if (activeRequests >= maxConcurrentRequests) {
-        res.setHeader('Retry-After', '1');
-        res.setHeader('Connection', 'close');
-        reply(503, { error: 'Cloud is busy. Retry later; your local draft was not uploaded.' }); return;
+      // The web app's own small files never wait for a slot, so a page loading many modules at once is never "busy".
+      if (admin || !((method === 'GET' || method === 'HEAD') && lightAssets.has(pathname))) {
+        // Behind the proxy one visitor (an IPv6 /64 counts as one) gets at most three quarters of the slots.
+        const forwarded = forwardedAddress(req), visitor = forwarded && networkOf(forwarded);
+        if (activeRequests >= maxConcurrentRequests || visitor && (visitors.get(visitor) ?? 0) >= maxPerVisitor) {
+          res.setHeader('Retry-After', '1');
+          res.setHeader('Connection', 'close');
+          reply(503, { error: 'Cloud is busy. Retry later; your local draft was not uploaded.' }); return;
+        }
+        activeRequests++;
+        if (visitor) visitors.set(visitor, (visitors.get(visitor) ?? 0) + 1);
+        // Hold capacity through response delivery, including slow readers and aborted uploads (idleTimeout ends a stalled one).
+        res.once('close', () => {
+          activeRequests--;
+          const left = visitor ? visitors.get(visitor) - 1 : 0;
+          if (left) visitors.set(visitor, left); else if (visitor) visitors.delete(visitor);
+        });
       }
-      activeRequests++;
-      // Hold capacity through response delivery, including slow readers and aborted uploads.
-      res.once('close', () => { activeRequests--; });
       if (admin) { await adminRequest(req, res, reply, url, clientAddress(req)); return; }
       if (method === 'OPTIONS') {
         if (!origin || !corsOrigins.includes(origin)) fail(403, 'Origin not allowed');
@@ -2271,6 +2311,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           run('DELETE FROM device_approvals WHERE accountId=?', account.id);
           // Nobody can read the old ciphertext any more; deleting it is what the user confirmed. Mail to JotDrop goes too:
           // its address, filter and sealed mail belong to the old key, and mail_accounts still points at the vault that is deleted here.
+          retireMail(account.vaultId, false);
           for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'ai_keys', 'ai_key_times', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'sync_pauses', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, account.vaultId);
           run('DELETE FROM vaults WHERE id=?', account.vaultId);
           return addDevice(vaultId, value.deviceName, value.deviceTokenHash);
@@ -2603,6 +2644,9 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         transaction(() => {
           requireAccess(vaultId, deviceId);
           if (!isPlus(vaultId)) planLimit('mail', vaultId, 402, 'Mail to JotDrop is part of JotDrop Plus.');
+          const retired = one('SELECT vaultId FROM mail_retired WHERE addressHash=?', value.addressHash);
+          if (retired && retired.vaultId !== vaultId) fail(409, 'That address is taken. Try another one.');
+          retireMail(vaultId, true, value.addressHash);
           try {
             run('INSERT INTO mail_accounts(vaultId,addressHash,publicKey,addressEnvelope,mode,createdAt) VALUES(?,?,?,?,?,?) ON CONFLICT(vaultId) DO UPDATE SET addressHash=excluded.addressHash,publicKey=excluded.publicKey,addressEnvelope=excluded.addressEnvelope,mode=excluded.mode,rotatedAt=excluded.createdAt', vaultId, value.addressHash, value.publicKey, value.addressEnvelope, mode, clock());
           } catch (error) {
@@ -2616,6 +2660,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         // Turning it off keeps the sealed items: they are the person's mail, still there to convert.
         transaction(() => {
           requireAccess(vaultId, deviceId);
+          retireMail(vaultId, true);
           run('DELETE FROM mail_accounts WHERE vaultId=?', vaultId);
           run('DELETE FROM mail_senders WHERE vaultId=?', vaultId);
         });
@@ -3025,7 +3070,11 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           }
           if (old.pieces) fail(409, 'This version already uses pieces.');
           if (value.envelope === undefined) { run('UPDATE envelopes SET pieces=1 WHERE vaultId=? AND id=? AND envelopeHash=?', vaultId, id, value.from); return { converted: false }; }
-          const size = envelopeSize(value.envelope), envelopeHash = hash(value.envelope);
+          // The swap brings in only a list of pieces, which already counted when they were uploaded. The old envelope
+          // stays aside uncounted for a week, so all of those together stay within the plan's storage.
+          const size = envelopeSize(value.envelope, MAX_MANIFEST_BYTES), envelopeHash = hash(value.envelope);
+          if (size > old.size && !fits(vaultId, size - old.size, deviceId, id)) storageFull(vaultId);
+          if (one('SELECT COALESCE(SUM(size),0) AS bytes FROM retired_envelopes WHERE vaultId=?', vaultId).bytes + old.size > quotaFor(vaultId)) storageFull(vaultId);
           requireValue(!one('SELECT 1 FROM envelopes WHERE vaultId=? AND id=? AND envelopeHash=?', vaultId, id, envelopeHash), 'Invalid conversion');
           for (const name of value.chunks) if (!one('SELECT 1 FROM chunks WHERE vaultId=? AND name=?', vaultId, name)) fail(409, 'An encrypted piece is missing. Upload it again.');
           run('INSERT INTO envelopes(vaultId,id,envelopeHash,envelope,size,pieces) VALUES(?,?,?,?,?,1)', vaultId, id, envelopeHash, value.envelope, size);
@@ -3083,6 +3132,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
+  // A connection that neither sends nor reads for this long is closed; a slow but moving transfer goes on.
+  server.timeout = idleTimeout;
   // Page sessions first: one that is over is no device for the mails and the sync pause below.
   sweepSessions();
   sweepSpaces();
@@ -3095,6 +3146,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const sweep = setInterval(() => {
     run('DELETE FROM signup_addresses WHERE createdAt<=?', clock() - DAY);
     run('DELETE FROM signups WHERE expiresAt<=?', clock());
+    // Also for clouds that write nothing more, which never reach pruneUploads.
+    run('DELETE FROM retired_envelopes WHERE retiredAt<=?', clock() - RETIRED_LIFETIME);
     sweepSessions();
     sweepSpaces();
     sweepTrials();
