@@ -25,7 +25,7 @@ async function fixture(t) {
     const answer = await response.text();
     return { status: response.status, body: answer ? JSON.parse(answer) : undefined };
   };
-  return { dataDir, mails, url, api, advance: (ms) => { now += ms; }, sweep: () => new Promise((done) => setTimeout(done, 60)) };
+  return { dataDir, mails, url, api, time: () => now, advance: (ms) => { now += ms; }, sweep: () => new Promise((done) => setTimeout(done, 60)) };
 }
 
 async function signUp(app, name) {
@@ -86,7 +86,8 @@ test('the free plan has one link for 7 days; Plus has more and chooses how long'
   const forever = await createLink(me.client, note, { origin: app.url(), days: 0 });
   assert.equal(forever.expiresAt, null);
   const week = await createLink(me.client, note, { origin: app.url(), days: 30 });
-  assert.equal(Date.parse(week.expiresAt) - Date.parse(new Date(Date.now()).toISOString()) > 0, true);
+  // Against the server's clock, not the real one: the fixed start plus 30 days is long past.
+  assert.equal(Date.parse(week.expiresAt) > app.time(), true);
   assert.equal((await listLinks(me.client)).length, 3);
   assert.ok((await listLinks(me.client)).some((entry) => entry.id === second.id && entry.title === 'Groceries' && entry.address.includes('#')));
   await refused(createLink(me.client, note, { origin: app.url(), days: 2 }), 400);
