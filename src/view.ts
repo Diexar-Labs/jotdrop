@@ -40,7 +40,7 @@ import { voidAsync } from "./asyncUtil";
 import { ConflictReviewModal, MissingReviewModal, NoteHistoryModal } from "./cloudReview";
 import { HOLD_APPS, goingOnHold, noticeShown, waitUntil } from "./syncHold";
 import { EndListLinkModal, NoteLinkModal } from "./noteLink";
-import { SharedGroupsModal } from "./cloud";
+import { SharedGroupsModal, restartText } from "./cloud";
 import { AskJotDropModal, type AskOptions, addAskButton } from "./askJotDrop";
 import { DuplicatesModal, addDuplicatesButton } from "./duplicates";
 import { aiFileKinds } from "./ai";
@@ -392,6 +392,8 @@ export class JotDropView extends ItemView {
   private trashBarEl!: HTMLElement;
   private conflictBarEl!: HTMLElement;
   private cloudLineEl: HTMLElement | null = null;
+  /** Someone asked to start this cloud over, and that waits 7 days: stays until cancelled, finished or put away. */
+  private restartBarEl: HTMLElement | null = null;
   /** Sync on hold: the notice before the pause, or the line that stays while this device is on hold. */
   private holdBarEl: HTMLElement | null = null;
   /** Notes that are gone from this device and wait in the cloud for an answer. */
@@ -532,10 +534,12 @@ export class JotDropView extends ItemView {
     this.buildSelectionToolbar();
 
     this.cloudLineEl = root.createDiv({ cls: "jotdrop-cloud-line is-hidden" });
+    this.restartBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
     this.holdBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
     this.missingBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
-    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderHoldBar(); this.renderMissingBar(); this.sealFresh(); }) ?? null;
+    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderRestartBar(); this.renderHoldBar(); this.renderMissingBar(); this.sealFresh(); }) ?? null;
     this.renderCloudLine();
+    this.renderRestartBar();
     this.renderHoldBar();
     this.renderMissingBar();
 
@@ -1411,6 +1415,28 @@ export class JotDropView extends ItemView {
       const button = buttons.createEl("button", { text: action.label, cls: action.cta ? "mod-cta" : "" });
       button.addEventListener("click", () => action.run(button));
     }
+  }
+
+  /**
+   * Someone chose "Forgot password" and "start an empty cloud" for this account, and that waits 7 days: the line stays
+   * until the request is cancelled here, finished or over, or put away with "It was me". Built again only when what it
+   * says changes. A sign and words, never colour alone.
+   */
+  private renderRestartBar(): void {
+    const el = this.restartBarEl, cloud = this.plugin.cloud;
+    if (!el) return;
+    const asked = cloud?.restartWaiting ?? null, text = asked ? restartText(asked) : "";
+    if (el.dataset.key === text) return;
+    el.dataset.key = text;
+    el.empty();
+    el.toggleClass("is-hidden", !text);
+    if (!cloud || !text) return;
+    setIcon(el.createSpan({ cls: "jotdrop-hold-bar-icon", attr: { "aria-hidden": "true" } }), "alert-triangle");
+    el.createSpan({ cls: "jotdrop-hold-bar-text", text });
+    const buttons = el.createDiv({ cls: "jotdrop-hold-bar-actions" });
+    buttons.createEl("button", { text: "Cancel the request", cls: "mod-cta" })
+      .addEventListener("click", () => { void cloud.cancelRestart().catch((error) => new Notice(error instanceof Error ? error.message : String(error))); });
+    buttons.createEl("button", { text: "It was me" }).addEventListener("click", () => { void cloud.keepRestart(); });
   }
 
   /**

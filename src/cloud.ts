@@ -3,8 +3,8 @@ import type JotDropPlugin from "./main";
 import { ConfirmModal } from "./confirmModal";
 import { CloudClient } from "../cloud/shared/client.mjs";
 import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSpaces, makeInvite, readInvite, removeMember, replaceSpace, reportSpace, saveSpacePrefs, setMemberName, spaceClient, spaceDetails, takeOverSpace, withdrawInvite } from "../cloud/shared/spaces.mjs";
-import { availableProviders, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
-import type { LoginPending, SignupPending } from "../cloud/shared/account.mjs";
+import { accountInfo, availableProviders, cancelRestart, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
+import type { LoginPending, SignupPending, WaitingRestart } from "../cloud/shared/account.mjs";
 import { AuthenticatorModal, RecoveryCodeModal } from "./cloudAccount";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { type Envelope, base64ToBytes, decryptEnvelope, isSpacePath, MAX_CHUNKED_BYTES, MAX_FILE_BYTES, objectId, sha256Hex } from "../cloud/shared/crypto.mjs";
@@ -74,6 +74,22 @@ type SyncState = {
 };
 /** The status of a device on hold: in the settings, and in the vault's state for the next start. */
 export const HOLD_STATUS = "Sync is on hold on this device. Changes you make here stay on this device and go up once it syncs again.";
+/**
+ * The cloud the notes in these folders belong to, kept through "Log out". Signed in to another cloud (one that was
+ * started over, or another account), nothing from these folders goes up before the person says so.
+ */
+type NotesCloud = { vaultId: string; binding: string };
+/** The question before notes go up to another cloud; `restartedAt`: the day that cloud was started over, when the server names one. */
+export type OtherCloud = { restartedAt?: string };
+const shortTime = (value: string) => new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+/** Only what the server sends: a request to start over that waits, with two real dates. */
+function readRestart(raw: unknown): WaitingRestart | null {
+  const asked = raw as Partial<WaitingRestart> | null | undefined;
+  if (!asked || typeof asked.requestedAt !== "string" || typeof asked.readyAt !== "string" || !Number.isFinite(Date.parse(asked.requestedAt)) || !Number.isFinite(Date.parse(asked.readyAt))) return null;
+  return { requestedAt: asked.requestedAt, readyAt: asked.readyAt };
+}
+/** The notice on every signed-in device while a start-over waits, in the words of the web app. */
+export const restartText = (asked: WaitingRestart) => `Someone asked to start your JotDrop cloud over. From ${shortTime(asked.readyAt)} they can delete everything in your cloud and sign out all devices. Was this not you? Then someone can read your email: change your email password and choose "Cancel the request".`;
 type Session = { credentials: CloudClient["credentials"]; email: string };
 type ProviderSignIn = Awaited<ReturnType<typeof providerTicket>> & { provider: string; email: string; account: boolean };
 type MomentFile = { id: string; revision: number | null; deleted: boolean; locked: boolean; cleared: boolean };
@@ -515,6 +531,10 @@ export class CloudController {
   private pendingCheck = false;
   /** "Sync here instead" on the board: the settings open with this device ticked and the choice in sight. */
   devicesWanted?: { here: boolean };
+  /** A start-over that waits 7 days, as the cloud last named it; the request put away with "It was me"; and its notice. */
+  private restartAsked: WaitingRestart | null = null;
+  private restartSeen?: string;
+  private restartNotice?: { key: string; notice: Notice };
 
   constructor(private plugin: JotDropPlugin, store?: KeyValues) {
     const app = plugin.app as unknown as { appId?: string };
@@ -595,12 +615,15 @@ export class CloudController {
   }
 
   private async restore(): Promise<void> {
+    this.restartSeen = await this.store.get<string>("restart-notice");
     const saved = await this.store.get<Sealed>("session");
     if (!saved) return;
     const session = await unseal(saved);
     this.client = new CloudClient({ ...session.credentials, fetcher: cloudFetch });
     this.email = session.email;
     this.state = await this.store.get<SyncState>("state");
+    // A vault that synced before the cloud of its folders was kept: the state names it, also the state of an earlier cloud.
+    if (this.state?.binding && !await this.store.get<NotesCloud>("notes-cloud")) await this.store.put("notes-cloud", { vaultId: this.state.vaultId, binding: this.state.binding });
     if (this.state?.vaultId !== this.client.credentials.vaultId) this.state = undefined;
     const spaces = await this.store.get<Sealed>("spaces");
     this.spaces = spaces ? await unseal<KnownSpace[]>(spaces) : [];
@@ -612,10 +635,15 @@ export class CloudController {
     this.changed();
   }
 
-  /** Called by the sign-in window with a connected device. */
-  async finishSignIn(client: CloudClient, email: string): Promise<void> {
+  /**
+   * Called by the sign-in window with a connected device. `own`: the key of this cloud was made on this device just now
+   * (a new account, or starting over here), so sending this vault's notes to it needs no question.
+   */
+  async finishSignIn(client: CloudClient, email: string, own = false): Promise<void> {
     await this.ready;
     await this.stop();
+    if (own) await this.store.delete("notes-cloud");
+    this.learnRestart(null);
     // Signed in in place of a device while the cloud has more devices than its plan syncs (sync pause rule 11).
     const replaced = (client as { onHold?: { id: string; name: string } }).onHold;
     this.client = new CloudClient({ ...client.credentials, fetcher: cloudFetch });
@@ -639,7 +667,29 @@ export class CloudController {
     return `${[...files.keys()].filter((path) => path.startsWith("notes/")).length} notes in ${folder.notes}`;
   }
 
-  async setEnabled(on: boolean): Promise<void> {
+  /**
+   * These folders hold notes of another cloud than the one this device is signed in to: a cloud that was started over,
+   * or another account. Then nothing goes up before the person says so (`setEnabled` with `upload`). Null when there is
+   * nothing to ask: the same cloud, a vault that never synced, or no files to send.
+   */
+  async otherCloud(): Promise<OtherCloud | null> {
+    await this.ready;
+    const client = this.client;
+    if (!client) return null;
+    const folder = new VaultFolder(this.plugin, this.editing);
+    if (!await this.belongsElsewhere(client, folder, (await folder.list()).size)) return null;
+    // The day comes from the server; when it cannot be asked, the question names no day.
+    const account = await accountInfo(client).catch(() => undefined);
+    return { restartedAt: account?.restartedAt };
+  }
+
+  private async belongsElsewhere(client: CloudClient, folder: VaultFolder, files: number): Promise<boolean> {
+    const known = await this.store.get<NotesCloud>("notes-cloud");
+    return !!known && files > 0 && known.binding === folder.binding && known.vaultId !== client.credentials.vaultId;
+  }
+
+  /** `upload`: the person chose "Upload my notes" for a cloud these folders did not sync with before (`otherCloud`). */
+  async setEnabled(on: boolean, upload = false): Promise<void> {
     if (!this.client) throw new Error("Log in first.");
     if (!on) {
       await this.stop();
@@ -650,14 +700,17 @@ export class CloudController {
     }
     const folder = new VaultFolder(this.plugin, this.editing);
     await folder.guard();
-    await folder.list();
+    const files = await folder.list();
     const vaultId = this.client.credentials.vaultId;
+    if (!upload && await this.belongsElsewhere(this.client, folder, files.size)) throw new Error("The notes in this vault belong to another cloud. Turn on cloud sync in the JotDrop settings and choose there whether they go up.");
     let state = this.state;
     if (state && state.binding !== folder.binding) {
       if (state.upload) throw new Error("A change from the previous folders is still waiting to upload. Switch back to those folders and sync once before changing them.");
       // Baselines name cloud paths; for other folders they would make every note look deleted.
       state = undefined;
     }
+    // From here on these folders belong to this cloud.
+    await this.store.put("notes-cloud", { vaultId, binding: folder.binding });
     this.state = { ...(state ?? { vaultId, tracked: {}, index: { cursor: 0, objects: {} }, conflicts: 0 }), enabled: true, binding: folder.binding, message: "Cloud sync is on." };
     await this.store.put("state", this.state);
     this.status = "Cloud sync is on. Syncing...";
@@ -704,6 +757,53 @@ export class CloudController {
 
   /** The devices of the notice are read again at the next sync, after a choice made here. */
   resetHoldDevices(): void { this.holdKey = ""; this.holdDevicesAt = 0; this.holdDevices = []; }
+
+  /** The start-over that waits and was not put away here with "It was me": what the notice, the board and the settings show. */
+  get restartWaiting(): WaitingRestart | null { return this.restartAsked && this.restartSeen !== this.restartAsked.requestedAt ? this.restartAsked : null; }
+
+  /**
+   * `restart` as /status just said it, at every sync and when the settings open: someone chose "Forgot password" and
+   * "start an empty cloud" with a code from the mail, and that waits 7 days because this cloud is in use or has an
+   * authenticator. The notice stays on screen until the request is cancelled, finished or over, or put away here.
+   */
+  learnRestart(raw: unknown): void {
+    const asked = readRestart(raw), changed = JSON.stringify(asked) !== JSON.stringify(this.restartAsked);
+    this.restartAsked = asked;
+    this.showRestartNotice();
+    if (changed) this.changed();
+  }
+
+  private showRestartNotice(): void {
+    const asked = this.unloaded ? null : this.restartWaiting, key = asked ? `${asked.requestedAt}|${asked.readyAt}` : "";
+    if ((this.restartNotice?.key ?? "") === key) return;
+    this.restartNotice?.notice.hide();
+    this.restartNotice = undefined;
+    if (!asked) return;
+    const notice = new Notice(restartText(asked), 0);
+    this.restartNotice = { key, notice };
+    // Obsidian's notice element; the test stub has none.
+    const actions = notice.messageEl?.createDiv({ cls: "jotdrop-hold-bar-actions" });
+    actions?.createEl("button", { cls: "mod-cta", text: "Cancel the request" }).addEventListener("click", () => { void this.cancelRestart().catch((error) => new Notice(error instanceof Error ? error.message : String(error), 10000)); });
+    actions?.createEl("button", { text: "It was me" }).addEventListener("click", () => { void this.keepRestart(); });
+  }
+
+  /** "Cancel the request": nothing is deleted, and the email code that asked for it is used up. */
+  async cancelRestart(): Promise<void> {
+    await this.ready;
+    if (!this.client) throw new Error("Log in to JotDrop Cloud first.");
+    await cancelRestart(this.client);
+    this.learnRestart(null);
+    new Notice("The request to start over is cancelled. Nothing was deleted.");
+  }
+
+  /** "It was me": the notice goes away on this device, for this request; the request itself stays. */
+  async keepRestart(): Promise<void> {
+    if (!this.restartAsked) return;
+    this.restartSeen = this.restartAsked.requestedAt;
+    await this.store.put("restart-notice", this.restartSeen).catch(() => {});
+    this.showRestartNotice();
+    this.changed();
+  }
 
   /** plan.sync as the settings just read it: when this device's state changed, the board follows and a sync asks once. */
   learnPlan(raw: unknown): void {
@@ -764,6 +864,7 @@ export class CloudController {
       const { vaultKey, vaultId } = client.credentials;
       // The plan first, before anything goes up: a device on hold stops here, also with an upload cut off by a restart.
       const cloudStatus = await client.status();
+      this.learnRestart(cloudStatus.restart);
       if (await this.notePlan(client, state, cloudStatus.plan?.sync)) {
         state.message = HOLD_STATUS;
         await save();
@@ -904,7 +1005,8 @@ export class CloudController {
       state.message = status === 401 ? "This device no longer has access. Your notes were kept. Log in again to sync."
         : error instanceof TypeError ? "The cloud is unreachable. Your changes stay on this device and sync later."
         : error instanceof Error ? error.message : "Cloud sync failed. Your notes were kept.";
-      if (status === 401) { state.enabled = false; state.accessLost = true; }
+      // Signed out: a request that waited is finished or no longer this device's to stop.
+      if (status === 401) { state.enabled = false; state.accessLost = true; this.learnRestart(null); }
       await save().catch(() => {});
       this.status = state.message;
       throw error;
@@ -1629,6 +1731,7 @@ export class CloudController {
     this.putAside = [];
     await this.store.delete("state");
     this.status = status;
+    this.learnRestart(null);
     this.changed();
     return client;
   }
@@ -1640,6 +1743,7 @@ export class CloudController {
     this.abort?.abort();
     this.unloaded = true;
     this.dropMissingNotices();
+    this.showRestartNotice();
   }
 
   showSignIn(signup = false, signIn?: ProviderSignIn): void {
@@ -1650,17 +1754,43 @@ export class CloudController {
   /** `onDone` runs when the question closes either way, so the settings toggle shows the real state. */
   confirmEnable(onDone: () => void): void {
     const fail = (error: unknown) => { new Notice(error instanceof Error ? error.message : String(error), 10000); onDone(); };
-    void this.checkFolders().then((found) => {
-      const modal = new ConfirmModal(this.plugin.app, {
-        title: "Turn on cloud sync for this vault?",
-        message: `${found}. Notes and attachments sync with your JotDrop Cloud, end-to-end encrypted. Changes from your other devices can update and remove notes here; removed notes go to the trash. Do not use Syncthing or Obsidian Sync on these folders at the same time.`,
-        confirmLabel: "Turn on cloud sync",
-      }, () => { void this.setEnabled(true).catch(fail); });
+    void this.checkFolders().then(async (found) => {
+      // Notes of another cloud: that question comes first, and its "Upload my notes" turns sync on.
+      const other = await this.otherCloud();
+      const modal = other ? new OtherCloudModal(this.plugin.app, other, found,
+        () => { void this.setEnabled(true, true).catch(fail); },
+        () => { void this.logOut().then(() => new Notice("Logged out. Nothing from this vault was uploaded."), fail); })
+        : new ConfirmModal(this.plugin.app, {
+          title: "Turn on cloud sync for this vault?",
+          message: `${found}. Notes and attachments sync with your JotDrop Cloud, end-to-end encrypted. Changes from your other devices can update and remove notes here; removed notes go to the trash. Do not use Syncthing or Obsidian Sync on these folders at the same time.`,
+          confirmLabel: "Turn on cloud sync",
+        }, () => { void this.setEnabled(true).catch(fail); });
       const close = modal.onClose.bind(modal) as () => void;
       modal.onClose = () => { close(); onDone(); };
       modal.open();
-    }, fail);
+    }).catch(fail);
   }
+}
+
+/**
+ * Before the notes of this vault go up to a cloud they did not sync with before. After "start an empty cloud" an
+ * account has a new cloud, and that can be someone else's doing: the notes here go up only when the person says so.
+ * "Stop" logs out; nothing was sent.
+ */
+class OtherCloudModal extends Modal {
+  constructor(app: App, private other: OtherCloud, private found: string, private upload: () => void, private stop: () => void) { super(app); }
+  onOpen(): void {
+    const day = this.other.restartedAt && Number.isFinite(Date.parse(this.other.restartedAt)) ? new Date(this.other.restartedAt).toLocaleDateString([], { dateStyle: "long" }) : "";
+    this.titleEl.setText(day ? "This cloud was started over" : "This is another cloud");
+    this.contentEl.createEl("p", { text: day
+      ? `This account's cloud was started over on ${day}. The notes in this vault are not in it yet (${this.found}). Did you start over yourself?`
+      : `This vault synced with another JotDrop cloud before. Its notes are not in the cloud you are signed in to now (${this.found}). Did you choose that yourself, for example with another account?` });
+    this.contentEl.createEl("p", { text: `If you did not, someone else ${day ? "controls" : "may control"} this account. Do not upload: choose "Stop", then "Forgot password?" and "Start over with an empty cloud" to take it back.` });
+    const footer = this.contentEl.createDiv({ cls: "jotdrop-confirm-footer" });
+    footer.createEl("button", { text: "Stop" }).addEventListener("click", () => { this.close(); this.stop(); });
+    footer.createEl("button", { text: "Upload my notes" }).addEventListener("click", () => { this.close(); this.upload(); });
+  }
+  onClose(): void { this.contentEl.empty(); }
 }
 
 /** Which device went on hold when this one signed in in its place (sync pause rule 11): one message that waits for OK, like Android's dialog. */
@@ -1913,7 +2043,7 @@ class CloudSignInModal extends Modal {
       this.newsletter(el, (value) => { newsletter = value; });
       new Setting(el).addButton((button) => button.setButtonText("Create my JotDrop cloud").setCta().onClick(() => this.busy(button.buttonEl, async () => {
         const { client, recoveryCode } = await providerSignUp(signIn, { ...options, newsletter }, { fetcher: cloudFetch });
-        await this.cloud.finishSignIn(client, signIn.email);
+        await this.cloud.finishSignIn(client, signIn.email, true);
         this.done(recoveryCode);
       })));
     } else {
@@ -1944,7 +2074,7 @@ class CloudSignInModal extends Modal {
       if (this.signup) {
         const { client, recoveryCode } = await confirmSignup(pending as SignupPending, code, { fetcher: cloudFetch });
         if (!client || !recoveryCode) throw new Error("The server did not finish creating the account. Try again.");
-        await this.cloud.finishSignIn(client, email);
+        await this.cloud.finishSignIn(client, email, true);
         this.done(recoveryCode, password);
         return;
       }
@@ -1973,6 +2103,8 @@ class CloudSignInModal extends Modal {
     const el = this.start("Choose a new password");
     el.createEl("p", { text: "If this address has an account, we emailed it a code." });
     let code = "", password = "", repeat = "", route = "approve", recoveryCode = "", confirmed = false;
+    // Starting over on an account with an authenticator: the server asks for its code first, or for "I lost it too".
+    let authenticator = false, totp = "", lost = false;
     new Setting(el).setName("Code from the email").addText((input) => { input.inputEl.inputMode = "numeric"; input.inputEl.autocomplete = "one-time-code"; input.onChange((value) => { code = value.trim(); }); });
     this.field(el, "New password", "password", "new-password", (value) => { password = value; }, "At least 12 characters.");
     this.field(el, "Repeat new password", "password", "new-password", (value) => { repeat = value; });
@@ -1982,7 +2114,11 @@ class CloudSignInModal extends Modal {
       if (route === "recover") new Setting(extra).setName("Recovery code").addTextArea((input) => input.onChange((value) => { recoveryCode = value.trim(); }));
       if (route === "restart") {
         extra.createEl("p", { text: "This deletes the notes in your cloud for good and starts an empty cloud. Notes on your devices are not touched. Use it only when you have no signed-in device and no recovery code." });
-        new Setting(extra).setName("Delete my old cloud notes").addToggle((toggle) => toggle.onChange((value) => { confirmed = value; }));
+        new Setting(extra).setName("Delete my old cloud notes").addToggle((toggle) => toggle.setValue(confirmed).onChange((value) => { confirmed = value; }));
+        if (authenticator) {
+          new Setting(extra).setName("Code from your authenticator app").addText((input) => { input.inputEl.inputMode = "numeric"; input.inputEl.autocomplete = "one-time-code"; input.inputEl.maxLength = 6; input.setValue(totp).onChange((value) => { totp = value.trim(); }); });
+          new Setting(extra).setName("I lost my authenticator app too").addToggle((toggle) => toggle.setValue(lost).onChange((value) => { lost = value; }));
+        }
       }
     };
     new Setting(el).setName("How do you get back in?").addDropdown((dropdown) => dropdown
@@ -2003,11 +2139,31 @@ class CloudSignInModal extends Modal {
         });
       } else if (route === "restart") {
         if (!confirmed) throw new Error("Turn on \"Delete my old cloud notes\" to confirm.");
-        const { client, recoveryCode: fresh } = await startOver(reset, { ...options, code }, { fetcher: cloudFetch });
-        await this.cloud.finishSignIn(client, email);
-        this.done(fresh);
+        const withoutAuthenticator = authenticator && lost;
+        let started;
+        try { started = await startOver(reset, { ...options, code, totp: authenticator && !lost ? totp : undefined, withoutAuthenticator }, { fetcher: cloudFetch }); } catch (error) {
+          const refused = error as { code?: string; readyAt?: unknown };
+          // The email code stays valid, so the same form goes again with the code from the app.
+          if (refused.code === "authenticator-required") {
+            if (!authenticator) { authenticator = true; showRoute(); }
+            throw new Error("This account is protected by an authenticator app. Enter its code above, or turn on \"I lost my authenticator app too\".");
+          }
+          // Starting over waits 7 days: nothing is deleted yet, and this email code is used up.
+          if (refused.code === "restart-waiting" && typeof refused.readyAt === "string" && Number.isFinite(Date.parse(refused.readyAt))) { this.restartWaits(refused.readyAt); return; }
+          throw error;
+        }
+        await this.cloud.finishSignIn(started.client, email, true);
+        this.done(started.recoveryCode);
       } else this.waitForApproval(await requestApproval(reset, code, { fetcher: cloudFetch }), options, email);
     })));
+  }
+
+  /** Starting over waits while the cloud is in use or has an authenticator: the same choice works from that moment, for a week. */
+  private restartWaits(readyAt: string): void {
+    const el = this.start("Your request is in");
+    el.createEl("p", { text: `For your safety this takes 7 days, and nothing is deleted until then. We emailed you about it, so you can stop this if it was not you. From ${shortTime(readyAt)}, come back here and choose "Forgot password?" and "Start over with an empty cloud" again.` });
+    this.message = el.createEl("p", { attr: { role: "status" } });
+    new Setting(el).addButton((button) => button.setButtonText("Back to log in").setCta().onClick(() => this.form()));
   }
 
   /** Without `newPassword` (Google or GitHub) the account keeps its password, or stays without one. */

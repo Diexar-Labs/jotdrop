@@ -21,7 +21,8 @@ class CloudApproval(val id: String, val publicKey: String, val expiresAt: String
 class CloudSignedUp(val client: CloudClient, val recoveryCode: String, val secureOffer: CloudSecureOffer? = null)
 /** The login key derived from the password just chosen, not the password itself. Memory only, dropped when the offer closes. */
 class CloudSecureOffer internal constructor(internal val authKey: String)
-class CloudAccountInfo(val email: String, val password: Boolean, val totp: Boolean = false)
+/** [restartedAt]: when this account last started over with an empty cloud; [restart]: a start-over that waits. */
+class CloudAccountInfo(val email: String, val password: Boolean, val totp: Boolean = false, val restartedAt: String? = null, val restart: CloudWaitingRestart? = null)
 /** A new authenticator secret for one cloud, waiting until enableTotp confirms a code from the app. `uri` is the otpauth:// link that adds it to an app. */
 class CloudTotpSetup(val vaultId: String, val secret: String, val uri: String)
 /** Open `href` in the browser and keep `verifier` on this device until the ticket comes back. */
@@ -132,8 +133,17 @@ object CloudAccount {
     }
 
     /** The account of the connected cloud, or null when it has no account yet. Accounts made with Google or GitHub may have no password. */
-    fun accountInfo(client: CloudClient): CloudAccountInfo? = try { client.call("/account").let { CloudAccountInfo(it.getString("email"), it.optBoolean("password", true), it.optBoolean("totp")) } }
-        catch (error: CloudRequestException) { if (error.status == 404) null else throw error }
+    fun accountInfo(client: CloudClient): CloudAccountInfo? = try {
+        client.call("/account").let { CloudAccountInfo(it.getString("email"), it.optBoolean("password", true), it.optBoolean("totp"),
+            it.optString("restartedAt").takeIf { at -> CloudStartOver.time(at) != null }, waitingRestart(it)) }
+    } catch (error: CloudRequestException) { if (error.status == 404) null else throw error }
+
+    /** `restart` in an answer of /account or /status: a start-over that waits, or null. */
+    fun waitingRestart(answer: JSONObject?): CloudWaitingRestart? =
+        answer?.optJSONObject("restart")?.let { CloudStartOver.waiting(it.optString("requestedAt"), it.optString("readyAt")) }
+
+    /** Signed-in device: stops a start-over that waits. Nothing was deleted. */
+    fun cancelRestart(client: CloudClient) { client.call("/account/restart", "DELETE", JSONObject()) }
 
     fun accountEmail(client: CloudClient): String? = accountInfo(client)?.email
 
@@ -324,12 +334,21 @@ object CloudAccount {
         return connect(signIn.url, result, deviceToken, recovery.getString("vaultKey"))
     }
 
-    /** Last resort: deletes the unreadable cloud and starts an empty one; notes on devices are not touched. */
-    fun startOver(reset: CloudReset, code: String, newPassword: String, deviceName: String): CloudSignedUp {
+    /**
+     * Last resort: deletes the unreadable cloud and starts an empty one; notes on devices are not touched.
+     * With an authenticator the server answers code "authenticator-required" first; the same email code then goes again
+     * with [totp], or with [withoutAuthenticator] when the app is lost too. When starting over has to wait 7 days, the
+     * server answers code "restart-waiting" with `readyAt`: nothing is deleted yet, the email code is used up, and the
+     * same choice works from that moment.
+     */
+    fun startOver(reset: CloudReset, code: String, newPassword: String, deviceName: String, totp: String? = null, withoutAuthenticator: Boolean = false): CloudSignedUp {
         val vaultKey = CloudCrypto.token()
         val recoveryToken = CloudCrypto.token()
         val (deviceToken, fields) = device(deviceName)
-        val result = post(reset.url, "/auth/reset/restart", JSONObject().put("resetId", reset.resetId).put("code", code.trim()).put("confirm", "DELETE CLOUD DATA")
+        val body = JSONObject().put("resetId", reset.resetId).put("code", code.trim()).put("confirm", "DELETE CLOUD DATA")
+        if (totp != null) body.put("totp", totp.trim())
+        if (withoutAuthenticator) body.put("withoutAuthenticator", true)
+        val result = post(reset.url, "/auth/reset/restart", body
             .put("recoveryTokenHash", CloudCrypto.hashToken(recoveryToken)).with(credentials(newPassword, vaultKey)).with(fields))
         val client = connect(reset.url, result, deviceToken, vaultKey)
         return CloudSignedUp(client, encodeRecovery(client.credentials.vaultId, vaultKey, recoveryToken))

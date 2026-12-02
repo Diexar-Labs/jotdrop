@@ -4,7 +4,7 @@ import { legacyAssetsPath, normalizeAssetsFolder } from "./attachments";
 import { t } from "./i18n";
 import { ConfirmModal } from "./confirmModal";
 import { renderCloudAccount } from "./cloudAccount";
-import { DEFAULT_CLOUD_SERVER, privacyLink } from "./cloud";
+import { DEFAULT_CLOUD_SERVER, privacyLink, restartText } from "./cloud";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { renderAiSettings } from "./askJotDrop";
 
@@ -345,14 +345,14 @@ export class JotDropSettingTab extends PluginSettingTab {
     this.cloudAccountStop = undefined;
     // Sign-in and on/off redraw everything; a sync only updates the status line.
     // Sync on hold also redraws: the button, the plan line and the device choice follow it.
-    const shown = { signedIn: cloud.signedIn, enabled: cloud.enabled, accessLost: cloud.accessLost, onHold: cloud.onHold };
+    const shown = { signedIn: cloud.signedIn, enabled: cloud.enabled, accessLost: cloud.accessLost, onHold: cloud.onHold, restart: cloud.restartWaiting };
     let statusRow: Setting | undefined;
     let showConflicts = () => {};
     let showMissing = () => {};
     const statusText = () => `${cloud.status}${cloud.lastSynced ? ` Last sync: ${new Date(cloud.lastSynced).toLocaleString()}.` : ""}`;
     this.cloudListener = cloud.onChange(() => {
       if (!el.isConnected) return;
-      if (cloud.signedIn !== shown.signedIn || cloud.enabled !== shown.enabled || cloud.accessLost !== shown.accessLost || cloud.onHold !== shown.onHold || !statusRow) refresh();
+      if (cloud.signedIn !== shown.signedIn || cloud.enabled !== shown.enabled || cloud.accessLost !== shown.accessLost || cloud.onHold !== shown.onHold || cloud.restartWaiting !== shown.restart || !statusRow) refresh();
       else { statusRow.setDesc(statusText()); showConflicts(); showMissing(); }
     });
     new Setting(el).setName("Cloud sync").setHeading();
@@ -377,6 +377,10 @@ export class JotDropSettingTab extends PluginSettingTab {
           confirmLabel: "Log out",
         }, () => { void cloud.logOut().then(refresh, (error) => new Notice(error instanceof Error ? error.message : String(error), 10000)); }).open();
       }));
+    // A start-over that waits 7 days: the same line as the notice and the board, with the way to stop it.
+    if (shown.restart) new Setting(el).setName("Someone asked to start your cloud over").setDesc(restartText(shown.restart))
+      .addButton((button) => button.setButtonText("Cancel the request").setCta().onClick(() => { void cloud.cancelRestart().catch((error) => new Notice(error instanceof Error ? error.message : String(error), 10000)); }))
+      .addButton((button) => button.setButtonText("It was me").onClick(() => { void cloud.keepRestart(); }));
     // Signed out from elsewhere: turning sync on would only spring back off, so offer the way back in.
     if (cloud.accessLost) new Setting(el).setName("Sync this vault").setDesc("Off: this device was signed out of JotDrop Cloud, for example from another device. Your notes were kept. Log in again to sync.")
       .addButton((button) => button.setButtonText("Log in again").setCta().onClick(() => cloud.showSignIn(false)));

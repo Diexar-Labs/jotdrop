@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCloudServer } from './server.mjs';
 import { setPlusUntil } from './set-plus.mjs';
 import { CloudClient } from './shared/client.mjs';
-import { accountInfo, confirmLogin, confirmSignup, logIn, providerSignUp, signUp } from './shared/account.mjs';
+import { accountInfo, cancelRestart, confirmLogin, confirmSignup, logIn, providerSignUp, signUp, startOver, startReset } from './shared/account.mjs';
 import { bytesToBase64, encryptEnvelope, objectId, randomToken } from './shared/crypto.mjs';
 import { acceptInvite, createSpace, makeInvite, readInvite, removeMember, replaceSpace, spaceClient, spaceDetails } from './shared/spaces.mjs';
 import { remoteFiles } from './shared/sync.mjs';
@@ -1680,4 +1680,206 @@ test('missing notes: what the sync does by itself to a file the window showed is
     assert.ok(!v.files.has(gone[0]));
     assert.deepEqual(cloud.missing, []);
   }
+});
+
+// How the notes folder of this vault and a cloud that replaced its own go together (start over, design A-1 rule 6).
+async function replacedSetup(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'jotdrop-plugin-test-'));
+  const mails = [], email = 'eric@example.com', DAY = 24 * 60 * 60 * 1000;
+  let now = Date.parse('2026-12-02T08:00:00Z');
+  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100, clock: () => now });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${app.port}`;
+  const code = (kind) => mails.filter((mail) => mail.kind === kind).at(-1).code;
+  const v = vault();
+  v.put('Mini Notes/Shopping.md', 'Milk');
+  v.put('Mini Notes/Diary.md', 'For my eyes only');
+  const cloud = new CloudController(v.plugin, v.store);
+  const { client } = await confirmSignup(await signUp({ url, email, password: 'correct horse battery', deviceName: 'Obsidian on Windows' }), code('verify'));
+  await cloud.finishSignIn(client, email);
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.match(cloud.status, /Synced\. 2 up, 0 down/);
+  // "Forgot password" and "start an empty cloud" with only the code from the mail.
+  const ask = async (more = {}) => startOver(await startReset({ url, email }), { code: code('reset'), newPassword: 'their own long password', deviceName: 'Browser', ...more });
+  const inCloud = async (device) => (await remoteFiles(device, { cursor: 0, objects: {} })).filter((file) => !file.deleted).map((file) => file.path).sort();
+  return { app, url, email, v, cloud, client, ask, inCloud, mails, advance: (ms) => { now += ms; }, time: () => now, DAY };
+}
+
+// A device of the new cloud lets this vault in (an approval; a pairing code stands in for it here).
+const letIn = async (device) => CloudClient.claim({ pairingCode: (await device.makePairing('Obsidian')).pairingCode });
+
+test('a start-over that waits shows on this device until it is cancelled here, put away with "It was me" or finished', async (t) => {
+  const { v, cloud, client, ask, advance, time, DAY } = await replacedSetup(t);
+  globalThis.notices = [];
+  globalThis.hiddenNotices = [];
+  t.after(() => { globalThis.notices = undefined; globalThis.hiddenNotices = undefined; });
+  const said = /^Someone asked to start your JotDrop cloud over\. From .+ they can delete everything in your cloud and sign out all devices\. Was this not you\? Then someone can read your email: change your email password and choose "Cancel the request"\.$/;
+  assert.equal(cloud.restartWaiting, null);
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  const asked = { requestedAt: new Date(time()).toISOString(), readyAt: new Date(time() + 7 * DAY).toISOString() };
+  let changes = 0;
+  const off = cloud.onChange(() => { changes++; });
+  await cloud.syncNow();
+  off();
+  assert.ok(changes > 0);
+  assert.deepEqual(cloud.restartWaiting, asked);
+  assert.equal(globalThis.notices.length, 1);
+  assert.match(globalThis.notices[0], said);
+  // Said once: the next sync hears the same request.
+  await cloud.syncNow();
+  assert.equal(globalThis.notices.length, 1);
+
+  // "Cancel the request": gone on the server, and the notice with it.
+  await cloud.cancelRestart();
+  assert.equal((await accountInfo(client)).restart, undefined);
+  assert.equal(cloud.restartWaiting, null);
+  assert.deepEqual(globalThis.hiddenNotices, [globalThis.notices[0]]);
+  assert.equal(globalThis.notices.at(-1), 'The request to start over is cancelled. Nothing was deleted.');
+
+  // A new request is a new notice. "It was me" puts it away on this device; the request itself stays.
+  advance(61 * 1000);
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  await cloud.syncNow();
+  assert.equal(globalThis.notices.filter((text) => said.test(text)).length, 2);
+  await cloud.keepRestart();
+  assert.equal(cloud.restartWaiting, null);
+  assert.equal(globalThis.hiddenNotices.length, 2);
+  assert.ok((await accountInfo(client)).restart);
+  await cloud.syncNow();
+  assert.equal(globalThis.notices.filter((text) => said.test(text)).length, 2);
+  // Also after Obsidian starts again.
+  const restarted = new CloudController(v.plugin, v.store);
+  await restarted.syncNow();
+  assert.equal(restarted.restartWaiting, null);
+  assert.equal(globalThis.notices.filter((text) => said.test(text)).length, 2);
+
+  // A device that never said "It was me" hears it at once when the settings read the cloud's status, also with sync off.
+  const other = vault(), second = new CloudController(other.plugin, other.store);
+  await second.finishSignIn(await letIn(client), 'eric@example.com');
+  assert.equal(second.restartWaiting, null);
+  second.learnRestart((await second.connection.status()).restart);
+  assert.deepEqual(second.restartWaiting, (await accountInfo(client)).restart);
+  assert.equal(globalThis.notices.filter((text) => said.test(text)).length, 3);
+  await second.setEnabled(true);
+  await second.syncNow();
+  assert.equal(globalThis.notices.filter((text) => said.test(text)).length, 3);
+  // Unloading the plugin takes its notice along.
+  const more = vault(), third = new CloudController(more.plugin, more.store);
+  await third.finishSignIn(await letIn(client), 'eric@example.com');
+  third.learnRestart((await third.connection.status()).restart);
+  assert.equal(globalThis.hiddenNotices.length, 2);
+  third.lock();
+  assert.equal(globalThis.hiddenNotices.length, 3);
+
+  // Its day comes and it is finished: the devices are signed out, and there is nothing left to stop.
+  advance(7 * DAY);
+  await ask();
+  await assert.rejects(second.syncNow(), (error) => error.status === 401);
+  assert.equal(second.accessLost, true);
+  assert.equal(second.restartWaiting, null);
+  assert.equal(globalThis.hiddenNotices.length, 4);
+});
+
+test('signed in again in a cloud that replaced its own, nothing from this vault goes up before "Upload my notes"', async (t) => {
+  const { v, cloud, ask, inCloud, advance, time, email, DAY } = await replacedSetup(t);
+  assert.equal(await cloud.otherCloud(), null, 'The cloud this vault syncs with asks nothing');
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  advance(7 * DAY);
+  const theirs = await ask(), restartedAt = new Date(time()).toISOString();
+  await assert.rejects(cloud.syncNow(), (error) => error.status === 401);
+  assert.equal(cloud.accessLost, true);
+  await cloud.finishSignIn(await letIn(theirs.client), email);
+
+  // The question names the day the server gives. Without an answer sync does not turn on, and nothing is sent.
+  assert.deepEqual(await cloud.otherCloud(), { restartedAt });
+  await assert.rejects(cloud.setEnabled(true), /belong to another cloud/);
+  assert.equal(cloud.enabled, false);
+  await assert.rejects(cloud.syncNow(), /Turn on cloud sync/);
+  assert.deepEqual(await inCloud(theirs.client), []);
+  // Also after Obsidian starts again, signed in to the new cloud.
+  const restarted = new CloudController(v.plugin, v.store);
+  assert.deepEqual(await restarted.otherCloud(), { restartedAt });
+  await assert.rejects(restarted.setEnabled(true), /belong to another cloud/);
+
+  // The settings toggle opens this question, not the usual one. "Stop" logs out; nothing was sent.
+  globalThis.opened = [];
+  globalThis.notices = [];
+  t.after(() => { globalThis.opened = undefined; globalThis.notices = undefined; });
+  const until = async (done) => { while (!done()) await new Promise((resolve) => setTimeout(resolve, 10)); };
+  cloud.confirmEnable(() => {});
+  await until(() => globalThis.opened.length > 0);
+  assert.equal(globalThis.opened.length, 1);
+  assert.deepEqual(globalThis.opened[0].other, { restartedAt });
+  globalThis.opened[0].stop();
+  await until(() => globalThis.notices.length > 0);
+  assert.deepEqual(globalThis.notices, ['Logged out. Nothing from this vault was uploaded.']);
+  assert.equal(cloud.signedIn, false);
+  assert.deepEqual(await inCloud(theirs.client), []);
+  assert.ok(v.files.has('Mini Notes/Diary.md'));
+
+  // Signed in again the question is still there. "Upload my notes" turns sync on, and the notes go up.
+  await cloud.finishSignIn(await letIn(theirs.client), email);
+  assert.deepEqual(await cloud.otherCloud(), { restartedAt });
+  await cloud.setEnabled(true, true);
+  await cloud.syncNow();
+  assert.match(cloud.status, /Synced\. 2 up, 0 down/);
+  assert.deepEqual(await inCloud(theirs.client), ['notes/Diary.md', 'notes/Shopping.md']);
+  // From then on this is the vault's cloud: logging out and in again asks nothing.
+  assert.equal(await cloud.otherCloud(), null);
+  await cloud.logOut();
+  await cloud.finishSignIn(await letIn(theirs.client), email);
+  assert.equal(await cloud.otherCloud(), null);
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.match(cloud.status, /Synced\. 0 up, 0 down/);
+});
+
+test('another cloud asks only when this vault has notes of an earlier one: not after starting over here, not for an empty vault', async (t) => {
+  const { v, url, cloud, ask, inCloud, advance, email, mails, DAY } = await replacedSetup(t);
+  // Starting over in this vault itself: the key was made here, so the notes go up as with a new account.
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  advance(7 * DAY);
+  const mine = await ask();
+  await cloud.finishSignIn(mine.client, email, true);
+  assert.equal(await cloud.otherCloud(), null);
+  await cloud.setEnabled(true);
+  await cloud.syncNow();
+  assert.deepEqual(await inCloud(mine.client), ['notes/Diary.md', 'notes/Shopping.md']);
+
+  // Another account in the same vault: its cloud was never started over, so the question names no day.
+  await cloud.logOut();
+  const { client: other } = await confirmSignup(await signUp({ url, email: 'other@example.com', password: 'another long password', deviceName: 'Browser' }), mails.filter((mail) => mail.to === 'other@example.com' && mail.kind === 'verify').at(-1).code);
+  await cloud.finishSignIn(await letIn(other), 'other@example.com');
+  assert.deepEqual(await cloud.otherCloud(), { restartedAt: undefined });
+  await assert.rejects(cloud.setEnabled(true), /belong to another cloud/);
+  assert.deepEqual(await inCloud(other), []);
+  // With nothing in the folders there is nothing to send, and nothing to ask.
+  const notes = new Map(v.files);
+  v.files.clear();
+  assert.equal(await cloud.otherCloud(), null);
+  for (const [path, bytes] of notes) v.files.set(path, bytes);
+  // Other folders in this vault never synced with a cloud.
+  v.plugin.settings.notesFolder = 'Elsewhere';
+  v.plugin.settings.archiveFolder = 'Elsewhere/Archive';
+  v.plugin.resolveAssetsFolder = () => 'Elsewhere/.attachments';
+  v.put('Elsewhere/New.md', 'New');
+  assert.equal(await cloud.otherCloud(), null);
+});
+
+test('a vault that synced before this version remembers its cloud from the sync state, also when it is already signed in to another', async (t) => {
+  const { v, cloud, ask, inCloud, advance, time, email, DAY } = await replacedSetup(t);
+  // As an earlier version left it: the sync state, and no record of the cloud these folders belong to.
+  await v.store.delete('notes-cloud');
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  advance(7 * DAY);
+  const theirs = await ask(), restartedAt = new Date(time()).toISOString();
+  await assert.rejects(cloud.syncNow(), (error) => error.status === 401);
+  // Signed in to the new cloud with that version, sync not turned on yet; then the update.
+  await cloud.finishSignIn(await letIn(theirs.client), email);
+  assert.equal(await cloud.otherCloud(), null);
+  const updated = new CloudController(v.plugin, v.store);
+  assert.deepEqual(await updated.otherCloud(), { restartedAt });
+  await assert.rejects(updated.setEnabled(true), /belong to another cloud/);
+  assert.deepEqual(await inCloud(theirs.client), []);
 });

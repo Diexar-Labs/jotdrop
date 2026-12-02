@@ -9,7 +9,7 @@ import { APP_NAMES, type HoldDevice, type SyncPlan, choosing, readSyncPlan, star
 type Device = HoldDevice;
 type Approval = { id: string; publicKey: string; words: string[] };
 type Plan = { name: string; plusUntil?: string; trialEnds?: string | null; deviceLimit: number; historyDays: number; subscribed?: boolean; supporter?: boolean; sync?: unknown };
-type Status = { usedBytes: number; quotaBytes: number; plan: Plan };
+type Status = { usedBytes: number; quotaBytes: number; plan: Plan; restart?: unknown };
 
 // Every new account starts with 14 days of Plus; the plan line counts down like the website.
 const trialDays = (p: Plan) => p.trialEnds ? Math.max(1, Math.ceil((Date.parse(p.trialEnds) - Date.now()) / 86400000)) : 0;
@@ -51,6 +51,8 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
       plan.empty();
       const p = status.plan;
       cloud.learnPlan(p.sync);
+      // A start-over that waits is also heard here, for a device whose sync is off.
+      cloud.learnRestart(status.restart);
       const days = trialDays(p);
       const name = days && p.trialEnds ? `JotDrop Plus trial: ${days === 1 ? "1 day" : `${days} days`} left, until ${new Date(p.trialEnds).toLocaleDateString()}. After that you are on Free and nothing is deleted`
         : p.name === "plus" && p.plusUntil ? `JotDrop Plus until ${new Date(p.plusUntil).toLocaleDateString()}` : `Free plan: ${p.deviceLimit} devices, ${p.historyDays} days of history`;

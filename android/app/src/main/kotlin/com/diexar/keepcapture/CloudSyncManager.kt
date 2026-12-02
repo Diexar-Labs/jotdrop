@@ -262,21 +262,46 @@ object CloudSyncManager {
         }
         store.saveCredentials(claimed.credentials)
         store.saveSettings(JSONObject().put("enabled", false).put("message", "Device paired. Enable sync only for a vault without another sync system."))
+        CloudStartOverNotice.learn(context, null)
     }
 
-    /** Saves a connection made by signing in, the same way as a claimed pairing code. */
-    suspend fun connectAccount(context: Context, client: CloudClient) = serialized {
+    /**
+     * Saves a connection made by signing in, the same way as a claimed pairing code. [own]: the key of this cloud was
+     * made on this phone just now (a new account, or starting over here), so sending this phone's notes to it needs no question.
+     */
+    suspend fun connectAccount(context: Context, client: CloudClient, own: Boolean = false) = serialized {
         val store = CloudPreviewStore(context)
         check(store.credentials() == null) { "Disconnect the current workspace before signing in to another one" }
         store.saveCredentials(client.credentials)
         store.saveSettings(JSONObject().put("enabled", false).put("message", "Signed in. Enable sync only for a vault without another sync system."))
+        if (own) store.clearNotesCloud()
+        CloudStartOverNotice.learn(context, null)
         changed.value++
     }
 
     /** True when the synced note and attachment folders hold no files yet, so turning sync on can only bring files in. */
     suspend fun localFolderEmpty(context: Context): Boolean = serialized { runCatching { CloudVaultAdapter(context).list().isEmpty() }.getOrDefault(false) }
 
-    suspend fun setEnabled(context: Context, enabled: Boolean) {
+    private fun belongsElsewhere(store: CloudPreviewStore, client: CloudClient, binding: String, files: Int): Boolean {
+        val known = store.notesCloud()
+        return CloudStartOver.otherCloud(known?.optString("vaultId"), known?.optString("binding"), client.credentials.vaultId, binding, files)
+    }
+
+    /**
+     * The local folders hold notes of another cloud than the one this phone is signed in to: a cloud that was started
+     * over, or another account. Then nothing goes up before the person says so ([setEnabled] with `upload`). Null when
+     * there is nothing to ask. The day comes from the server; when it cannot be asked, the question names no day.
+     */
+    suspend fun otherCloud(context: Context): CloudOtherCloud? = withContext(Dispatchers.IO) {
+        val client = client(context) ?: return@withContext null
+        val adapter = runCatching { CloudVaultAdapter(context) }.getOrNull() ?: return@withContext null
+        val files = runCatching { adapter.list().size }.getOrDefault(0)
+        if (!belongsElsewhere(CloudPreviewStore(context), client, adapter.binding, files)) return@withContext null
+        CloudOtherCloud(try { CloudAccount.accountInfo(client)?.restartedAt } catch (error: CancellationException) { throw error } catch (_: Exception) { null })
+    }
+
+    /** [upload]: the person chose "Upload my notes" for a cloud these folders did not sync with before ([otherCloud]). */
+    suspend fun setEnabled(context: Context, enabled: Boolean, upload: Boolean = false) {
         if (!enabled) { pauseRequested.set(true); cancel(context) }
         serialized {
         val store = CloudPreviewStore(context)
@@ -284,8 +309,9 @@ object CloudSyncManager {
         if (enabled) {
             pauseRequested.set(false)
             val client = requireNotNull(client(context)) { "Pair this device first" }
+            var files = 0
             val adapter = try {
-                CloudVaultAdapter(context).also { it.list() }
+                CloudVaultAdapter(context).also { files = it.list().size }
             } catch (error: IllegalStateException) {
                 throw CloudSyncException(error.message ?: "Local vault validation failed; no files were changed.")
             } catch (error: IllegalArgumentException) {
@@ -294,6 +320,9 @@ object CloudSyncManager {
             if (store.hasUploads(client.credentials.deviceId) && store.upload(scope(client, adapter.binding), client.credentials.deviceId) == null) {
                 throw CloudSyncException(OLD_UPLOAD)
             }
+            if (!upload && belongsElsewhere(store, client, adapter.binding, files)) throw CloudSyncException("The notes on this phone belong to another cloud. Turn on automatic sync on the JotDrop Cloud screen and choose there whether they go up.")
+            // From here on these folders belong to this cloud.
+            store.saveNotesCloud(client.credentials.vaultId, adapter.binding)
             settings.put("binding", adapter.binding)
         }
         // Sync starts again, perhaps for another folder: the card of an earlier sync goes, and the next sync says what waits.
@@ -353,7 +382,10 @@ object CloudSyncManager {
         }
         val settings = store.settings().put("enabled", false).put("message", message)
         store.saveSettings(settings)
+        // A phone that synced before the cloud of its folders was kept: remember it now, for the next sign-in.
+        if (client != null && store.notesCloud() == null) settings.optString("binding").takeIf { it.isNotEmpty() }?.let { store.saveNotesCloud(client.credentials.vaultId, it) }
         store.disconnect()
+        CloudStartOverNotice.learn(context, null)
         cancel(context)
         if (!signOut || client == null) return@serialized message
         val left = try {
@@ -884,6 +916,8 @@ object CloudSyncManager {
             // One status request, before anything goes up: whether this phone is on hold, the plan's maximum per file and
             // whether sealed mail waits (Mail to JotDrop).
             val cloudStatus = client.call("/status")
+            // A start-over that waits 7 days: the board and a notification say so, also on a phone that is on hold.
+            CloudStartOverNotice.learn(context, CloudAccount.waitingRestart(cloudStatus))
             val plan = syncPlanOf(cloudStatus)?.let { if (it.state == "ending") it.copy(goingOnHold = goingOnHold(client)) else it }
             if (CloudSyncHold.onHold(plan)) { hold(store, settings, plan!!); return@serialized null }
             val before = settings.toString()
@@ -1098,7 +1132,8 @@ object CloudSyncManager {
                 else -> "Sync failed. Local files and encrypted sync state were kept. Retry before editing cloud settings."
             }
             settings.put("message", message)
-            if (error is CloudRequestException && error.status == 401) settings.put("enabled", false)
+            // Signed out: a request that waited is finished, or no longer this phone's to stop.
+            if (error is CloudRequestException && error.status == 401) { settings.put("enabled", false); CloudStartOverNotice.learn(context, null) }
             store.saveSettings(settings)
             changed.value++
             throw CloudSyncException(message)

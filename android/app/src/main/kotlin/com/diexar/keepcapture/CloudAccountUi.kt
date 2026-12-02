@@ -85,7 +85,9 @@ internal object CloudAccountFlow {
     var heldBySignIn by mutableStateOf<String?>(null)
     /** Bumped when the offer changed the account, so the account section loads it again. */
     var accountChanged by mutableStateOf(0)
-    fun clear() { signup = null; login = null; reset = null; approval = null; deviceChoice = null; waitingFor = null; waitingForPerson = false; provider = null; totpSetup = null }
+    /** Starting the cloud over has to wait 7 days: from when it can be finished, for the screen that says so. */
+    var restartWaits by mutableStateOf<String?>(null)
+    fun clear() { signup = null; login = null; reset = null; approval = null; deviceChoice = null; waitingFor = null; waitingForPerson = false; provider = null; totpSetup = null; restartWaits = null }
 }
 
 /** The free plan's device limit was reached: the person picks the device this phone replaces, and `retry` repeats the same sign-in. */
@@ -123,6 +125,10 @@ private fun localTime(value: String): String = runCatching {
 
 private fun localDate(value: String): String = runCatching {
     DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(value))
+}.getOrDefault(value)
+
+private fun localMoment(value: String): String = runCatching {
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(ZoneId.systemDefault()).format(Instant.parse(value))
 }.getOrDefault(value)
 
 @Composable
@@ -167,8 +173,8 @@ private fun EmailField(value: String, onChange: (String) -> Unit, enabled: Boole
 }
 
 @Composable
-private fun CodeField(value: String, onChange: (String) -> Unit, enabled: Boolean) {
-    OutlinedTextField(value, { next -> if (next.length <= 6 && next.all(Char::isDigit)) onChange(next) }, label = { Text("6-digit code") },
+private fun CodeField(value: String, onChange: (String) -> Unit, enabled: Boolean, label: String = "6-digit code") {
+    OutlinedTextField(value, { next -> if (next.length <= 6 && next.all(Char::isDigit)) onChange(next) }, label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, enabled = enabled,
         modifier = Modifier.fillMaxWidth())
 }
@@ -294,9 +300,13 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
     var recovery by remember { mutableStateOf("") }
     var route by rememberSaveable { mutableStateOf("approve") }
     var understood by remember { mutableStateOf(false) }
+    // Starting over on an account with an authenticator: the server asks for its code first, or for "I lost it too".
+    var authenticator by remember { mutableStateOf(false) }
+    var authenticatorCode by remember { mutableStateOf("") }
+    var authenticatorLost by remember { mutableStateOf(false) }
     var newsletter by rememberSaveable { mutableStateOf(false) }
     var providers by remember { mutableStateOf<List<String>>(emptyList()) }
-    fun startAgain() { flow.clear(); password = ""; confirm = ""; code = ""; recovery = ""; understood = false }
+    fun startAgain() { flow.clear(); password = ""; confirm = ""; code = ""; recovery = ""; understood = false; authenticator = false; authenticatorCode = ""; authenticatorLost = false }
     LaunchedEffect(server) {
         delay(500)
         providers = runCatching { io { CloudAccount.providers(server) } }.getOrDefault(emptyList()).filter { it in PROVIDER_NAMES }
@@ -343,7 +353,15 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
         val reset = flow.reset
         val provider = flow.provider
         val waiting = flow.waitingFor
+        val restartWaits = flow.restartWaits
         when {
+            // Starting over waits while the cloud is in use or has an authenticator: the same choice works from that moment, for a week.
+            restartWaits != null -> {
+                Text("Your request is in", style = MaterialTheme.typography.titleLarge)
+                Text("For your safety this takes 7 days, and nothing is deleted until then. We emailed you about it, so you can stop this if it was not you. " +
+                    "From ${localMoment(restartWaits)}, come back here and choose \"Forgot password?\" and \"I have neither: start the cloud over\" again.")
+                Button(onClick = { startAgain(); mode = "signin" }, enabled = !busy) { Text("Back to sign in") }
+            }
             login != null -> {
                 Text("Enter your code", style = MaterialTheme.typography.titleLarge)
                 Text(if (login.secondFactor == "totp") "Open your authenticator app and enter the 6-digit code for JotDrop."
@@ -363,7 +381,7 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                 Button(onClick = { run { committed {
                     val result = checkNotNull(io { CloudAccount.confirmSignup(signup, code) })
                     keepRecoveryCode(context, result.recoveryCode)
-                    CloudSyncManager.connectAccount(context, result.client)
+                    CloudSyncManager.connectAccount(context, result.client, own = true)
                     startAgain()
                     flow.secureOffer = result.secureOffer
                 } } }, enabled = !busy && code.length == 6) { Text("Create account") }
@@ -380,7 +398,7 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                     Button(onClick = { run { committed {
                         val result = io { CloudAccount.providerSignUp(provider, cloudDeviceName(), newsletter) }
                         keepRecoveryCode(context, result.recoveryCode)
-                        CloudSyncManager.connectAccount(context, result.client)
+                        CloudSyncManager.connectAccount(context, result.client, own = true)
                         startAgain()
                     } } }, enabled = !busy) { Text("Create my cloud and start syncing") }
                 } else {
@@ -441,12 +459,31 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                         PasswordField(password, { password = it }, "New password", !busy)
                         PasswordField(confirm, { confirm = it }, "Repeat new password", !busy)
                         if (password.isNotEmpty()) Problem(newPasswordProblem(password, confirm))
+                        if (authenticator) {
+                            CodeField(authenticatorCode, { authenticatorCode = it }, !busy && !authenticatorLost, "Code from your authenticator app")
+                            CheckRow(authenticatorLost, { authenticatorLost = it }, "I lost my authenticator app too", !busy)
+                        }
                         Button(onClick = { run { committed {
-                            val result = io { CloudAccount.startOver(reset, code, password, cloudDeviceName()) }
+                            val result = try {
+                                io { CloudAccount.startOver(reset, code, password, cloudDeviceName(), authenticatorCode.takeIf { authenticator && !authenticatorLost }, authenticator && authenticatorLost) }
+                            } catch (failure: CloudRequestException) {
+                                // The email code stays valid, so the same form goes again with the code from the app.
+                                if (failure.code == "authenticator-required") {
+                                    authenticator = true
+                                    throw IllegalStateException("This account is protected by an authenticator app. Enter its code below, or tick \"I lost my authenticator app too\".")
+                                }
+                                // Starting over waits 7 days: nothing is deleted yet, and this email code is used up.
+                                val readyAt = failure.readyAt
+                                if (failure.code != "restart-waiting" || readyAt == null) throw failure
+                                startAgain()
+                                flow.restartWaits = readyAt
+                                return@committed
+                            }
                             keepRecoveryCode(context, result.recoveryCode)
-                            CloudSyncManager.connectAccount(context, result.client)
+                            CloudSyncManager.connectAccount(context, result.client, own = true)
                             startAgain()
-                        } } }, enabled = !busy && understood && code.length == 6 && newPasswordProblem(password, confirm) == null,
+                        } } }, enabled = !busy && understood && code.length == 6 && newPasswordProblem(password, confirm) == null &&
+                            (!authenticator || authenticatorLost || authenticatorCode.length == 6),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Delete the cloud copy and start over") }
                     }
                 }
