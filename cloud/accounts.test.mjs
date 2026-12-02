@@ -402,6 +402,12 @@ test('for 30 days after starting over, the email code alone is enough to start o
   assert.equal(later.body.code, 'authenticator-required');
 });
 
+// Older Android apps show a server text only up to 200 characters, plain ASCII on one line; the longest date must fit too.
+const fitsOldAndroid = (text) => {
+  const longest = text.replace(/\d{1,2} [A-Z][a-z]+ \d{4}/, '30 September 2026');
+  return longest.length < 200 && /^[\x20-\x7e]+$/.test(longest);
+};
+
 test('for 7 days after starting over, no new device can be approved', async (t) => {
   const app = await fixture(t);
   const phone = await signUp(app, 'seven@example.com');
@@ -417,6 +423,7 @@ test('for 7 days after starting over, no new device can be approved', async (t) 
   assert.equal(refused.status, 409);
   assert.equal(refused.body.code, 'cloud-restarted');
   assert.match(refused.body.error, /started over on 22 November 2026/);
+  assert.ok(fitsOldAndroid(refused.body.error), refused.body.error);
   assert.deepEqual((await app.api('/account/approvals', undefined, deviceHeaders(theirs.client))).body, { approvals: [] });
   app.advance(7 * DAY);
   assert.equal((await ask()).status, 201);
@@ -432,6 +439,7 @@ test('while a device was used in the last 30 days, starting over waits 7 days an
   assert.equal(first.body.code, 'restart-waiting');
   assert.equal(first.body.readyAt, new Date(requested + 7 * DAY).toISOString());
   assert.match(first.body.error, /29 October 2026/);
+  assert.ok(fitsOldAndroid(first.body.error), first.body.error);
   // The request used up the email code. Nothing is deleted, and the signed-in device is told.
   assert.equal((await first.again()).status, 401);
   const pending = { requestedAt: new Date(requested).toISOString(), readyAt: first.body.readyAt };

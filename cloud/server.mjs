@@ -936,7 +936,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   function refuseApprovalAfterRestart(account) {
     if (account.restartedAt + APPROVALS_PAUSED_AFTER_RESTART <= clock()) return;
     const day = new Date(account.restartedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-    fail(409, `This account's cloud was started over on ${day}, so for 7 days no new device can be approved. If you did that, sign in with your new password or your recovery code. If you did not, someone can read your email: change your email password first, then choose "Forgot password" and "I lost both: start an empty cloud".`, { code: 'cloud-restarted' });
+    // Under 200 characters: older Android apps show a longer server text as a general error instead.
+    fail(409, `This cloud was started over on ${day}: no new device can be approved for 7 days. Use your new password or recovery code. Not you? Change your email password first, then read our email.`, { code: 'cloud-restarted' });
   }
   // A start-over that waits for its day or for someone to finish it, as the account's devices see it.
   function waitingRestart(accountId) {
@@ -2389,9 +2390,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           return addDevice(vaultId, value.deviceName, value.deviceTokenHash);
         });
         if (started.waiting) {
-          // Answered as a refusal, so an app from before the wait shows this text instead of taking it for a new cloud.
+          // Answered as a refusal, so an app from before the wait shows this text instead of taking it for a new cloud
+          // (under 200 characters, or older Android apps show a general error instead).
           if (started.fresh) sendMailLater({ to: email, kind: 'restart-requested', readyAt: started.readyAt });
-          reply(409, { error: `Your request is in. For your safety this takes 7 days, so that you can stop it if this was not you: we emailed you how. From ${utcMoment(started.readyAt)}, come back here and choose "start an empty cloud" again.`, code: 'restart-waiting', readyAt: started.readyAt }); return;
+          reply(409, { error: `Your request is in. For your safety it takes 7 days: we emailed you how to stop it if this was not you. From ${utcMoment(started.readyAt)}, come back and choose "start an empty cloud" again.`, code: 'restart-waiting', readyAt: started.readyAt }); return;
         }
         reply(201, started);
         sendMailLater({ to: email, kind: 'cloud-restarted' }); return;
