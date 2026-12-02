@@ -282,7 +282,13 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
         if (wasConnected == false && connected) justSignedIn = true
         if (wasConnected == false && connected && status?.enabled == false && Storage.getVaultUri(context) != null) {
             snapshotFlow { busy }.first { !it }
-            if (CloudSyncManager.localFolderEmpty(context)) run { CloudSyncManager.setEnabled(context, true) } else askEnable()
+            if (CloudSyncManager.localFolderEmpty(context)) run { CloudSyncManager.setEnabled(context, true) }
+            else {
+                // The recovery code and what follows it come first: a question opened now would lie on top of them.
+                snapshotFlow { CloudAccountFlow.recoveryCode == null && CloudAccountFlow.secureOffer == null && !CloudAccountFlow.totpTurnedOn &&
+                    CloudAccountFlow.heldBySignIn == null }.first { it }
+                askEnable()
+            }
         }
         wasConnected = connected
     }
