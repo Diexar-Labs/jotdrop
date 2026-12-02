@@ -203,7 +203,8 @@ test('starting over unlinks Google and GitHub, and for 7 days a provider sign-in
   const first = await cloud.signIn('google', 'ann');
   const { client: laptop } = await providerSignUp(await providerTicket({ url: cloud.url, ...first }), { deviceName: 'Laptop' });
   assert.deepEqual((await accountInfo(laptop)).providers, ['google']);
-  // Someone who reads Ann's mail starts over: Google no longer opens the account.
+  // Someone who reads Ann's mail starts over a cloud nobody used for a month: Google no longer opens the account.
+  cloud.advance(31 * 24 * 60 * 60 * 1000);
   const reset = await startReset({ url: cloud.url, email: 'ann@example.com' });
   await new Promise((resolve) => setTimeout(resolve, 20));
   const code = cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code;

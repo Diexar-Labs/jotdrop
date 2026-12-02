@@ -188,6 +188,29 @@ tasks.register<JavaExec>("checkSyncHold") {
     mainClass.set("com.diexar.keepcapture.CloudSyncHoldCheckKt")
 }
 
+// Starting the cloud over: when a signed-in phone shows the notice, and when it asks before notes go up to another cloud.
+val startOverClasses = layout.buildDirectory.dir("start-over-check")
+val startOverSources = files("app/src/main/kotlin/com/diexar/keepcapture/CloudStartOver.kt", "checks/CloudStartOverCheck.kt")
+val startOverCompile = tasks.register<JavaExec>("startOverCompile") {
+    inputs.files(startOverSources)
+    outputs.dir(startOverClasses)
+    classpath(kotlinCompiler)
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    doFirst {
+        args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            "-d", startOverClasses.get().asFile.absolutePath)
+        args(startOverSources.files.map { it.absolutePath })
+    }
+}
+
+tasks.register<JavaExec>("checkStartOver") {
+    dependsOn(startOverCompile)
+    classpath(startOverClasses)
+    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    mainClass.set("com.diexar.keepcapture.CloudStartOverCheckKt")
+}
+
 // A drawing is a PNG with its lines inside; the same format as the web app and the plugins.
 val drawingFormatClasses = layout.buildDirectory.dir("drawing-format-check")
 val drawingFormatSources = files("app/src/main/kotlin/com/diexar/keepcapture/DrawingFormat.kt", "checks/DrawingFormatCheck.kt")

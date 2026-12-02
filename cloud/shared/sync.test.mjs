@@ -458,91 +458,116 @@ test('reading the changes feed in a shared space keeps a known file whose newest
   assert.ok(!index.objects.new);
 });
 
-// What remoteFiles reads, in memory: the changes feed, the newest version of each file with the device that made it (a
-// shared space names none) and whether that was "delete forever", and the cloud's devices with the app each one runs.
+// What remoteFiles reads, in memory: the changes feed and the newest version of each file. `byHand` is what the
+// encrypted manifest of a version says: the revision the web app made it as when it threw the file away (`true`: this
+// one). `deviceId` and `purged` are what the server says next to it; the cloud's devices say which app each one runs.
 function feedCloud() {
   const changes = [], files = new Map();
   const cloud = {
     devicesRead: 0,
-    offline: false,
-    change(id, deleted, deviceId, purged = false) {
-      const revision = (files.get(id)?.revision ?? 0) + 1;
-      files.set(id, { revision, deleted, ...(deviceId ? { deviceId } : {}), ...(purged ? { purged } : {}) });
+    reads: 0,
+    change(id, deleted, { deviceId, purged = false, byHand, path = `notes/${id}.md` } = {}) {
+      const revision = (files.get(id)?.answer.revision ?? 0) + 1;
+      files.set(id, { path, byHand: byHand === true ? revision : byHand, answer: { revision, deleted, ...(deviceId ? { deviceId } : {}), ...(purged ? { purged } : {}) } });
       changes.push({ id, revision, deleted });
     },
     client: {
       listChanges: async (after) => ({ changes: changes.slice(after), cursor: changes.length, hasMore: false }),
-      readManifest: async (id) => ({ ...files.get(id), manifest: { path: `notes/${id}.md`, hash: '00'.repeat(32), size: 0 } }),
+      readManifest: async (id) => {
+        cloud.reads++;
+        const { path, byHand, answer } = files.get(id);
+        return { ...answer, manifest: { path, hash: '00'.repeat(32), size: 0, ...(byHand === undefined ? {} : { byHand }) } };
+      },
       devices: async () => {
         cloud.devicesRead++;
-        if (cloud.offline) throw Object.assign(new Error('Offline'), { status: 503 });
-        return { devices: [{ id: 'browser', app: 'web' }, { id: 'desktop', app: 'obsidian' }, { id: 'agent', app: 'mcp' }, { id: 'old', app: null }] };
+        return { devices: [{ id: 'browser', app: 'web' }, { id: 'desktop', app: 'obsidian' }] };
       },
     },
   };
   return cloud;
 }
-// Each file as remoteFiles gives it: revision, deleted, and whether the web app deleted it.
-const marks = async (cloud, index) => Object.fromEntries((await remoteFiles(cloud.client, index)).map((entry) => [entry.path.slice(6, -3), [entry.revision, entry.deleted, entry.byHand === true]]));
+// Each file as remoteFiles gives it: revision, deleted, and whether the web app threw it away.
+const marks = async (cloud, index, options) => Object.fromEntries((await remoteFiles(cloud.client, index, options)).map((entry) => [entry.path.slice(6, -3), [entry.revision, entry.deleted, entry.byHand === true]]));
 
-test('reading the cloud marks a file the web app deleted, from the device the cloud names for that version', async () => {
+test('reading the cloud marks a file the web app threw away from what its encrypted manifest says, never from the device the server names', async () => {
   const cloud = feedCloud(), index = { cursor: 0, objects: {} }, six = ['a', 'b', 'c', 'd', 'e', 'f'];
-  for (const id of six) cloud.change(id, false, 'browser');
+  for (const id of six) cloud.change(id, false, { deviceId: 'browser' });
   assert.deepEqual(await marks(cloud, index), Object.fromEntries(six.map((id) => [id, [1, false, false]])));
-  // Nothing was deleted, so nobody asks which devices there are: not for files the web app wrote either.
-  assert.equal(cloud.devicesRead, 0);
-  // Deleted by the web app, by another app, by a device the cloud does not list, by one that never said its app, by
-  // an AI agent, and deleted forever in the web app.
-  for (const [id, deviceId] of [['a', 'browser'], ['b', 'desktop'], ['c', 'unlisted'], ['d', 'old'], ['e', 'agent']]) cloud.change(id, true, deviceId);
-  cloud.change('f', true, 'browser', true);
+  // a: thrown away in the web app, and its manifest says so for this version.
+  cloud.change('a', true, { deviceId: 'browser', byHand: true });
+  // b: deleted, and only the server says the web app's device did it. That is what a server that wants notes gone
+  // would say about every deletion: it does not count.
+  cloud.change('b', true, { deviceId: 'browser' });
+  // c: the manifest of an earlier deletion by hand, offered again as a later deletion.
+  cloud.change('c', true, { deviceId: 'browser', byHand: 1 });
+  // d: deleted forever, whatever its manifest says. e: by another app. f: by a device the server does not name.
+  cloud.change('d', true, { deviceId: 'browser', purged: true, byHand: true });
+  cloud.change('e', true, { deviceId: 'desktop' });
+  cloud.change('f', true);
   assert.deepEqual(await marks(cloud, index), Object.fromEntries(six.map((id) => [id, [2, true, id === 'a']])));
-  // The devices were read once for all of them.
-  assert.equal(cloud.devicesRead, 1);
+  // Nobody asks the server which devices there are any more.
+  assert.equal(cloud.devicesRead, 0);
   assert.deepEqual([index.objects.a.byHand, 'byHand' in index.objects.b, index.pending], [true, false, {}]);
-  // It is kept with the index: a sync that reads nothing new says the same, and reads no devices.
+  // It is kept with the index: a sync that reads nothing new says the same.
   assert.deepEqual((await marks(cloud, structuredClone(index))).a, [2, true, true]);
-  assert.equal(cloud.devicesRead, 1);
-  // Saved again it is a file like any other; deleted then by another app, it is not the web app's deletion.
-  cloud.change('a', false, 'browser');
+  // Put back by the server from the deleted version, the note carries the old words along: a file like any other.
+  cloud.change('a', false, { deviceId: 'browser', byHand: 2 });
   assert.deepEqual((await marks(cloud, index)).a, [3, false, false]);
   assert.ok(!('byHand' in index.objects.a));
-  cloud.change('a', true, 'desktop');
+  // Also when the words name this very version: a file that is not deleted was not thrown away.
+  cloud.change('f', false, { deviceId: 'browser', byHand: true });
+  assert.deepEqual((await marks(cloud, index)).f, [3, false, false]);
+  assert.ok(!('byHand' in index.objects.f));
+  // Deleted then by another app, which keeps the manifest it found: not the web app's deletion.
+  cloud.change('a', true, { deviceId: 'desktop', byHand: 2 });
   assert.deepEqual((await marks(cloud, index)).a, [4, true, false]);
-  // The version that is read counts. Deleted by another app, then put back and thrown away in the web app: the web app's.
-  cloud.change('b', false, 'browser');
-  cloud.change('b', true, 'browser');
-  assert.deepEqual((await marks(cloud, index)).b, [4, true, true]);
-  // Deleted forever in the web app is never marked: not on top of another app's deletion, where nothing says any
-  // more who deleted the file first, and not on top of the web app's own either.
-  cloud.change('c', true, 'browser', true);
-  cloud.change('b', true, 'browser', true);
-  const after = await marks(cloud, index);
-  assert.deepEqual([after.c, after.b], [[3, true, false], [5, true, false]]);
-  assert.ok(!('byHand' in index.objects.b));
+  // The version that is read counts. Deleted by another app, then put back and thrown away in the web app: by hand.
+  cloud.change('e', false, { deviceId: 'browser' });
+  cloud.change('e', true, { deviceId: 'browser', byHand: true });
+  assert.deepEqual((await marks(cloud, index)).e, [4, true, true]);
+  // Deleted forever on top of it is never marked.
+  cloud.change('e', true, { deviceId: 'browser', purged: true, byHand: 4 });
+  assert.deepEqual((await marks(cloud, index)).e, [5, true, false]);
+  assert.ok(!('byHand' in index.objects.e));
 });
 
-test('a shared space marks nothing, and a sync that cannot read the devices stops and marks the file the next time', async () => {
-  // A shared space names no devices: nothing is marked, and nobody asks which devices there are.
-  const space = feedCloud(), shared = { cursor: 0, objects: {} };
+test('a shared space marks nothing: another person writes the manifests there', async () => {
+  const space = feedCloud(), shared = { cursor: 0, objects: {} }, options = { skipBad: () => false };
   space.change('a', false);
-  await marks(space, shared);
-  space.change('a', true);
-  assert.deepEqual(await marks(space, shared), { a: [2, true, false] });
-  assert.equal(space.devicesRead, 0);
+  await marks(space, shared, options);
+  space.change('a', true, { byHand: true });
+  assert.deepEqual(await marks(space, shared, options), { a: [2, true, false] });
+  assert.ok(!('byHand' in shared.objects.a));
+});
 
-  // The devices cannot be read: the sync stops there, like for any request that fails, and the deletion is not kept
-  // as read. So the next sync reads it again, and marks it.
+test('a file whose path the sync does not take is left out of your own cloud too, and never stops the sync', async () => {
   const cloud = feedCloud(), index = { cursor: 0, objects: {} };
-  cloud.change('a', false, 'desktop');
-  await marks(cloud, index);
-  cloud.change('a', true, 'browser');
-  cloud.offline = true;
-  let saved;
-  await assert.rejects(remoteFiles(cloud.client, index, { save: async () => { saved = structuredClone(index); } }), /Offline/);
-  assert.deepEqual([saved.cursor, saved.pending, saved.objects.a.deleted], [2, { a: 2 }, false]);
-  cloud.offline = false;
-  assert.deepEqual(await marks(cloud, saved), { a: [2, true, true] });
-  assert.deepEqual(saved.pending, {});
+  cloud.change('good', false);
+  // A mail turned into a note and an attachment under names like the copies a device keeps for itself, a hidden
+  // file, a note that is no Markdown file and a file outside the two folders.
+  const refused = { mail: 'notes/Mail/2026-12-01 Re x.cloud-conflict-y 0123ab.md', part: 'attachments/mail-0123ab-1 a.cloud-recovery-b.pdf', hidden: 'notes/.hidden.md', plain: 'notes/list.txt', outside: 'other/note.md' };
+  for (const [id, path] of Object.entries(refused)) cloud.change(id, false, { path });
+  for (const path of Object.values(refused)) assert.throws(() => syncPath(path));
+  assert.deepEqual(await marks(cloud, index), { good: [1, false, false] });
+  assert.deepEqual([Object.keys(index.objects), index.pending], [['good'], {}]);
+  // Nothing waits to be read again: the next sync reads no file.
+  const reads = cloud.reads;
+  assert.deepEqual(await marks(cloud, index), { good: [1, false, false] });
+  assert.equal(cloud.reads, reads);
+  // Thrown away or changed later, such a file is still none of this device's.
+  cloud.change('mail', true, { path: refused.mail, byHand: true });
+  cloud.change('part', false, { path: refused.part });
+  assert.deepEqual(await marks(cloud, index), { good: [1, false, false] });
+  assert.deepEqual([Object.keys(index.objects), index.pending, cloud.reads], [['good'], {}, reads + 2]);
+  // A device that was stuck on one of them (read before, still waiting) gets past it.
+  const stuck = { cursor: 0, objects: {}, pending: { mail: 1 } };
+  assert.deepEqual(await marks(cloud, stuck), { good: [1, false, false] });
+  assert.deepEqual(stuck.pending, {});
+  // Your own cloud still stops at a file that does not open: there the key may be the wrong one.
+  const closed = feedCloud();
+  closed.change('good', false);
+  closed.client.readManifest = async () => { throw new Error('Does not open'); };
+  await assert.rejects(remoteFiles(closed.client, { cursor: 0, objects: {} }), /Does not open/);
 });
 
 test('a note deleted forever reaches devices that were away as a deletion, and an old copy does not come back', async (t) => {
@@ -1260,10 +1285,81 @@ test('notes deleted by hand in the web app are removed here as always, however m
   }
 });
 
-test('through the real server: 12 of 15 notes thrown away in the web app go from another device; thrown away by another app, or deleted forever, they wait', async (t) => {
+test('the web app throws a file away as a deleted version of its own: the same content, and inside it that this version was deleted by hand', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'jotdrop-sync-test-'));
+  const enrollmentToken = randomToken(), app = await createCloudServer({ dataDir: directory, enrollmentToken, freeDeviceLimit: 100, quotaBytes: 600 * 1024 });
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+  const web = (await CloudClient.create({ url: `http://127.0.0.1:${app.port}`, enrollmentToken, deviceName: 'Browser' })).client;
+  const used = async () => (await web.status()).usedBytes;
+  // A note that fits in its manifest, and a photo in encrypted pieces.
+  const note = text('A note to throw away'), photo = Uint8Array.from({ length: 200 * 1024 }, (_, index) => index % 251);
+  const noteId = (await web.write('notes/Away.md', note, 0)).id, photoId = (await web.write('attachments/photo.jpg', photo, 0)).id;
+  const before = await used();
+  assert.equal((await web.removeByHand(noteId, 1)).revision, 2);
+  assert.equal((await web.removeByHand(photoId, 1)).revision, 2);
+  for (const [id, bytes] of [[noteId, note], [photoId, photo]]) {
+    const read = await web.read(id);
+    assert.deepEqual([read.revision, read.deleted, decode(read.file.bytes) === decode(bytes)], [2, true, true]);
+    assert.equal((await web.readManifest(id)).manifest.byHand, 2);
+    // The version before is as it was, without those words.
+    assert.equal((await web.readManifest(id, 1)).manifest.byHand, undefined);
+  }
+  // The pieces of the photo count once: only the two small manifests are new.
+  assert.ok(await used() - before < 2048, `${await used() - before} bytes more`);
+  // Only the version it was made as is the deletion by hand. Put back from the deleted version and deleted the plain
+  // way, as any other app does, the note still carries the words of revision 2, and no reader takes them for it.
+  await web.restore(noteId, 2, 2);
+  await web.remove(noteId, 3);
+  const again = await web.readManifest(noteId);
+  assert.deepEqual([again.revision, again.deleted, again.manifest.byHand], [4, true, 2]);
+  const index = { cursor: 0, objects: {} };
+  assert.deepEqual((await remoteFiles(web, index)).map((entry) => [entry.path, entry.revision, entry.byHand === true]).sort(), [['attachments/photo.jpg', 2, true], ['notes/Away.md', 4, false]]);
+  // Another version was saved meanwhile: nothing is deleted, as for the plain deletion.
+  const moved = (await web.write('notes/Moved.md', text('one'), 0)).id;
+  await web.write('notes/Moved.md', text('two'), 1);
+  await assert.rejects(web.removeByHand(moved, 1), (error) => error.status === 409 && error.currentRevision === 2);
+  assert.equal((await web.read(moved)).deleted, false);
+  // A full cloud has no room for a manifest with the note in it: the plain deletion goes instead, so throwing away
+  // always works. Other devices then ask about it as about any other.
+  const big = Uint8Array.from({ length: 60 * 1024 }, (_, index) => 97 + index % 26);
+  const fullId = (await web.write('notes/Full.md', big, 0)).id;
+  while (true) {
+    try { await web.write(`attachments/fill-${await used()}.bin`, Uint8Array.from({ length: 50 * 1024 }, (_, index) => index % 251), 0); }
+    catch (error) { assert.equal(error.status, 507); break; }
+  }
+  assert.equal((await web.removeByHand(fullId, 1)).revision, 2);
+  const full = await web.readManifest(fullId);
+  assert.deepEqual([full.deleted, full.manifest.byHand], [true, undefined]);
+});
+
+test('a note under a name the sync does not take, written by another app, stays out of a device and its questions', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'jotdrop-sync-test-'));
+  const enrollmentToken = randomToken(), app = await createCloudServer({ dataDir: directory, enrollmentToken, freeDeviceLimit: 100 });
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+  const phone = (await CloudClient.create({ url: `http://127.0.0.1:${app.port}`, enrollmentToken, deviceName: 'Phone' })).client;
+  const web = await CloudClient.claim({ pairingCode: (await phone.makePairing('Browser')).pairingCode });
+  const a = device(phone);
+  for (const path of numbered(3)) a.files.set(path, text(`Text of ${path}`));
+  assert.equal((await a.sync()).uploaded, 3);
+  // The web app writes straight to the cloud, and takes names the sync refuses: here 12 of them, from mail.
+  const odd = Array.from({ length: 12 }, (_, index) => `notes/Mail/2026-12-01 Re ${index}.cloud-conflict-y 0123ab.md`);
+  for (const path of odd) await web.write(path, text('From a mail'), 0);
+  await web.write('notes/Mail/2026-12-01 Plain 0123ab.md', text('From a mail too'), 0);
+  // Every sync goes through, the ordinary note arrives, and nothing is asked: not now, and not when they are thrown away.
+  assert.deepEqual(await a.sync(), { ...still, downloaded: 1 });
+  assert.deepEqual(await a.sync(), still);
+  assert.deepEqual([...a.files.keys()].sort(), ['notes/Mail/2026-12-01 Plain 0123ab.md', ...numbered(3)].sort());
+  for (const path of odd) await web.removeByHand(await objectId(web.credentials.vaultKey, path), 1);
+  assert.deepEqual(await a.sync(), still);
+  assert.equal(Object.keys(a.tracked).length, 4);
+});
+
+test('through the real server: 12 of 15 notes thrown away in the web app go from another device; deleted any other way, also by a device the server calls the web app, or deleted forever, they wait', async (t) => {
   t.after(() => identifyClient());
   const paths = numbered(15), gone = paths.slice(0, 12);
-  for (const [deleter, asks] of [['web', false], ['obsidian', true], ['mcp', true]]) {
+  // 'web by hand' is the web app throwing notes away. 'web' is a deletion that only the server says the web app made:
+  // what a server that wants notes gone would say about any deletion.
+  for (const [deleter, asks] of [['web by hand', false], ['web', true], ['obsidian', true], ['mcp', true]]) {
     const directory = await mkdtemp(join(tmpdir(), 'jotdrop-sync-test-'));
     const enrollmentToken = randomToken(), app = await createCloudServer({ dataDir: directory, enrollmentToken, freeDeviceLimit: 100 });
     t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
@@ -1284,8 +1380,13 @@ test('through the real server: 12 of 15 notes thrown away in the web app go from
       }
       return late;
     };
-    identifyClient(deleter, deleter === 'web' ? undefined : '1.0.0');
-    for (const path of gone) await other.remove(await objectId(other.credentials.vaultKey, path), 1);
+    const byHand = deleter === 'web by hand', runs = byHand ? 'web' : deleter;
+    identifyClient(runs, runs === 'web' ? undefined : '1.0.0');
+    for (const path of gone) {
+      const id = await objectId(other.credentials.vaultKey, path);
+      if (byHand) await other.removeByHand(id, 1); else await other.remove(id, 1);
+    }
+    assert.equal((await phone.devices()).devices.find((entry) => entry.id === other.credentials.deviceId).app, runs);
     identifyClient('android', '0.28.84');
     assert.deepEqual(await a.sync(), asks ? { ...still, removed: asked(gone, 2) } : { ...still, deleted: 12 }, deleter);
     assert.equal(a.files.size, asks ? 15 : 3, deleter);

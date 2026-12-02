@@ -150,6 +150,8 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     var versions by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var compared by remember { mutableStateOf<Pair<Int, List<CloudVersionDiff.Line>?>?>(null) }
     var confirmEnable by remember { mutableStateOf(false) }
+    // Notes of another cloud than the one this phone is signed in to: that question comes before sync turns on.
+    var otherCloud by remember { mutableStateOf<CloudOtherCloud?>(null) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     // What Disconnect did: the screen shows the sign-in form right after, so say it in a dialog.
     var disconnected by remember { mutableStateOf<String?>(null) }
@@ -200,6 +202,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
         }
     }
     fun accountRun(action: suspend () -> Unit) = run(true, action)
+    fun askEnable() = run { val other = CloudSyncManager.otherCloud(context); if (other != null) otherCloud = other else confirmEnable = true }
     suspend fun cloud(): CloudClient = withContext(Dispatchers.IO) { CloudSyncManager.client(context) ?: throw CloudSyncException("Pair this device first") }
     fun loadFiles() = run { files = CloudSyncManager.cloudFiles(context).sortedBy { it.path }; selected = null }
     suspend fun showHistory(file: CloudListedFile) {
@@ -279,7 +282,13 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
         if (wasConnected == false && connected) justSignedIn = true
         if (wasConnected == false && connected && status?.enabled == false && Storage.getVaultUri(context) != null) {
             snapshotFlow { busy }.first { !it }
-            if (CloudSyncManager.localFolderEmpty(context)) run { CloudSyncManager.setEnabled(context, true) } else confirmEnable = true
+            if (CloudSyncManager.localFolderEmpty(context)) run { CloudSyncManager.setEnabled(context, true) }
+            else {
+                // The recovery code and what follows it come first: a question opened now would lie on top of them.
+                snapshotFlow { CloudAccountFlow.recoveryCode == null && CloudAccountFlow.secureOffer == null && !CloudAccountFlow.totpTurnedOn &&
+                    CloudAccountFlow.heldBySignIn == null }.first { it }
+                askEnable()
+            }
         }
         wasConnected = connected
     }
@@ -414,6 +423,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                     }
                 }
             } else {
+                item(key = "start-over") { StartOverNotice() }
                 item(key = "sync") {
                     CloudCard(Icons.Filled.CloudSync, "Sync") {
                         val held = CloudSyncHold.onHold(status!!.plan)
@@ -450,7 +460,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                                 Text("Automatic sync", style = MaterialTheme.typography.titleSmall)
                                 Text(if (status!!.enabled) "On" else "Off", style = MaterialTheme.typography.bodySmall)
                             }
-                            Switch(checked = status!!.enabled, onCheckedChange = { if (it) confirmEnable = true else run { CloudSyncManager.setEnabled(context, false) } },
+                            Switch(checked = status!!.enabled, onCheckedChange = { if (it) askEnable() else run { CloudSyncManager.setEnabled(context, false) } },
                                 enabled = !busy, modifier = Modifier.semantics { contentDescription = "Automatic cloud sync" })
                         }
                         var details by rememberSaveable { mutableStateOf(false) }
@@ -529,6 +539,10 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
         text = { Text("Cloud changes can update and remove synced local files. Recovery copies are kept. Do not use Syncthing or another sync system on the same folder. Confirm that this vault is dedicated to JotDrop Cloud.") },
         confirmButton = { TextButton(onClick = { confirmEnable = false; run { CloudSyncManager.setEnabled(context, true) } }) { Text("Enable cloud sync") } },
         dismissButton = { TextButton(onClick = { confirmEnable = false }) { Text("Cancel") } })
+    otherCloud?.let { other -> OtherCloudDialog(other, !busy,
+        onUpload = { otherCloud = null; run { CloudSyncManager.setEnabled(context, true, upload = true) } },
+        onStop = { otherCloud = null; run { disconnected = "Nothing from this phone was uploaded. " + CloudSyncManager.disconnect(context, signOut = true); files = emptyList(); devices = emptyList(); selected = null; generated = null } },
+        onDismiss = { otherCloud = null }) }
     if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false }, title = { Text("Disconnect this device?") },
         text = { Text("Sync will stop and this phone leaves the cloud's device list. Local notes and recovery copies are kept.") },
         confirmButton = { TextButton(onClick = { confirmDisconnect = false; run { disconnected = CloudSyncManager.disconnect(context, signOut = true); files = emptyList(); devices = emptyList(); selected = null; generated = null } }) { Text("Disconnect") } },

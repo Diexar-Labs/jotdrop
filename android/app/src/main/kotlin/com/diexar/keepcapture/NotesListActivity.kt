@@ -1696,6 +1696,7 @@ private fun NotesListScreen(
                 is NotesUiState.Loaded -> {
                     if (s.notes.isEmpty()) {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            StartOverNotice()
                             // An empty list is where this card matters most: every note may be gone from this phone.
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1724,6 +1725,7 @@ private fun NotesListScreen(
                                     },
                                 )
                             }
+                            StartOverNotice()
                             SyncHoldLine()
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             SearchAndFilterBar(

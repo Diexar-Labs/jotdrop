@@ -77,6 +77,7 @@
     "check:cloud-reload": "python cloud/reload_browser_check.py",
     "check:cloud-page-session": "python cloud/page_session_browser_check.py",
     "check:cloud-signed-out": "python cloud/signed_out_browser_check.py",
+    "check:cloud-start-over": "python cloud/start_over_browser_check.py",
     "check:cloud-tick-scroll": "python cloud/tick_scroll_browser_check.py",
     "check:cloud-open-card-scroll": "python cloud/open_card_scroll_browser_check.py",
     "check:cloud-human": "python cloud/human_browser_check.py",

@@ -67,8 +67,9 @@ export async function request(url, path, { method = 'GET', body, headers = {}, f
   try { result = JSON.parse(chunks.join('')); } catch { throw new CloudError('The server did not return a valid response.', response.status); }
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new CloudError('The server did not return a valid response.', response.status);
   // `code` names a plan limit ('device-limit' lists the devices to choose from, 'plus-required', 'device-paused' when sync
-  // is on hold on this device: its plan and devices still answer, plan.sync in /status says more).
-  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices });
+  // is on hold on this device: its plan and devices still answer, plan.sync in /status says more). 'restart-waiting' comes
+  // with `readyAt`, the moment from which starting over can be finished.
+  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt });
   return result;
 }
 
@@ -285,6 +286,8 @@ export class CloudClient {
   /**
    * The manifest only: `{ path, modifiedAt, size, hash, pieces }`, plus `bytes` when the file is inside it (a v1
    * object or a small v2 file). Enough to compare with a local file without downloading its pieces.
+   * `byHand`: the revision the web app made this version as when it threw the file away (removeByHand). It comes from
+   * inside the encrypted manifest; whether the version is that deletion is for the reader to compare.
    */
   async readManifest(id, revision) {
     if (!/^[0-9a-f]{64}$/.test(id) || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1))) throw new Error('Invalid file revision.');
@@ -306,6 +309,7 @@ export class CloudClient {
       if (bytes.length > MAX_FILE_BYTES) invalid();
       manifest = { path: value.path, modifiedAt: value.modifiedAt, size: bytes.length, hash: await sha256Hex(bytes), pieces: [], bytes };
     }
+    if (value.deleted?.by === 'hand' && Number.isSafeInteger(value.deleted.revision)) manifest.byHand = value.deleted.revision;
     return { ...result, manifest };
   }
 
@@ -334,6 +338,41 @@ export class CloudClient {
 
   objectPath(id) { if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Invalid object ID.'); return `/objects/${id}`; }
   remove(id, baseRevision) { return this.call(this.objectPath(id), 'DELETE', { baseRevision }); }
+  /**
+   * The web app throws a file away. The deleted version is one this device makes itself: the same content, and inside
+   * the encrypted manifest that it was deleted by hand, as version `baseRevision + 1`. The server cannot add that, nor
+   * move it to another version, so other devices can tell this deletion from any other and remove the file without
+   * asking (sync.mjs). The pieces of a large file stay where they are; only the manifest is new.
+   * When the cloud has no room for it, or the version does not open, the plain deletion goes instead: throwing a file
+   * away always works, and other devices then ask as for any other deletion.
+   * @param {{ signal?: AbortSignal }} [options]
+   */
+  async removeByHand(id, baseRevision, { signal } = {}) {
+    const { vaultKey, vaultId } = this.credentials;
+    let entry;
+    try { entry = await this.readManifest(id); }
+    catch (error) {
+      if (error.status !== undefined || error instanceof TypeError || ['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+      return this.remove(id, baseRevision);
+    }
+    if (entry.revision !== baseRevision) throw new CloudError('Another version was saved. Review both versions.', 409, entry.revision);
+    const { manifest } = entry;
+    let chunks = manifest.pieces;
+    if (manifest.bytes && manifest.size > INLINE_BYTES) {
+      // A version from before encrypted pieces: its pieces go up first, as for any save.
+      const prepared = await this.prepareWrite(manifest.path, manifest.bytes, baseRevision, manifest.modifiedAt);
+      await this.uploadPieces(prepared, manifest.bytes, { signal });
+      chunks = prepared.chunks.map((name, index) => ({ name, size: Math.min(CHUNK_BYTES, manifest.size - index * CHUNK_BYTES) + 28 }));
+    }
+    const value = { v: 2, path: manifest.path, modifiedAt: manifest.modifiedAt, size: manifest.size, hash: manifest.hash, chunks, ...(chunks.length ? {} : { content: bytesToBase64(manifest.bytes) }), deleted: { by: 'hand', revision: baseRevision + 1 } };
+    const envelope = JSON.stringify(await encryptEnvelope(vaultKey, value, `jotdrop:object:v1:${vaultId}:${id}`));
+    try { return await this.call(this.objectPath(id), 'DELETE', { baseRevision, envelope, chunks: chunks.map((chunk) => chunk.name) }, { signal }); }
+    catch (error) {
+      // Storage full, or a file above what the plan takes now.
+      if (error.status !== 507 && error.status !== 413) throw error;
+      return this.remove(id, baseRevision);
+    }
+  }
   /**
    * Delete forever: the cloud drops every version of the file at `path` and keeps only a deleted version without
    * content (its path, encrypted, so other devices still see it as deleted). `baseRevision` is the version shown.

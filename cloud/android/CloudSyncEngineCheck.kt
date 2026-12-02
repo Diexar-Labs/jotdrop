@@ -1626,91 +1626,104 @@ private fun checkBrakeThere() {
 }
 
 /**
- * Which device deleted a file (design A10, phase R4): [CloudSyncEngine.remoteFiles] marks a file the web app deleted,
- * from the device the cloud names for the version that was read. The same cases as cloud/shared/sync.test.mjs.
+ * Which deletion the web app made by hand (design A10, phase R4): [CloudSyncEngine.remoteFiles] marks a file from what
+ * its encrypted manifest says, never from the device the server names. And a file under a path the sync does not take
+ * is left out, in your own cloud too. The same cases as cloud/shared/sync.test.mjs.
  */
 private fun checkDeleters() {
-    // What remoteFiles reads, in memory: the changes feed, the newest version of each file with the device that made
-    // it (a shared space names none) and whether that was "delete forever", and the cloud's devices with their apps.
+    // What remoteFiles reads, in memory: the changes feed and the newest version of each file. `byHand` is what the
+    // encrypted manifest of a version says: the revision the web app made it as when it threw the file away (0: this
+    // one). `purged` is what the server says next to it.
     class Feed {
         val changes = mutableListOf<CloudChange>()
         val files = mutableMapOf<String, CloudManifest>()
-        var devicesRead = 0
-        var offline = false
-        fun change(id: String, deleted: Boolean, deviceId: String? = null, purged: Boolean = false) {
+        var reads = 0
+        var closed = false
+        fun change(id: String, deleted: Boolean, byHand: Int? = null, purged: Boolean = false, path: String = "notes/$id.md") {
             val revision = (files[id]?.revision ?: 0) + 1
-            files[id] = CloudManifest(id, revision, "notes/$id.md", deleted, 0, "h", emptyList(), null, deviceId, purged)
+            files[id] = CloudManifest(id, revision, path, deleted, 0, "h", emptyList(), null, if (byHand == 0) revision else byHand, purged)
             changes += CloudChange(id, revision)
         }
-        /** Each file as remoteFiles gives it: revision, deleted, and whether the web app deleted it. */
-        fun marks(index: CloudRemoteIndex, save: () -> Unit = {}): Map<String, Triple<Int, Boolean, Boolean>> = CloudSyncEngine.remoteFiles(index,
-            { after -> CloudChanges(changes.drop(after.toInt()), changes.size.toLong(), false) }, { id -> files.getValue(id) }, { error("No file is downloaded") }, save = save,
-            devices = {
-                devicesRead++
-                check(!offline) { "Offline" }
-                mapOf("browser" to "web", "desktop" to "obsidian", "agent" to "mcp", "old" to null)
-            },
+        /** Each file as remoteFiles gives it: revision, deleted, and whether the web app threw it away. */
+        fun marks(index: CloudRemoteIndex, skipBad: ((String) -> Boolean)? = null): Map<String, Triple<Int, Boolean, Boolean>> = CloudSyncEngine.remoteFiles(index,
+            { after -> CloudChanges(changes.drop(after.toInt()), changes.size.toLong(), false) },
+            { id -> reads++; check(!closed) { "Does not open" }; files.getValue(id) }, { error("No file is downloaded") }, skipBad = skipBad,
         ).associate { it.path.removePrefix("notes/").removeSuffix(".md") to Triple(it.revision, it.deleted, it.byHand) }
     }
     fun mark(revision: Int, deleted: Boolean, byHand: Boolean = false) = Triple(revision, deleted, byHand)
     val six = listOf("a", "b", "c", "d", "e", "f")
 
-    // 1. A file the web app deleted is marked, from the device the cloud names for that version.
+    // 1. A file the web app threw away is marked from what its manifest says for this version, and from nothing else.
     Feed().run {
         val index = CloudRemoteIndex()
-        for (id in six) change(id, false, "browser")
-        // Nothing was deleted, so nobody asks which devices there are: not for files the web app wrote either.
-        check(marks(index) == six.associateWith { mark(1, false) } && devicesRead == 0)
-        // Deleted by the web app, by another app, by a device the cloud does not list, by one that never said its app,
-        // by an AI agent, and deleted forever in the web app.
-        for ((id, deviceId) in six.zip(listOf("browser", "desktop", "unlisted", "old", "agent"))) change(id, true, deviceId)
-        change("f", true, "browser", purged = true)
-        // The devices were read once for all of them.
-        check(marks(index) == six.associateWith { mark(2, true, it == "a") } && devicesRead == 1)
+        for (id in six) change(id, false)
+        check(marks(index) == six.associateWith { mark(1, false) })
+        // a: thrown away in the web app, and its manifest says so for this version.
+        change("a", true, byHand = 0)
+        // b: deleted without those words. Whatever the server says about the device that did it does not count.
+        change("b", true)
+        // c: the manifest of an earlier deletion by hand, offered again as a later deletion.
+        change("c", true, byHand = 1)
+        // d: deleted forever, whatever its manifest says. e and f: deleted by another app.
+        change("d", true, byHand = 0, purged = true)
+        change("e", true)
+        change("f", true)
+        check(marks(index) == six.associateWith { mark(2, true, it == "a") })
         check(index.objects.getValue("a").byHand && !index.objects.getValue("b").byHand && index.pending.isEmpty())
-        // It is kept with the index: a sync that reads nothing new says the same, and reads no devices.
-        check(marks(index).getValue("a") == mark(2, true, true) && devicesRead == 1)
-        // Saved again it is a file like any other; deleted then by another app, it is not the web app's deletion.
-        change("a", false, "browser")
+        // It is kept with the index: a sync that reads nothing new says the same.
+        check(marks(index).getValue("a") == mark(2, true, true))
+        // Put back by the server from the deleted version, the note carries the old words along: a file like any other.
+        change("a", false, byHand = 2)
         check(marks(index).getValue("a") == mark(3, false) && !index.objects.getValue("a").byHand)
-        change("a", true, "desktop")
+        // Also when the words name this very version: a file that is not deleted was not thrown away.
+        change("f", false, byHand = 0)
+        check(marks(index).getValue("f") == mark(3, false) && !index.objects.getValue("f").byHand)
+        // Deleted then by another app, which keeps the manifest it found: not the web app's deletion.
+        change("a", true, byHand = 2)
         check(marks(index).getValue("a") == mark(4, true))
-        // The version that is read counts. Deleted by another app, then put back and thrown away in the web app: the web app's.
-        change("b", false, "browser")
-        change("b", true, "browser")
-        check(marks(index).getValue("b") == mark(4, true, true))
-        // Deleted forever in the web app is never marked: not on top of another app's deletion, where nothing says any
-        // more who deleted the file first, and not on top of the web app's own either.
-        change("c", true, "browser", purged = true)
-        change("b", true, "browser", purged = true)
-        val after = marks(index)
-        check(after.getValue("c") == mark(3, true) && after.getValue("b") == mark(5, true) && !index.objects.getValue("b").byHand)
+        // The version that is read counts. Deleted by another app, then put back and thrown away in the web app: by hand.
+        change("e", false)
+        change("e", true, byHand = 0)
+        check(marks(index).getValue("e") == mark(4, true, true))
+        // Deleted forever on top of it is never marked.
+        change("e", true, byHand = 4, purged = true)
+        check(marks(index).getValue("e") == mark(5, true) && !index.objects.getValue("e").byHand)
     }
 
-    // 2. A shared space names no devices: nothing is marked, and nobody asks which devices there are.
+    // 2. A shared space marks nothing: another person writes the manifests there.
     Feed().run {
         val index = CloudRemoteIndex()
         change("a", false)
-        marks(index)
-        change("a", true)
-        check(marks(index) == mapOf("a" to mark(2, true)) && devicesRead == 0)
+        marks(index) { false }
+        change("a", true, byHand = 0)
+        check(marks(index) { false } == mapOf("a" to mark(2, true)) && !index.objects.getValue("a").byHand)
     }
 
-    // 3. The devices cannot be read: the sync stops there, like for any request that fails, and the deletion is not
-    // kept as read. So the next sync reads it again, and marks it.
+    // 3. A file whose path the sync does not take is left out of your own cloud too, and never stops the sync: a mail
+    // turned into a note and an attachment under names like the copies a device keeps for itself, a hidden file, a
+    // note that is no Markdown file and a file outside the two folders.
     Feed().run {
         val index = CloudRemoteIndex()
-        change("a", false, "desktop")
-        marks(index)
-        change("a", true, "browser")
-        offline = true
-        var saved = CloudRemoteIndex()
-        check(runCatching { marks(index) { saved = CloudRemoteIndex(index.cursor, LinkedHashMap(index.objects), LinkedHashMap(index.pending)) } }.exceptionOrNull()?.message == "Offline")
-        check(saved.cursor == 2L && saved.pending == mapOf("a" to 2) && !saved.objects.getValue("a").deleted)
-        offline = false
-        check(marks(saved) == mapOf("a" to mark(2, true, true)) && saved.pending.isEmpty())
+        val refused = mapOf("mail" to "notes/Mail/2026-12-01 Re x.cloud-conflict-y 0123ab.md", "part" to "attachments/mail-0123ab-1 a.cloud-recovery-b.pdf",
+            "hidden" to "notes/.hidden.md", "plain" to "notes/list.txt", "outside" to "other/note.md")
+        change("good", false)
+        for ((id, path) in refused) { check(runCatching { CloudSyncEngine.path(path) }.isFailure); change(id, false, path = path) }
+        check(marks(index) == mapOf("good" to mark(1, false)) && index.objects.keys == setOf("good") && index.pending.isEmpty())
+        // Nothing waits to be read again: the next sync reads no file.
+        val before = reads
+        check(marks(index) == mapOf("good" to mark(1, false)) && reads == before)
+        // Thrown away or changed later, such a file is still none of this device's.
+        change("mail", true, byHand = 0, path = refused.getValue("mail"))
+        change("part", false, path = refused.getValue("part"))
+        check(marks(index) == mapOf("good" to mark(1, false)) && index.objects.keys == setOf("good") && index.pending.isEmpty() && reads == before + 2)
+        // A device that was stuck on one of them (read before, still waiting) gets past it.
+        val stuck = CloudRemoteIndex(0, LinkedHashMap(), LinkedHashMap(mapOf("mail" to 1)))
+        check(marks(stuck) == mapOf("good" to mark(1, false)) && stuck.pending.isEmpty())
+        // Your own cloud still stops at a file that does not open: there the key may be the wrong one.
+        closed = true
+        check(runCatching { marks(CloudRemoteIndex()) }.exceptionOrNull()?.message == "Does not open")
     }
-    println("Native web app deletion checks passed: a file the web app deleted is marked from the device the cloud names for that version, one deleted forever never, in a shared space or for a device the cloud does not list as the web app nothing is marked, and a sync that cannot read the devices stops and marks the file the next time")
+    println("Native web app deletion checks passed: a file the web app threw away is marked from what its encrypted manifest says for that version and never from the device the server names, one deleted forever or in a shared space never, and a file under a path the sync does not take is left out of your own cloud without stopping the sync")
 }
 
 /**

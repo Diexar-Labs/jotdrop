@@ -271,7 +271,8 @@ test('starting over with a new workspace key leaves no blob of the old one behin
   cloud.plus(phone);
   await saveSharedKey(phone, CONFIG);
   assert.equal(rows(cloud, phone).length, 1);
-  cloud.advance(MINUTE + 1);
+  // Nobody used this cloud for a month, so starting over does not wait 7 days.
+  cloud.advance(31 * DAY);
   const { resetId } = (await cloud.api('/auth/reset/start', { email })).body;
   const restarted = await cloud.api('/auth/reset/restart', { resetId, code: cloud.mails.filter((mail) => mail.kind === 'reset').at(-1).code, confirm: 'DELETE CLOUD DATA', recoveryTokenHash: await hashToken(randomToken()), deviceName: 'New', deviceTokenHash: await hashToken(randomToken()), authKey: randomToken(), kdf: kdf(), wrappedVaultKey: await wrapped(generateVaultKey()) });
   assert.equal(restarted.status, 201);

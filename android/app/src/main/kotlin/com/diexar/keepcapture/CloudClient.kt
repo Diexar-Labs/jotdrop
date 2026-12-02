@@ -41,7 +41,8 @@ class CloudDeviceInfo(val id: String, val name: String, val lastSeenAt: String)
 /** A v2 upload whose missing pieces need the file, which changed or went away since; the newer local file wins. */
 class CloudSourceMissingException : IllegalStateException("The file is needed to finish this upload. The encrypted draft was kept.")
 /** `code` names a plan limit: "device-limit" comes with the active `devices` to choose from, "plus-required" with none. */
-class CloudRequestException(val status: Int, val serverMessage: String? = null, val code: String? = null, val devices: List<CloudDeviceInfo> = emptyList()) : Exception(if (status == 409) "A newer cloud version exists. Your local draft was kept; refresh and compare before saving." else "Cloud request failed ($status). Your local draft was kept.")
+/** [readyAt]: with code "restart-waiting", from when starting the cloud over can be finished. */
+class CloudRequestException(val status: Int, val serverMessage: String? = null, val code: String? = null, val devices: List<CloudDeviceInfo> = emptyList(), val readyAt: String? = null) : Exception(if (status == 409) "A newer cloud version exists. Your local draft was kept; refresh and compare before saving." else "Cloud request failed ($status). Your local draft was kept.")
 
 /** Encrypted HTTPS transport; local vault access belongs to the sync adapter. */
 class CloudClient(val credentials: CloudCredentials) {
@@ -129,18 +130,20 @@ class CloudClient(val credentials: CloudCredentials) {
         val response = request(credentials.url, "/objects/$id${if (version == null) "" else "?revision=$version"}", "GET", null, credentials, limitSeconds = 300)
         val encrypted = parseEnvelope(response.getString("envelope"))
         val value = JSONObject(utf8(CloudCrypto.decrypt(credentials.vaultKey, encrypted, "jotdrop:object:v1:${credentials.vaultId}:$id")))
-        return manifest(id, revision(response), response.getBoolean("deleted"), value, CloudCrypto.safePath(value.getString("path")),
-            if (response.isNull("deviceId")) null else response.getString("deviceId"), response.optBoolean("purged"))
+        // What a deleted version the web app made says about itself: the revision it threw the file away as.
+        val byHand = value.optJSONObject("deleted")?.takeIf { it.optString("by") == "hand" }?.opt("revision")
+            ?.let { if (it is Int || it is Long) (it as Number).toLong() else null }?.takeIf { it in 1..Int.MAX_VALUE }?.toInt()
+        return manifest(id, revision(response), response.getBoolean("deleted"), value, CloudCrypto.safePath(value.getString("path")), byHand, response.optBoolean("purged"))
     }
 
-    private fun manifest(id: String, revision: Int, deleted: Boolean, value: JSONObject, path: String, deviceId: String? = null, purged: Boolean = false): CloudManifest {
+    private fun manifest(id: String, revision: Int, deleted: Boolean, value: JSONObject, path: String, byHand: Int? = null, purged: Boolean = false): CloudManifest {
         val invalid = "Encrypted file validation failed. No local files were changed."
         require(CloudCrypto.objectId(credentials.vaultKey, path) == id) { "Encrypted file identity does not match" }
         Instant.parse(value.getString("modifiedAt"))
         if (value.optInt("v", 1) != 2) {
             val bytes = CloudCrypto.decode(value.getString("content"))
             require(bytes.size <= CloudCrypto.MAX_FILE_BYTES) { "Cloud file exceeds the 4 MiB preview limit" }
-            return CloudManifest(id, revision, path, deleted, bytes.size, CloudSyncEngine.hash(bytes), emptyList(), bytes, deviceId, purged)
+            return CloudManifest(id, revision, path, deleted, bytes.size, CloudSyncEngine.hash(bytes), emptyList(), bytes, byHand, purged)
         }
         val size = value.getLong("size")
         val hash = value.getString("hash")
@@ -154,7 +157,7 @@ class CloudClient(val credentials: CloudCredentials) {
             }
         }
         val bytes = if (count == 0) CloudCrypto.decode(value.getString("content")).also { require(it.size.toLong() == size && CloudCrypto.sha256Hex(it) == hash) { invalid } } else null
-        return CloudManifest(id, revision, path, deleted, size.toInt(), CloudCrypto.encode(hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()), pieces, bytes, deviceId, purged)
+        return CloudManifest(id, revision, path, deleted, size.toInt(), CloudCrypto.encode(hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()), pieces, bytes, byHand, purged)
     }
 
     /** The file's bytes from its manifest, piece by piece; each piece and the whole file are checked. */
@@ -279,10 +282,6 @@ class CloudClient(val credentials: CloudCredentials) {
         return revision(call("${objectPath(id)}/restore", "POST", JSONObject().put("revision", version).put("baseRevision", baseRevision)))
     }
     fun devices(): JSONObject = call("/devices")
-    /** The cloud's devices by id, the signed-out ones too, each with the app it runs; null for one that never said. */
-    fun deviceApps(): Map<String, String?> = devices().getJSONArray("devices").let { list ->
-        (0 until list.length()).map(list::getJSONObject).associate { it.getString("id") to if (it.isNull("app")) null else it.getString("app") }
-    }
     /** The devices that sync when the plan syncs fewer than are signed in: exactly as many as the plan's limit. */
     fun setSyncDevices(ids: List<String>): JSONObject {
         require(ids.all(::validId)) { "Invalid device identity" }
@@ -344,7 +343,9 @@ class CloudClient(val credentials: CloudCredentials) {
                 val name = plainText(device.optString("name"), 80) ?: return@mapNotNull null
                 device.optString("id").takeIf(::validId)?.let { CloudDeviceInfo(it, name, device.optString("lastSeenAt")) }
             }
-            return CloudRequestException(status, plainText(error?.optString("error"), 200), plainText(error?.optString("code"), 40), devices)
+            // The server's own words can run to a few sentences (why a new device cannot be approved yet).
+            return CloudRequestException(status, plainText(error?.optString("error"), 500), plainText(error?.optString("code"), 40), devices,
+                plainText(error?.optString("readyAt"), 40)?.takeIf { CloudStartOver.time(it) != null })
         }
         private fun utf8(bytes: ByteArray): String = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
@@ -546,6 +547,13 @@ class CloudPreviewStore(context: Context) {
     fun saveProviderStart(value: JSONObject) = save("provider-start", value)
     fun clearProviderStart() = synchronized(lock) { AtomicFile(File(folder, "provider-start")).delete() }
     /** Shared spaces by id, with their key: known here until the person decides what to do with the folder. */
+    /**
+     * The cloud the notes in the local folders belong to (`vaultId`, `binding`), kept through Disconnect: signed in to
+     * another cloud, nothing goes up before the person says so ([CloudStartOver.otherCloud]).
+     */
+    fun notesCloud(): JSONObject? = load("notes-cloud")
+    fun saveNotesCloud(vaultId: String, binding: String) = save("notes-cloud", JSONObject().put("vaultId", vaultId).put("binding", binding))
+    fun clearNotesCloud() = synchronized(lock) { AtomicFile(File(folder, "notes-cloud")).delete() }
     fun spaces(): JSONObject = load("spaces") ?: JSONObject()
     fun saveSpaces(value: JSONObject) = save("spaces", value)
     fun settings(): JSONObject = load("sync-settings") ?: JSONObject()

@@ -7,13 +7,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import qrcode from 'qrcode-generator';
-import { createBrevoList, createSesMailer } from './mailer.mjs';
+import { createBrevoList, createSesMailer, utcMoment } from './mailer.mjs';
 import { EARLY_FEATURES, MAX_VOTES, ROADMAP } from './roadmap.mjs';
 import { MAILS_PER_DAY, MAILS_PER_HOUR, MAX_MAIL_BYTES, MAX_PENDING_BYTES, MAX_PENDING_ITEMS } from './shared/mail.mjs';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 12 * 1024 * 1024;
 const MAX_METADATA_BODY = 16 * 1024;
+// A deletion may bring the manifest of the file it throws away: a file of up to 64 KiB inside it, or the names of its pieces.
+const MAX_DELETE_BODY = 256 * 1024;
 // A sealed 20 MB mail arrives from the mailin process as base64 with some envelope overhead.
 const MAX_MAILIN_BODY = 32 * 1024 * 1024;
 const MAX_MAIL_PARTS = 20, MAX_MAIL_SENDERS = 200;
@@ -47,6 +49,9 @@ const DAY = 24 * 60 * 60 * 1000;
 // After starting over: for 7 days no new device can be approved, and for 30 days the email code alone can start over again.
 const APPROVALS_PAUSED_AFTER_RESTART = 7 * DAY;
 const RESTART_TAKEBACK = 30 * DAY;
+// Starting over without the authenticator code waits 7 days when an authenticator is on or a device used the cloud in the
+// last 30 days: time for the owner's devices to show it and stop it. From its day the request stays open for a week.
+const RESTART_WAIT = 7 * DAY, RESTART_OPEN = 7 * DAY, RESTART_ACTIVE = 30 * DAY;
 // JotDrop Plus: the free plan keeps 30 days of open history; after Plus ends, 90 more days stay open.
 const FREE_HISTORY = 30 * DAY;
 const PLUS_GRACE = 90 * DAY;
@@ -368,6 +373,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (!all('PRAGMA table_info(devices)').some((column) => column.name === 'app')) db.exec('ALTER TABLE devices ADD COLUMN app TEXT; ALTER TABLE devices ADD COLUMN appVersion TEXT;');
       // When the account last started over with an empty cloud (0: never); an older server ignores the column.
       if (!all('PRAGMA table_info(accounts)').some((column) => column.name === 'restartedAt')) db.exec('ALTER TABLE accounts ADD COLUMN restartedAt INTEGER NOT NULL DEFAULT 0;');
+      // A start-over that waits: asked when, possible from when, and until when. No foreign key: an older server must keep deleting accounts.
+      db.exec('CREATE TABLE IF NOT EXISTS restarts(accountId TEXT PRIMARY KEY, requestedAt INTEGER NOT NULL, readyAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL);');
       // A trial that runs: when its 14 days end, and `mail` 1 = "ends in 3 days" sent, 2 = "ended" sent or not needed.
       // Its own table, so `plans` keeps three columns for an older server after a rollback.
       db.exec('CREATE TABLE IF NOT EXISTS trials(vaultId TEXT PRIMARY KEY, trialUntil INTEGER NOT NULL, mail INTEGER NOT NULL DEFAULT 0);');
@@ -929,7 +936,13 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   function refuseApprovalAfterRestart(account) {
     if (account.restartedAt + APPROVALS_PAUSED_AFTER_RESTART <= clock()) return;
     const day = new Date(account.restartedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-    fail(409, `This account's cloud was started over on ${day}, so for 7 days no new device can be approved. If you did that, sign in with your new password or your recovery code. If you did not, someone can read your email: change your email password first, then choose "Forgot password" and "I lost both: start an empty cloud".`, { code: 'cloud-restarted' });
+    // Under 200 characters: older Android apps show a longer server text as a general error instead.
+    fail(409, `This cloud was started over on ${day}: no new device can be approved for 7 days. Use your new password or recovery code. Not you? Change your email password first, then read our email.`, { code: 'cloud-restarted' });
+  }
+  // A start-over that waits for its day or for someone to finish it, as the account's devices see it.
+  function waitingRestart(accountId) {
+    const asked = one('SELECT requestedAt,readyAt FROM restarts WHERE accountId=? AND expiresAt>?', accountId, clock());
+    return asked && { requestedAt: new Date(asked.requestedAt).toISOString(), readyAt: new Date(asked.readyAt).toISOString() };
   }
   const totpAad = (accountId) => Buffer.from(`jotdrop:totp:v1:${accountId}`);
   function sealTotp(secret, accountId) {
@@ -955,6 +968,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   function setCredentials(accountId, next) {
     run('UPDATE accounts SET kdf=?,authHash=?,wrappedVaultKey=?,passwordChangedAt=?,failedLogins=0,lockedUntil=0 WHERE id=?', next.kdf, next.authHash, next.wrappedVaultKey, new Date(clock()).toISOString(), accountId);
     run('DELETE FROM login_challenges WHERE accountId=?', accountId);
+    // A new password ends a start-over that waits: the owner is back in, or it just happened.
+    run('DELETE FROM restarts WHERE accountId=?', accountId);
   }
   // A taken address gets a warning mail instead of a code; the caller sees the same answer either way.
   // Each signup has its own ID, so a later signup for the same address cannot replace a pending one.
@@ -1092,7 +1107,11 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     if (space.frozenAt) fail(403, 'This shared space is read-only.', { code: 'space-frozen' });
     if (!fits(vaultId, 0, deviceId, id)) storageFull(vaultId);
   }
-  /** `pieces`: for a v2 save, the names of its encrypted pieces, already uploaded (none for a small file); a stored envelope keeps its own. */
+  /**
+   * `pieces`: for a v2 save, the names of its encrypted pieces, already uploaded (none for a small file); a stored envelope keeps its own.
+   * A deletion without an envelope keeps the envelope of the version it deletes. With one, the device made the deleted
+   * version itself: the same file, with what it has to say about the deletion inside, where only devices can read it.
+   */
   function append(vaultId, deviceId, id, baseRevision, envelope, deleted, pieces = null) {
     return transaction(() => {
       requireAccess(vaultId, deviceId);
@@ -1104,7 +1123,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (receipt) return { id, ...receipt };
       requireWritable(vaultId, deviceId, id);
       if ((current?.revision || 0) !== baseRevision) fail(409, 'Another version was saved. Review both versions.', { currentRevision: current?.revision || 0 });
-      if (deleted) { if (!current) fail(404, 'File not found'); envelope = current.envelope; }
+      if (deleted) { if (!current) fail(404, 'File not found'); envelope ??= current.envelope; }
       let size = envelopeSize(envelope);
       const envelopeHash = hash(envelope);
       const stored = one('SELECT envelope FROM envelopes WHERE vaultId=? AND id=? AND envelopeHash=?', vaultId, id, envelopeHash);
@@ -1118,7 +1137,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           if (!piece) fail(409, 'An encrypted piece is missing. Upload it again.');
           total += piece.size;
         }
-        if (pieces && total - 28 * pieces.length > maxFileFor(vaultId)) {
+        // Not for a deletion: its pieces are those of the file that is thrown away, which must always be possible.
+        if (pieces && !deleted && total - 28 * pieces.length > maxFileFor(vaultId)) {
           const message = `Files can be at most ${Math.round(maxFileFor(vaultId) / 1048576)} MB on your plan.`;
           if (isPlus(vaultId)) fail(413, message, { code: 'file-too-large' });
           planLimit('file-size', vaultId, 413, message);
@@ -1423,7 +1443,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       leaveAllSpaces(account);
       run('DELETE FROM family_members WHERE accountId=? OR ownerAccountId=?', account.id, account.id);
       run('DELETE FROM family_invites WHERE ownerAccountId=?', account.id);
-      for (const table of ['identities', 'newsletter', 'login_challenges', 'resets', 'device_approvals', 'roadmap_votes']) run(`DELETE FROM ${table} WHERE accountId=?`, account.id);
+      for (const table of ['identities', 'newsletter', 'login_challenges', 'resets', 'device_approvals', 'roadmap_votes', 'restarts']) run(`DELETE FROM ${table} WHERE accountId=?`, account.id);
       run('DELETE FROM code_failures WHERE scope IN (?,?,?)', `login:${account.id}`, `reset:${account.id}`, `signup:${account.email}`);
       run('DELETE FROM accounts WHERE id=?', account.id);
     }
@@ -2323,24 +2343,33 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         // With `totp` the authenticator code must be right too; a wrong one counts as a wrong email code.
         let step = 0, email;
         const codeMatches = emailCode(`reset:${value.resetId}`, value.code);
-        reply(201, redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, (reset) => {
+        const started = redeem('resets', 'id', value.resetId, (reset) => `reset:${reset.accountId}`, (reset) => {
           if (!codeMatches(reset)) return false;
           if (value.totp === undefined) return true;
           const account = one('SELECT * FROM accounts WHERE id=?', reset.accountId);
           return (step = totpStep(account, account.totpSecret, value.totp)) > 0;
         }, (reset) => {
-          const account = one('SELECT id,vaultId,email,totpSecret,restartedAt FROM accounts WHERE id=?', reset.accountId), vaultId = randomUUID();
-          // An authenticator guards starting over too. Not in the 30 days after the last start-over: whoever started over then,
-          // with only the mail, could otherwise turn on an authenticator of their own and keep the owner out for good.
-          // Failing here rolls back, so the email code stays valid for a second try with the authenticator code.
-          if (account.totpSecret && !step && account.restartedAt + RESTART_TAKEBACK <= clock()) fail(409, 'This account is protected by an authenticator app. Enter its code to start over (no field for it here? Use the web app at app.jotdrop.net). Lost it too? Write to hello@jotdrop.net.', { code: 'authenticator-required' });
+          const account = one('SELECT id,vaultId,email,totpSecret,restartedAt FROM accounts WHERE id=?', reset.accountId), vaultId = randomUUID(), now = clock();
+          email = account.email;
+          // At once in three cases. In the 30 days after the last start-over: whoever started over then, with only the mail,
+          // could otherwise keep the owner out for good with an authenticator or a signed-in device of their own. With the
+          // authenticator code. And without an authenticator when no device used this cloud for 30 days: nobody is left to warn.
+          const direct = account.restartedAt + RESTART_TAKEBACK > now || step > 0
+            || !account.totpSecret && !one('SELECT 1 FROM devices WHERE vaultId=? AND revoked=0 AND lastSeenAt>? LIMIT 1', account.vaultId, new Date(now - RESTART_ACTIVE).toISOString());
+          if (!direct) {
+            // Failing here rolls back, so the email code stays valid for a second try, with the code or with "I lost it too".
+            if (account.totpSecret && value.withoutAuthenticator !== true) fail(409, 'This account is protected by an authenticator app. Enter its code to start over. No field for the code here, or did you lose the app too? Use the web app at app.jotdrop.net.', { code: 'authenticator-required' });
+            // Otherwise it waits: the request is kept, the devices of this cloud show it and can stop it, and this email code is used up.
+            const asked = one('SELECT readyAt FROM restarts WHERE accountId=? AND expiresAt>?', account.id, now);
+            if (!asked) run('INSERT OR REPLACE INTO restarts VALUES(?,?,?,?)', account.id, now, now + RESTART_WAIT, now + RESTART_WAIT + RESTART_OPEN);
+            if (!asked || asked.readyAt > now) return { waiting: true, fresh: !asked, readyAt: new Date(asked?.readyAt ?? now + RESTART_WAIT).toISOString() };
+          }
           if (step) run('UPDATE accounts SET totpLastStep=? WHERE id=?', step, account.id);
           // Without its code the authenticator goes too: whoever takes the account back must not keep someone else's.
           else run('UPDATE accounts SET totpSecret=NULL,totpPending=NULL WHERE id=?', account.id);
           run('UPDATE accounts SET restartedAt=? WHERE id=?', clock(), account.id);
           // Sign-in with Google or GitHub goes too: a link someone else once made must not outlive the old cloud.
           run('DELETE FROM identities WHERE accountId=?', account.id);
-          email = account.email;
           // The vault key changes, so the wrapped space keys can no longer be opened.
           leaveAllSpaces(account);
           run('INSERT INTO vaults VALUES(?,?,?)', vaultId, value.recoveryTokenHash, 'account');
@@ -2359,7 +2388,14 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'ai_keys', 'ai_key_times', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'sync_pauses', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, account.vaultId);
           run('DELETE FROM vaults WHERE id=?', account.vaultId);
           return addDevice(vaultId, value.deviceName, value.deviceTokenHash);
-        }));
+        });
+        if (started.waiting) {
+          // Answered as a refusal, so an app from before the wait shows this text instead of taking it for a new cloud
+          // (under 200 characters, or older Android apps show a general error instead).
+          if (started.fresh) sendMailLater({ to: email, kind: 'restart-requested', readyAt: started.readyAt });
+          reply(409, { error: `Your request is in. For your safety it takes 7 days: we emailed you how to stop it if this was not you. From ${utcMoment(started.readyAt)}, come back and choose "start an empty cloud" again.`, code: 'restart-waiting', readyAt: started.readyAt }); return;
+        }
+        reply(201, started);
         sendMailLater({ to: email, kind: 'cloud-restarted' }); return;
       }
       if (method === 'GET' && route === '/auth/providers') { reply(200, { providers: Object.keys(providers), googleClientId: providers.google?.clientId ?? null, turnstileSiteKey: turnstile?.siteKey ?? null }); return; }
@@ -2542,7 +2578,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       const withoutDevice = (entry) => { if (!inSpace) return entry; const { deviceId: _hidden, ...rest } = entry; return rest; };
       if (route === '/account' && method === 'GET') {
         const account = accountFor(vaultId);
-        reply(200, { email: account.email, totp: Boolean(account.totpSecret), password: Boolean(account.authHash), providers: all('SELECT provider FROM identities WHERE accountId=? ORDER BY provider', account.id).map((row) => row.provider) }); return;
+        reply(200, { email: account.email, totp: Boolean(account.totpSecret), password: Boolean(account.authHash), providers: all('SELECT provider FROM identities WHERE accountId=? ORDER BY provider', account.id).map((row) => row.provider), restartedAt: account.restartedAt ? new Date(account.restartedAt).toISOString() : undefined, restart: waitingRestart(account.id) }); return;
+      }
+      // "Cancel" on the notice of a start-over that waits. Any device of the cloud can, also one on hold.
+      if (route === '/account/restart' && method === 'DELETE') {
+        const account = accountFor(vaultId);
+        transaction(() => {
+          requireAccess(vaultId, deviceId);
+          run('DELETE FROM restarts WHERE accountId=?', account.id);
+        });
+        reply(200, { ok: true }); return;
       }
       if (route === '/account/totp' && method === 'POST') {
         requireAccounts();
@@ -2561,6 +2606,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const step = totpStep(account, account.totpPending, value.code);
         if (!step) fail(401, 'Invalid code');
         run('UPDATE accounts SET totpSecret=totpPending,totpPending=NULL,totpLastStep=? WHERE id=?', step, account.id);
+        // The owner is here, with the password: a start-over that waits must not turn this authenticator off again when its day comes.
+        run('DELETE FROM restarts WHERE accountId=?', account.id);
         reply(200, { ok: true }); return;
       }
       if (route === '/account/totp/disable' && method === 'POST') {
@@ -2612,6 +2659,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           requireAccess(vaultId, deviceId);
           if (run('UPDATE accounts SET kdf=?,authHash=?,wrappedVaultKey=?,passwordChangedAt=? WHERE id=? AND authHash=?', next.kdf, next.authHash, next.wrappedVaultKey, new Date(clock()).toISOString(), account.id, account.authHash).changes !== 1) fail(409, 'The password was changed elsewhere. Try again.');
           run('DELETE FROM login_challenges WHERE accountId=?', account.id);
+          run('DELETE FROM restarts WHERE accountId=?', account.id);
           if (value.signOutOtherDevices === true) {
             run('UPDATE devices SET revoked=1 WHERE vaultId=? AND id<>?', vaultId, deviceId);
             run('DELETE FROM uploads WHERE vaultId=? AND deviceId<>?', vaultId, deviceId);
@@ -2844,7 +2892,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       }
       if (method === 'GET' && route === '/status') {
         const plan = planRow(vaultId), plus = plan.plusUntil > clock(), owner = one('SELECT id,vaultId FROM accounts WHERE vaultId=?', vaultId);
-        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : freeDeviceLimit, historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
+        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : freeDeviceLimit, historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, restart: owner ? waitingRestart(owner.id) : undefined, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
       }
       if (method === 'GET' && route === '/changes') {
         const after = Number(url.searchParams.get('after') || 0);
@@ -3152,10 +3200,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         reply(200, withoutDevice({ id, revision: entry.revision, deleted: Boolean(entry.deleted), envelope: entry.envelope, updatedAt: entry.updatedAt, deviceId: entry.deviceId, ...(purgedRevision(vaultId, id, entry.revision) ? { purged: true } : {}) })); return;
       }
       if ((method === 'PUT' || method === 'DELETE') && !action || method === 'POST' && action === 'restore') {
-        const value = await body(req, method === 'PUT' ? MAX_BODY : MAX_METADATA_BODY);
+        const value = await body(req, method === 'PUT' ? MAX_BODY : method === 'DELETE' ? MAX_DELETE_BODY : MAX_METADATA_BODY);
+        // Without a manifest of its own a deletion stays a small request, like the other metadata routes.
+        if (method === 'DELETE' && value.envelope === undefined && JSON.stringify(value).length > MAX_METADATA_BODY) fail(413, 'Request exceeds size limit');
         requireValue(Number.isSafeInteger(value.baseRevision) && value.baseRevision >= 0 && value.baseRevision < Number.MAX_SAFE_INTEGER, 'Invalid base revision');
         let envelope = value.envelope;
-        if (method === 'DELETE') { if (!current) fail(404, 'File not found'); if (purged) fail(409, 'This note was deleted forever.', { currentRevision: current.revision }); envelope = current.envelope; }
+        if (method === 'DELETE') {
+          if (!current) fail(404, 'File not found');
+          if (purged) fail(409, 'This note was deleted forever.', { currentRevision: current.revision });
+          requireValue(envelope === undefined || typeof envelope === 'string' && value.chunks !== undefined, 'Invalid delete');
+        }
         if (action === 'restore') {
           requireValue(Number.isSafeInteger(value.revision) && value.revision >= 1, 'Invalid restore revision');
           requireOpenVersion(vaultId, id, value.revision);
@@ -3165,7 +3219,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           envelope = old.envelope;
         }
         let pieces = null;
-        if (method === 'PUT' && value.chunks !== undefined) {
+        if ((method === 'PUT' || method === 'DELETE' && envelope !== undefined) && value.chunks !== undefined) {
           requireValue(Array.isArray(value.chunks) && value.chunks.length <= MAX_PIECES && value.chunks.every(validHash), 'Invalid piece names');
           pieces = value.chunks;
         }
@@ -3195,6 +3249,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const sweep = setInterval(() => {
     run('DELETE FROM signup_addresses WHERE createdAt<=?', clock() - DAY);
     run('DELETE FROM signups WHERE expiresAt<=?', clock());
+    run('DELETE FROM restarts WHERE expiresAt<=?', clock());
     // Also for clouds that write nothing more, which never reach pruneUploads.
     run('DELETE FROM retired_envelopes WHERE retiredAt<=?', clock() - RETIRED_LIFETIME);
     sweepSessions();

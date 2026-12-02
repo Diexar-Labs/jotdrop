@@ -12,7 +12,9 @@ export type ApprovalPending = { url: string; approvalId: string; expiresAt: stri
 export type Approved = ApprovalPending & { vaultId: string; vaultKey: string };
 /** Who signed in with Google or GitHub, and whether that address has an account (with a password). */
 export type ProviderSignIn = { url: string; ticket: string; verifier: string; provider: string; email: string; account: boolean; password?: boolean };
-export type AccountInfo = { email: string; password: boolean; totp: boolean };
+/** A start-over that waits 7 days: asked when, and from when it can be finished. */
+export type WaitingRestart = { requestedAt: string; readyAt: string };
+export type AccountInfo = { email: string; password: boolean; totp: boolean; restartedAt?: string; restart?: WaitingRestart };
 export type WaitingDevice = { id: string; publicKey: string; words: string[]; [key: string]: unknown };
 
 export const DEFAULT_KDF: Readonly<{ memory: number; passes: number; parallelism: number }>;
@@ -47,4 +49,5 @@ export function completeApproval(approved: Approved, options: { newPassword?: st
 export function listApprovals(client: CloudClient): Promise<WaitingDevice[]>;
 export function approveDevice(client: CloudClient, approval: { id: string; publicKey: string }): Promise<CloudAnswer>;
 export function rejectDevice(client: CloudClient, id: string): Promise<CloudAnswer>;
-export function startOver(reset: ResetPending, options: { code: string; newPassword: string; deviceName: string; totp?: string }, more?: WithFetcher): Promise<Connected>;
+export function startOver(reset: ResetPending, options: { code: string; newPassword: string; deviceName: string; totp?: string; withoutAuthenticator?: boolean }, more?: WithFetcher): Promise<Connected>;
+export function cancelRestart(client: CloudClient): Promise<CloudAnswer>;

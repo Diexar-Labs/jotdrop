@@ -9,7 +9,7 @@ import { digestRequest, weekDigest } from '/shared/ai/digest.mjs';
 import { createLink, listLinks, removeLink } from '/shared/links.mjs';
 import { createListLink, hasChecklist, listListLinks, openList, removeListLink, syncList } from '/shared/list-links.mjs';
 import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSpaces, makeInvite, readInvite, removeMember, replaceSpace, reportSpace, saveSpacePrefs, setMemberName, spaceClient, spaceDetails, takeOverSpace, unreadableFile, withdrawInvite, writeUnderFreeName } from '/shared/spaces.mjs';
-import { accountInfo, approveDevice, attachAccount, availableProviders, changePassword, checkApproval, completeApproval, confirmLogin, confirmSignup, deleteAccount, disableTotp, enableTotp, listApprovals, logIn, newRecoveryCode, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, rejectDevice, requestApproval, resetWithRecoveryCode, setupTotp, signUp, startOver, startProviderSignIn, startReset } from '/shared/account.mjs';
+import { accountInfo, approveDevice, attachAccount, availableProviders, cancelRestart, changePassword, checkApproval, completeApproval, confirmLogin, confirmSignup, deleteAccount, disableTotp, enableTotp, listApprovals, logIn, newRecoveryCode, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, rejectDevice, requestApproval, resetWithRecoveryCode, setupTotp, signUp, startOver, startProviderSignIn, startReset } from '/shared/account.mjs';
 import { base64ToBytes, bytesToBase64, decodeRecovery, decryptEnvelope, encryptEnvelope, hashToken, isSpacePath, objectId, randomToken, sealLocal, unsealLocal } from '/shared/crypto.mjs';
 import { exportZip } from '/export.mjs';
 import { noteSummary, updateMetadata, toggleTask, attachmentPath, plainPreviewText, splitNote, joinNote, noteFilename, manualRank, betweenRank, noteUrls, urlHost, reminderBadge, repeatLabel, changedAgo, replaceAttachment } from '/note.mjs';
@@ -1742,6 +1742,7 @@ async function showPlan(activeClient, activeGeneration) {
   $('supporter-badge').hidden = !plan.supporter;
   $('plus-manage').hidden = !plan.subscribed;
   $('plan-status').textContent += syncLine(plan.sync);
+  renderRestart(status.restart);
   await showSync(plan.sync, activeClient, activeGeneration);
   await renderMail(status.mail);
   return status;
@@ -1790,6 +1791,9 @@ function resetHold() {
   chooseHere = false;
   holdNoticeSkipped = '';
   renderHold();
+  // The notice of a start-over that waits belongs to the same account: gone with it, and asked again after signing in.
+  restartSeen = '';
+  renderRestart();
 }
 // The cloud refused a request because this browser is on hold (in a group too, where /status is refused as well):
 // your own plan, which a device on hold may still read, says the rest.
@@ -1839,6 +1843,33 @@ function renderHold() {
   box.dataset.key = key;
   box.replaceChildren(...(text ? [paragraph(text), ...actions()] : []));
   box.hidden = !text;
+}
+// Someone chose "Forgot password" and "start an empty cloud" with a code from the mail, and starting over waits 7 days
+// because this cloud is in use or has an authenticator. Every signed-in device says so until the request is cancelled,
+// finished or over. "It was me" hides it in this browser, for this request.
+let restartSeen = '';
+const restartSeenKey = () => `jotdrop-restart-notice:${ownClient?.credentials.vaultId}`;
+function renderRestart(ask) {
+  const box = $('restart-notice');
+  let seen = restartSeen;
+  try { seen ||= localStorage.getItem(restartSeenKey()) ?? ''; } catch { /* Hidden for this page only. */ }
+  const key = ask && seen !== ask.requestedAt ? `${ask.requestedAt}|${ask.readyAt}` : '';
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren(...(key ? [
+    paragraph(`Someone asked to start your JotDrop cloud over. From ${shortTime(ask.readyAt)} they can delete everything in your cloud and sign out all devices. Was this not you? Then someone can read your email: change your email password and choose "Cancel the request".`),
+    button('Cancel the request', async () => {
+      await cancelRestart(ownClient);
+      renderRestart();
+      message('The request to start over is cancelled. Nothing was deleted.');
+    }, 'primary'),
+    button('It was me', () => {
+      restartSeen = ask.requestedAt;
+      try { localStorage.setItem(restartSeenKey(), ask.requestedAt); } catch { /* Hidden for this page only. */ }
+      renderRestart(ask);
+    }),
+  ] : []));
+  box.hidden = !key;
 }
 // Devices & recovery: which devices sync, chosen here. "Sync here instead" ticks this browser first, so you only untick the
 // device that makes room.
@@ -1932,7 +1963,8 @@ async function performSync(signal) {
     const showBar = setTimeout(() => { if (activeGeneration === generation && !signal.aborted && !uploading.deleted) $('upload-progress').hidden = false; }, 1000);
     // The pieces the cloud does not have yet come from this browser's encrypted copy of the file.
     const source = !uploading.deleted && uploading.local ? base64ToBytes((await decryptEnvelope(activeClient.credentials.vaultKey, JSON.parse(uploading.local), aad(uploading.prepared.id))).content) : undefined;
-    try { result = uploading.deleted ? await activeClient.remove(uploading.prepared.id, uploading.prepared.baseRevision) : await activeClient.commitWrite(uploading.prepared, {
+    // Thrown away here: the deleted version says so itself, so other devices remove the file without asking.
+    try { result = uploading.deleted ? await activeClient.removeByHand(uploading.prepared.id, uploading.prepared.baseRevision, { signal }) : await activeClient.commitWrite(uploading.prepared, {
       resumable: true, signal, source,
       onProgress: ({ phase, transferredBytes, totalBytes }) => {
         if (activeGeneration !== generation || signal.aborted) return;
@@ -2873,7 +2905,7 @@ async function restoreMoment() {
       const object = then.get(entry.id);
       if (object?.revision === entry.revision) continue;
       if (!object || object.deleted) {
-        if (!entry.deleted) { await client.remove(entry.id, entry.revision); changed++; }
+        if (!entry.deleted) { await client.removeByHand(entry.id, entry.revision); changed++; }
       } else { await client.restore(entry.id, object.revision, entry.revision); changed++; }
     }
   } finally {
@@ -3281,6 +3313,7 @@ accessForm('forgot-form', async () => {
   reset = await startReset({ url: location.origin, email: $('forgot-email').value.trim() });
   $('reset-totp').hidden = true;
   $('reset-totp-code').value = '';
+  $('reset-totp-lost').checked = false;
   showAccess('reset-form');
   $('access-message').textContent = 'If this address has an account, we emailed it a code.';
 });
@@ -3298,11 +3331,21 @@ accessForm('reset-form', async () => {
     await withDeviceChoice(async (replaceDeviceId) => finishAccess(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, replaceDeviceId }), { password: newPassword, remember }));
   } else if (resetRoute() === 'restart') {
     if (!$('reset-restart-confirm').checked) throw new Error('Tick the box to confirm deleting the old cloud data.');
-    const totp = $('reset-totp').hidden ? undefined : $('reset-totp-code').value.trim();
+    const asked = !$('reset-totp').hidden, withoutAuthenticator = asked && $('reset-totp-lost').checked;
+    const totp = asked && !withoutAuthenticator ? $('reset-totp-code').value.trim() : undefined;
     let started;
-    try { started = await startOver(reset, { ...options, code, totp }); } catch (error) {
+    try { started = await startOver(reset, { ...options, code, totp, withoutAuthenticator }); } catch (error) {
       // With an authenticator the server asks for its code first; the email code stays valid, so the same form goes again.
-      if (error?.code === 'authenticator-required' && $('reset-totp').hidden) { $('reset-totp').hidden = false; $('reset-totp-code').focus(); }
+      if (error?.code === 'authenticator-required') {
+        if (!asked) { $('reset-totp').hidden = false; $('reset-totp-code').focus(); }
+        throw new Error('This account is protected by an authenticator app. Enter its code below, or tick "I lost my authenticator app too".');
+      }
+      // Starting over waits 7 days: nothing is deleted yet, and this email code is used up.
+      if (error?.code === 'restart-waiting' && typeof error.readyAt === 'string') {
+        showAccess('restart-wait');
+        $('restart-wait-text').textContent = `For your safety this takes 7 days, and nothing is deleted until then. We emailed you about it, so you can stop this if it was not you. From ${shortTime(error.readyAt)}, come back here and choose "Forgot password" and "I lost both: start an empty cloud" again.`;
+        return;
+      }
       throw error;
     }
     await finishAccess(started.client, { password: newPassword, remember, recoveryCode: started.recoveryCode });

@@ -8,7 +8,7 @@ import { createCloudServer } from '../server.mjs';
 import { CloudClient } from './client.mjs';
 import { randomToken } from './crypto.mjs';
 import { WORDS } from './words.mjs';
-import { accountInfo, approveDevice, attachAccount, changePassword, checkApproval, completeApproval, confirmLogin, confirmSignup, deriveKeys, disableTotp, enableTotp, listApprovals, logIn, newRecoveryCode, rejectDevice, requestApproval, resetWithRecoveryCode, setupTotp, signUp, startOver, startReset, verificationWords } from './account.mjs';
+import { accountInfo, approveDevice, attachAccount, cancelRestart, changePassword, checkApproval, completeApproval, confirmLogin, confirmSignup, deriveKeys, disableTotp, enableTotp, listApprovals, logIn, newRecoveryCode, rejectDevice, requestApproval, resetWithRecoveryCode, setupTotp, signUp, startOver, startReset, verificationWords } from './account.mjs';
 
 const PASSWORD = 'correct horse battery staple';
 const text = (value) => new TextEncoder().encode(value);
@@ -179,12 +179,24 @@ test('a rejected approval never reaches the new device, and words differ per key
   assert.notDeepEqual(await verificationWords('A'.repeat(87)), await verificationWords('B'.repeat(87)));
 });
 
-test('starting over gives an empty cloud and a new recovery code', async (t) => {
-  const app = await fixture(t);
+test('starting over waits 7 days while a device uses the cloud, can be stopped there, and then gives an empty cloud and a new recovery code', async (t) => {
+  let now = Date.now();
+  const app = await fixture(t, { clock: () => now });
   const { client: phone, recoveryCode } = await register(app, 'over@example.com');
   await phone.write('notes/gone.md', text('Gone'), 0);
-  const reset = await startReset({ url: app.url, email: 'over@example.com' });
-  const result = await startOver(reset, { code: app.code('over@example.com', 'reset'), newPassword: 'fresh start password', deviceName: 'Laptop' });
+  const ask = async () => {
+    const reset = await startReset({ url: app.url, email: 'over@example.com' });
+    return startOver(reset, { code: app.code('over@example.com', 'reset'), newPassword: 'fresh start password', deviceName: 'Laptop' });
+  };
+  const readyAt = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting' && error.readyAt === readyAt);
+  // The signed-in phone hears of the request and stops it; asking again starts a new wait.
+  assert.deepEqual((await accountInfo(phone)).restart, { requestedAt: new Date(now).toISOString(), readyAt });
+  await cancelRestart(phone);
+  assert.equal((await accountInfo(phone)).restart, undefined);
+  await assert.rejects(ask(), (error) => error.code === 'restart-waiting');
+  now += 7 * 24 * 60 * 60 * 1000;
+  const result = await ask();
   assert.notEqual(result.recoveryCode, recoveryCode);
   assert.deepEqual((await result.client.listChanges()).changes, []);
   await assert.rejects(phone.status(), (error) => error.status === 401);
@@ -198,8 +210,11 @@ test('starting over with an authenticator sends its code along, after the server
   const reset = await startReset({ url: app.url, email: 'guard@example.com' });
   const options = { code: app.code('guard@example.com', 'reset'), newPassword: 'fresh start password', deviceName: 'Laptop' };
   await assert.rejects(startOver(reset, options), (error) => error.code === 'authenticator-required');
-  // The same email code still works; the next time step's code is within the drift window.
-  const result = await startOver(reset, { ...options, totp: totp(secret, Date.now() + 30000) });
+  // The same email code still works: without the app, the request waits 7 days.
+  await assert.rejects(startOver(reset, { ...options, withoutAuthenticator: true }), (error) => error.code === 'restart-waiting');
+  // With the app's code a new request goes at once; the next time step's code is within the drift window.
+  const again = await startReset({ url: app.url, email: 'guard@example.com' });
+  const result = await startOver(again, { ...options, code: app.code('guard@example.com', 'reset'), totp: totp(secret, Date.now() + 30000) });
   assert.deepEqual((await result.client.listChanges()).changes, []);
   await assert.rejects(phone.status(), (error) => error.status === 401);
 });
