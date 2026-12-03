@@ -114,7 +114,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
@@ -1374,6 +1373,8 @@ private fun NotesListScreen(
     var fabTop by remember { mutableStateOf<Float?>(null) }
     Box(modifier = Modifier.fillMaxSize().background(bgBrush)) {
     Scaffold(
+        // Also moves the floating buttons: Scaffold itself keeps them clear of the bottom only (#135).
+        modifier = Modifier.safeSidesPadding(),
         containerColor = Color.Transparent,
         topBar = {
             if (selectionMode) {
@@ -1453,7 +1454,7 @@ private fun NotesListScreen(
                             IconButton(onClick = { overflowOpen = true }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.more_options))
                             }
-                            DropdownMenu(
+                            SafeDropdownMenu(
                                 expanded = overflowOpen,
                                 onDismissRequest = { overflowOpen = false },
                             ) {
@@ -1602,7 +1603,7 @@ private fun NotesListScreen(
                     ) {
                         Icon(Icons.Filled.AddAPhoto, contentDescription = stringResource(R.string.action_add_photo))
                     }
-                    DropdownMenu(
+                    SafeDropdownMenu(
                         expanded = photoMenuExpanded,
                         onDismissRequest = { photoMenuExpanded = false },
                     ) {
@@ -3527,7 +3528,7 @@ private fun CardMenu(actions: List<CardAction>, foreground: Color, onAction: (Ca
                 modifier = Modifier.size(18.dp),
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        SafeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             val inTrash = CardAction.ARCHIVE !in actions && CardAction.COLOR !in actions
             for (action in actions) {
                 val (icon, text) = when (action) {

@@ -3,6 +3,7 @@ package com.diexar.keepcapture
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -155,6 +156,7 @@ internal fun ConflictScreen(path: String, onClose: () -> Unit) {
 
     BackHandler(onBack = onClose)
     Scaffold(
+        modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(),
         topBar = { TopAppBar(title = { Text("Changed in two places") }, navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) },
         bottomBar = {
             val version = shown?.conflict ?: return@Scaffold

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -105,7 +106,7 @@ private fun DuplicatesScreen(onClose: () -> Unit) {
     fun edited(id: String) = byId[id]?.updatedAt?.let { runCatching { DateFormat.getDateInstance(DateFormat.MEDIUM).format(java.util.Date(Instant.parse(it).toEpochMilli())) }.getOrNull() }
         ?.let { context.getString(R.string.dup_edited, it) } ?: context.getString(R.string.dup_no_date)
 
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text(stringResource(R.string.dup_title)) },
             navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.ai_back)) } })
     }) { padding ->

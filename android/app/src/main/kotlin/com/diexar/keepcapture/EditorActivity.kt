@@ -135,7 +135,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -1200,6 +1199,7 @@ private fun EditorScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(brush = editorBrush)) {
     Scaffold(
+        modifier = Modifier.safeSidesPadding(),
         containerColor = Color.Transparent,
         topBar = {
             // Seven 48 dp buttons do not fit a 360 dp phone: there the bar keeps the buttons at their own 40 dp.
@@ -1252,7 +1252,7 @@ private fun EditorScreen(
                             IconButton(onClick = { photoMenuExpanded = true }) {
                                 Icon(Icons.Filled.AddAPhoto, contentDescription = stringResource(R.string.action_insert_photo))
                             }
-                            DropdownMenu(
+                            SafeDropdownMenu(
                                 expanded = photoMenuExpanded,
                                 onDismissRequest = { photoMenuExpanded = false },
                             ) {
@@ -1302,7 +1302,7 @@ private fun EditorScreen(
                             IconButton(onClick = { editorMenuOpen = true }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.more_options))
                             }
-                            DropdownMenu(expanded = editorMenuOpen, onDismissRequest = { editorMenuOpen = false }) {
+                            SafeDropdownMenu(expanded = editorMenuOpen, onDismissRequest = { editorMenuOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_color)) },
                                     leadingIcon = { Icon(Icons.Filled.Palette, null) },
@@ -3825,7 +3825,7 @@ private fun RepeatEditor(reminder: String, repeat: String?, onChange: (String?) 
             TextButton(onClick = { expanded = true }) {
                 Text(repeatLabel(repeat))
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SafeDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.repeat_none)) }, onClick = {
                     expanded = false; onChange(null)
                 })
@@ -3915,7 +3915,7 @@ private fun EndEditor(
             TextButton(onClick = { expanded = true }) {
                 Text(endLabel(until, limit))
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SafeDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.ends_never)) }, onClick = {
                     expanded = false; onUntilChange(null); onLimitChange(null)
                 })
@@ -3974,7 +3974,7 @@ private fun EveryPickerDialog(onConfirm: (Int, RepeatUnit) -> Unit, onDismiss: (
                             },
                         )
                     }
-                    DropdownMenu(expanded = unitExpanded, onDismissRequest = { unitExpanded = false }) {
+                    SafeDropdownMenu(expanded = unitExpanded, onDismissRequest = { unitExpanded = false }) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.every_days)) }, onClick = {
                             unitExpanded = false; unit = RepeatUnit.DAYS
                         })
@@ -4015,7 +4015,7 @@ private fun OrdinalPickerDialog(onConfirm: (Int, Int) -> Unit, onDismiss: () -> 
                     TextButton(onClick = { occurrenceExpanded = true }) {
                         Text(ordinalLabel(occurrence))
                     }
-                    DropdownMenu(expanded = occurrenceExpanded, onDismissRequest = { occurrenceExpanded = false }) {
+                    SafeDropdownMenu(expanded = occurrenceExpanded, onDismissRequest = { occurrenceExpanded = false }) {
                         for (k in 1..5) {
                             DropdownMenuItem(text = { Text(ordinalLabel(k)) }, onClick = {
                                 occurrenceExpanded = false; occurrence = k
@@ -4027,7 +4027,7 @@ private fun OrdinalPickerDialog(onConfirm: (Int, Int) -> Unit, onDismiss: () -> 
                     TextButton(onClick = { weekdayExpanded = true }) {
                         Text(narrowWeekday(weekday))
                     }
-                    DropdownMenu(expanded = weekdayExpanded, onDismissRequest = { weekdayExpanded = false }) {
+                    SafeDropdownMenu(expanded = weekdayExpanded, onDismissRequest = { weekdayExpanded = false }) {
                         for (d in 1..7) {
                             DropdownMenuItem(text = { Text(narrowWeekday(d)) }, onClick = {
                                 weekdayExpanded = false; weekday = d

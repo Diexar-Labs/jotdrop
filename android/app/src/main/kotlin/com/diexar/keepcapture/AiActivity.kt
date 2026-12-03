@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -507,7 +508,7 @@ private fun AskScreen(
     }
 
     val sendingFiles = files.filter { it.name in filesOn && fileProblem(it) == null }
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text(stringResource(R.string.ai_title)) },
             navigationIcon = { IconButton(onClick = { job?.cancel(); onClose() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.ai_back)) } })
     }) { padding ->
@@ -922,7 +923,7 @@ private fun AiSettingsScreen(onClose: () -> Unit) {
         }
     }
 
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text(stringResource(R.string.ai_settings_title)) },
             navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.ai_back)) } })
     }) { padding ->
