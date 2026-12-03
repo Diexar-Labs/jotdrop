@@ -218,20 +218,12 @@ private fun UndoRedoButtons(steps: UndoRedo, foreground: Color) {
     BarButton(Icons.AutoMirrored.Filled.Redo, R.string.drawing_redo, foreground, enabled = steps.canRedo) { steps.step(true) }
 }
 
-/** The bar while the caret is in the title: only Undo and Redo, where they stand in the other bars. */
-@Composable
-internal fun UndoBar(steps: UndoRedo, foreground: Color) {
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = foreground.copy(alpha = 0.15f))
-        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { UndoRedoButtons(steps, foreground) }
-    }
-}
-
 /**
- * Undo and Redo while the caret is nowhere in the note (design checklists-77-v3, 3.3): the two buttons in a small block
- * of their own that lies over the note, as the floating buttons lie over the notes on the board. It takes no row, so
- * the note does not jump when it comes or goes. A frame and a light shadow set it apart, not only a color;
- * [background] is the note's own color. A touch between its buttons is the block's, never the note's under it.
+ * Undo and Redo while the caret is not in the body or a table, so no bar is there (design checklists-77-v3, 3.3): the
+ * two buttons in a small block of their own that lies over the note, as the floating buttons lie over the notes on the
+ * board. It takes no row, so the note does not jump when it comes or goes. A frame and a light shadow set it apart, not
+ * only a color; [background] is the note's own color. A touch between its buttons is the block's, never the note's
+ * under it.
  */
 @Composable
 internal fun UndoBlock(steps: UndoRedo, foreground: Color, background: Color, modifier: Modifier = Modifier) {

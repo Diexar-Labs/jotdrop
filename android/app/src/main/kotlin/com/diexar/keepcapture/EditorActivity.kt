@@ -57,6 +57,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -91,6 +94,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -332,13 +336,14 @@ private fun EditorScreen(
     // The Markdown switch (design opmaak-editor 5.1): off shows the formatting, on the raw text; kept per device.
     var markdownMode by remember { mutableStateOf(EditorPrefs.markdown(context)) }
     var bodyFocused by remember { mutableStateOf(false) }
-    // The caret in the title, and whether the note changed in this visit while the caret was nowhere in it (a task
-    // dragged or ticked without a keyboard, the note's menu): Undo and Redo then stand in a small block over the note
-    // until the caret comes into it (design checklists-77-v3, 3.3).
+    // The caret in the title, and whether in this visit the caret came into the note or the note changed without one (a
+    // task dragged or ticked without a keyboard, the note's menu). From then on Undo and Redo are in sight: in the bar
+    // while the caret is in the body or in a table, and anywhere else in a small block over the note (design
+    // checklists-77-v3, 3.3). A note that is only read has nothing at its bottom.
     var titleFocused by remember { mutableStateOf(false) }
-    var changedWithoutCaret by rememberSaveable { mutableStateOf(false) }
-    // Counts the steps and the Undos made with the caret in the note: such a change can take the caret's own field away.
-    var caretSteps by remember { mutableIntStateOf(0) }
+    var undoInSight by rememberSaveable { mutableStateOf(false) }
+    // Whether the caret has been out of the body and the tables for a moment: only then the block comes.
+    var caretSettled by remember { mutableStateOf(true) }
     // Tables in the formatted view (design 7.2): the cell with the focus (for the table bar), a cell that should get
     // it, a table waiting for "delete?", and a counter that lays the body out in pieces again.
     var cellFocus by remember { mutableStateOf<TableCell?>(null) }
@@ -411,18 +416,21 @@ private fun EditorScreen(
     var attachmentUris by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var attachmentIndexLoaded by remember { mutableStateOf(false) }
 
-    /** Whether the caret is in the note: in its body, in a cell of a table or in its title. Each has a bar with Undo and Redo. */
-    fun caretInNote() = bodyFocused || cellFocus != null || titleFocused
-
-    // A step or an Undo made with the caret in the note can take the caret's own field away: Undo takes back the row of
-    // a table the caret is in, a table is deleted. The note is then without a caret and without a bar, so the block
-    // comes there too (design checklists-77-v3, 3.3). The caret may be on its way to another field (the cell next to a
-    // row that went, a task ticked with the caret in it): only when it is still nowhere a moment later.
-    LaunchedEffect(caretSteps) {
-        if (caretSteps == 0) return@LaunchedEffect
-        delay(CARET_SETTLES_MS)
-        while (tableFocus != null) delay(50)
-        if (!caretInNote()) changedWithoutCaret = true
+    // The caret in the body or in a cell of a table has a bar with Undo and Redo; anywhere else the two are in the block
+    // (design checklists-77-v3, 3.3). A change can take the caret's own field away while the caret goes on to another
+    // one (the cell next to a row that went, a task ticked with the caret in it): the block waits a moment for that,
+    // so it does not flash in between. The caret in the title is not on its way anywhere: no waiting there.
+    val barCaret = bodyFocused || cellFocus != null
+    LaunchedEffect(barCaret, titleFocused) {
+        if (barCaret) {
+            caretSettled = false
+            return@LaunchedEffect
+        }
+        if (!titleFocused) {
+            delay(CARET_SETTLES_MS)
+            while (tableFocus != null) delay(50)
+        }
+        caretSettled = true
     }
 
     fun historyChanged() {
@@ -446,9 +454,8 @@ private fun EditorScreen(
             historyChanged()
             // The strip told about the change before this one.
             notice = null
-            // A step made while the caret is nowhere in the note: no bar is there, so Undo comes in sight over the note.
-            if (kind == EditKind.STEP && !caretInNote()) changedWithoutCaret = true
-            if (kind == EditKind.STEP && caretInNote()) caretSteps++
+            // A step can be made while the caret is nowhere in the note: Undo comes in sight then too.
+            if (kind == EditKind.STEP) undoInSight = true
         } else if (kind != null && next.selection != current.selection) history.moved()
         staleBody.settle(fieldText, next.text)
         bodyText = next
@@ -475,7 +482,6 @@ private fun EditorScreen(
         historyChanged()
         if (applied == null) return
         notice = null
-        if (!caretInNote()) changedWithoutCaret = true else caretSteps++
         writeTitle(applied.title, typed = false)
         val selection = if (applied.selFrom >= 0) TextRange(applied.selFrom, applied.selTo)
             else TextRange(current.selection.start.coerceAtMost(applied.body.length), current.selection.end.coerceAtMost(applied.body.length))
@@ -906,8 +912,7 @@ private fun EditorScreen(
         loadError = null
         parkedUri = null
         notice = null
-        changedWithoutCaret = false
-        caretSteps = 0
+        undoInSight = false
         reveal = null
         val cachedAttachments = attachmentUris.takeIf { attachmentIndexLoaded }
         val result = withContext(Dispatchers.IO) {
@@ -1489,10 +1494,11 @@ private fun EditorScreen(
                 )
             }
             // Undo and Redo stand at the start of whichever bar is there, always at the same place (design
-            // checklists-77-v2, 4.4). Without a caret in the note there is no bar: after a change made that way the two
-            // stand in a small block over the note, for as long as there is a step (design checklists-77-v3, 3.3).
+            // checklists-77-v2, 4.4). Only the caret in the body or in a table has a bar: with the caret in the title,
+            // among the tags or nowhere, the two stand in a small block over the note, for as long as there is a step
+            // (design checklists-77-v3, 3.3).
             val steps = UndoRedo(canUndo && !saving, canRedo && !saving, ::stepHistory)
-            val undoBlock = changedWithoutCaret && (canUndo || canRedo) && loaded && loadError == null && parkedUri == null
+            val undoBlock = undoInSight && !barCaret && caretSettled && (canUndo || canRedo) && loaded && loadError == null && parkedUri == null
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             when {
                 !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1635,7 +1641,7 @@ private fun EditorScreen(
                     onTableEdit = ::editTable,
                     onCell = {
                         cellFocus = it
-                        if (it != null) changedWithoutCaret = false
+                        if (it != null) undoInSight = true
                     },
                     onReplaceBody = { next ->
                         writeBody(next, EditKind.STEP)
@@ -1643,12 +1649,12 @@ private fun EditorScreen(
                     },
                     onBodyFocus = { focused ->
                         bodyFocused = focused
-                        if (focused) changedWithoutCaret = false
+                        if (focused) undoInSight = true
                         else writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
                     },
                     onTitleFocus = { focused ->
                         titleFocused = focused
-                        if (focused) changedWithoutCaret = false
+                        if (focused) undoInSight = true
                     },
                     roomUnder = if (undoBlock) UNDO_BLOCK_ROOM else 0.dp,
                     onStep = ::stepHistory,
@@ -1779,9 +1785,6 @@ private fun EditorScreen(
                     },
                     onDeleteTable = { confirmTableDelete = cell.table },
                 )
-                // The caret in the title: a narrow bar with only the two, and only while there is something to take back
-                // or to do again. The title has no formatting, and who types there must be able to reach Undo.
-                else if (titleFocused && (canUndo || canRedo)) UndoBar(steps, fg)
             }
         }
     }
@@ -2178,6 +2181,18 @@ private fun EditorBody(
     }
     // A title that goes with the caret in it (another note is loaded) does not tell that it lost the caret.
     DisposableEffect(Unit) { onDispose { onTitleFocus(false) } }
+    // The block with Undo and Redo lies over the note's bottom corner. A title with the caret can stand right there (a
+    // note with an image above it, with the keyboard open), and the block would cover what is typed: the title then
+    // goes up until it is clear of the block, as a cell of a table stays clear of its bar.
+    var titleHasCaret by remember { mutableStateOf(false) }
+    var titleSize by remember { mutableStateOf(IntSize.Zero) }
+    val blockRoom = with(density) { roomUnder.toPx() }
+    val keyboard = WindowInsets.ime.getBottom(density)
+    LaunchedEffect(titleHasCaret, blockRoom, titleSize, keyboard, title) {
+        if (titleHasCaret && blockRoom > 0f && titleSize != IntSize.Zero) {
+            titleView.bringIntoView(Rect(0f, 0f, titleSize.width.toFloat(), titleSize.height + blockRoom))
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -2268,7 +2283,10 @@ private fun EditorBody(
         TextField(
             value = title,
             onValueChange = onTitleChange,
-            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(titleView).then(stepKeys).onFocusChanged { onTitleFocus(it.isFocused) },
+            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(titleView).onSizeChanged { titleSize = it }.then(stepKeys).onFocusChanged {
+                titleHasCaret = it.isFocused
+                onTitleFocus(it.isFocused)
+            },
             // De titel is de eerste regel van de body; een titelwijziging herschrijft de onzichtbare tekst.
             enabled = !bodyTooTall,
             singleLine = true,
@@ -2446,8 +2464,8 @@ private val bodyFieldPadding = 16.dp
 private val UNDO_BLOCK_MARGIN = 16.dp
 private val UNDO_BLOCK_ROOM = 64.dp
 
-// How long after a change the caret may be on its way from a field that went to another one, before the note counts as
-// left without a caret.
+// How long the caret may be on its way from a field of the body or a table to another one, before it counts as having
+// left them.
 private const val CARET_SETTLES_MS = 300L
 
 /**
