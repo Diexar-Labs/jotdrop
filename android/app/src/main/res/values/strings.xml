@@ -391,6 +391,13 @@
     <string name="widget_note">Note</string>
     <string name="widget_voice">Voice memo</string>
     <string name="widget_photo">Photo</string>
+    <!-- Holding the app icon (issue #91): the short label fits in about 10 characters, the long one in 25. -->
+    <string name="shortcut_new_note">New note</string>
+    <string name="shortcut_new_note_long">New note</string>
+    <string name="shortcut_new_list">New list</string>
+    <string name="shortcut_new_list_long">New list</string>
+    <string name="shortcut_photo_note">Photo note</string>
+    <string name="shortcut_photo_note_long">New photo note</string>
     <string name="widget_note_name">Note or list</string>
     <string name="widget_note_picker_name">JotDrop note or list</string>
     <string name="widget_note_description">One note or list on your home screen. Tick items right there.</string>

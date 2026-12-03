@@ -68,6 +68,12 @@
     <string name="widget_note">Nota</string>
     <string name="widget_voice">Memo vocale</string>
     <string name="widget_photo">Foto</string>
+    <string name="shortcut_new_note">Nota</string>
+    <string name="shortcut_new_note_long">Nuova nota</string>
+    <string name="shortcut_new_list">Lista</string>
+    <string name="shortcut_new_list_long">Nuova lista</string>
+    <string name="shortcut_photo_note">Foto</string>
+    <string name="shortcut_photo_note_long">Nuova nota con foto</string>
     <string name="widget_note_name">Nota o lista</string>
     <string name="widget_note_picker_name">JotDrop nota o lista</string>
     <string name="widget_note_description">Una nota o lista nella schermata Home. Spunta direttamente lì.</string>

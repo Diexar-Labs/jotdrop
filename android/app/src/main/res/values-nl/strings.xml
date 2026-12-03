@@ -378,6 +378,12 @@
     <string name="widget_note">Notitie</string>
     <string name="widget_voice">Spraakmemo</string>
     <string name="widget_photo">Foto</string>
+    <string name="shortcut_new_note">Notitie</string>
+    <string name="shortcut_new_note_long">Nieuwe notitie</string>
+    <string name="shortcut_new_list">Lijst</string>
+    <string name="shortcut_new_list_long">Nieuwe lijst</string>
+    <string name="shortcut_photo_note">Foto</string>
+    <string name="shortcut_photo_note_long">Nieuwe fotonotitie</string>
     <string name="widget_note_name">Notitie of lijst</string>
     <string name="widget_note_picker_name">JotDrop notitie of lijst</string>
     <string name="widget_note_description">Eén notitie of lijst op je startscherm. Vink daar meteen af.</string>

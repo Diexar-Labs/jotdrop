@@ -68,6 +68,12 @@
     <string name="widget_note">Notiz</string>
     <string name="widget_voice">Sprachmemo</string>
     <string name="widget_photo">Foto</string>
+    <string name="shortcut_new_note">Notiz</string>
+    <string name="shortcut_new_note_long">Neue Notiz</string>
+    <string name="shortcut_new_list">Liste</string>
+    <string name="shortcut_new_list_long">Neue Liste</string>
+    <string name="shortcut_photo_note">Foto</string>
+    <string name="shortcut_photo_note_long">Neue Fotonotiz</string>
     <string name="widget_note_name">Notiz oder Liste</string>
     <string name="widget_note_picker_name">JotDrop Notiz oder Liste</string>
     <string name="widget_note_description">Eine Notiz oder Liste auf dem Startbildschirm. Direkt dort abhaken.</string>
