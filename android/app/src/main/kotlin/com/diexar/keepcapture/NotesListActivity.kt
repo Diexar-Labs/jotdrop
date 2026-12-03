@@ -514,11 +514,12 @@ class NotesListActivity : ThemedComponentActivity() {
         handleWidgetAction(intent)
     }
 
-    /** A button on the home screen. Without a folder the welcome screen stays in charge. */
+    /** A button on the home screen or a choice under the app icon. Without a folder the welcome screen stays in charge. */
     private fun handleWidgetAction(intent: Intent) {
         if (Storage.getVaultUri(this) == null) return
         when (intent.action) {
             QuickCaptureWidget.ACTION_NOTE -> startActivity(EditorActivity.newNoteIntent(this))
+            CaptureShortcutActivity.ACTION_LIST -> startActivity(EditorActivity.newListIntent(this))
             QuickCaptureWidget.ACTION_PHOTO -> launchCamera(withOcr = false)
         }
     }

@@ -105,6 +105,13 @@
             android:excludeFromRecents="true"
             android:taskAffinity="" />
 
+        <activity
+            android:name=".CaptureShortcutActivity"
+            android:exported="false"
+            android:theme="@style/Theme.JotDrop.Transparent"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+
         <receiver
             android:name=".QuickCaptureWidget"
             android:exported="false"

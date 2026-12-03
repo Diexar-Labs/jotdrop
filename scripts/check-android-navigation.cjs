@@ -195,6 +195,38 @@ for (const [folder, hint] of [['values', 'Voice memo'], ['values-nl', 'Spraakmem
   const balloon = strings.split('\n').find(line => line.includes('name="tutorial_voice_memo"'));
   assert(balloon.includes(hint), `${folder}: the microphone balloon must explain the shortcut, with the label people see`);
 }
+// Holding the app icon also offers a new note, a new list and a photo (issue #91), each through a screen of its own task.
+assert(manifest.includes('android:name=".CaptureShortcutActivity"'), 'The capture shortcuts need their own screen');
+const captureEntry = manifest.slice(manifest.indexOf('android:name=".CaptureShortcutActivity"'));
+const captureTag = captureEntry.slice(0, captureEntry.indexOf('/>'));
+assert(captureTag.includes('android:exported="false"'), 'Other apps must not start the capture shortcuts');
+assert(captureTag.includes('android:taskAffinity=""'), 'The capture shortcuts must not share a task with the editor');
+assert(captureTag.includes('android:excludeFromRecents="true"'), 'The capture shortcut screen must not show in recents');
+const captureActivity = source('CaptureShortcutActivity');
+assert(captureActivity.includes('Intent.FLAG_ACTIVITY_REORDER_TO_FRONT'), 'Show the board without closing an open editor');
+assert(!captureActivity.includes('CLEAR_TASK'), 'Never close the screens of the app');
+assert(captureActivity.includes('it in ACTIONS'), 'Only the three choices may reach the board');
+assert(!shortcuts.includes('android:targetClass="com.diexar.keepcapture.NotesListActivity"'), 'A shortcut straight to the board closes an open editor');
+for (const [id, action, label] of [['new_note', 'WIDGET_NOTE', 'shortcut_new_note'], ['new_list', 'NEW_LIST', 'shortcut_new_list'], ['photo_note', 'WIDGET_PHOTO', 'shortcut_photo_note']]) {
+  assert(shortcuts.includes(`android:shortcutId="${id}"`), `The ${id} shortcut is missing; its id must stay, a pinned shortcut is found by it`);
+  const entry = shortcuts.slice(shortcuts.indexOf(`android:shortcutId="${id}"`));
+  const one = entry.slice(0, entry.indexOf('</shortcut>'));
+  assert(one.includes(`android:action="com.diexar.keepcapture.action.${action}"`), `${id}: wrong action`);
+  assert(one.includes('android:targetClass="com.diexar.keepcapture.CaptureShortcutActivity"'), `${id} must go through its own task`);
+  assert(one.includes(`android:shortcutShortLabel="@string/${label}"`) && one.includes(`android:shortcutLongLabel="@string/${label}_long"`), `${id}: the labels must be translatable`);
+}
+assert(list.includes('CaptureShortcutActivity.ACTION_LIST -> startActivity(EditorActivity.newListIntent(this))'), 'New list must open a new list');
+for (const folder of ['values', 'values-nl', 'values-de', 'values-es', 'values-fr', 'values-it']) {
+  const strings = fs.readFileSync(path.join(root, 'res', folder, 'strings.xml'), 'utf8');
+  for (const name of ['shortcut_new_note', 'shortcut_new_list', 'shortcut_photo_note']) {
+    const short = strings.match(new RegExp(`<string name="${name}">([^<]*)</string>`));
+    const long = strings.match(new RegExp(`<string name="${name}_long">([^<]*)</string>`));
+    assert(short && long, `${folder}: ${name} needs a short and a long label`);
+    assert(short[1].length <= 10 && long[1].length <= 25, `${folder}: ${name} is too long for the launcher (10 and 25 characters)`);
+  }
+}
+// A new list that is left as it started is not saved, by the button or on the way back.
+assert((editor.match(/untouchedNewList\(/g) || []).length === 3, 'Both the save button and the save itself must skip an untouched new list');
 // The home screen widget: three buttons, no note text, so nothing private shows on the home screen.
 const widgetEntry = manifest.slice(manifest.indexOf('android:name=".QuickCaptureWidget"'));
 assert(manifest.includes('android:name=".QuickCaptureWidget"'), 'The widget must be registered');

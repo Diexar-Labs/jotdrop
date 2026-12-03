@@ -1,5 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Holding the app icon (issue #91). The ids stay as they are: a shortcut pinned to the home screen is found by its id. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_note"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_note"
+        android:shortcutShortLabel="@string/shortcut_new_note"
+        android:shortcutLongLabel="@string/shortcut_new_note_long">
+        <intent
+            android:action="com.diexar.keepcapture.action.WIDGET_NOTE"
+            android:targetPackage="com.diexar.keepcapture"
+            android:targetClass="com.diexar.keepcapture.CaptureShortcutActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="new_list"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_list"
+        android:shortcutShortLabel="@string/shortcut_new_list"
+        android:shortcutLongLabel="@string/shortcut_new_list_long">
+        <intent
+            android:action="com.diexar.keepcapture.action.NEW_LIST"
+            android:targetPackage="com.diexar.keepcapture"
+            android:targetClass="com.diexar.keepcapture.CaptureShortcutActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="photo_note"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_photo"
+        android:shortcutShortLabel="@string/shortcut_photo_note"
+        android:shortcutLongLabel="@string/shortcut_photo_note_long">
+        <intent
+            android:action="com.diexar.keepcapture.action.WIDGET_PHOTO"
+            android:targetPackage="com.diexar.keepcapture"
+            android:targetClass="com.diexar.keepcapture.CaptureShortcutActivity" />
+    </shortcut>
     <shortcut
         android:shortcutId="voice_memo"
         android:enabled="true"

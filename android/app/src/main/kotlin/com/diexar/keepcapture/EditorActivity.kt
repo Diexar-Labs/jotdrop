@@ -233,6 +233,7 @@ class EditorActivity : ThemedComponentActivity() {
                     navUris = navUris,
                     initialThumbnail = thumbnail,
                     initialLabel = intent.getStringExtra(EXTRA_INITIAL_LABEL)?.takeIf { noteUri == null && LabelNames.validate(it) },
+                    startList = noteUri == null && intent.getBooleanExtra(EXTRA_START_LIST, false),
                     onClose = { finish() },
                 )
             }
@@ -245,6 +246,7 @@ class EditorActivity : ThemedComponentActivity() {
         private const val EXTRA_THUMBNAIL_NAME = "thumbnail_name"
         private const val EXTRA_THUMBNAIL_URI = "thumbnail_uri"
         private const val EXTRA_INITIAL_LABEL = "initial_label"
+        private const val EXTRA_START_LIST = "start_list"
 
         // Intent-extra's lopen via de Binder (limiet ~500KB) en SAF-URI's zijn lang.
         // Beperk de nav-lijst daarom tot een venster rond de geopende notitie.
@@ -252,6 +254,10 @@ class EditorActivity : ThemedComponentActivity() {
 
         fun newNoteIntent(context: Context, label: String? = null): Intent =
             Intent(context, EditorActivity::class.java).putExtra(EXTRA_INITIAL_LABEL, label)
+
+        /** "New list" under the app icon (issue #91): a new note that starts as one empty task, with the caret in it. */
+        fun newListIntent(context: Context): Intent =
+            Intent(context, EditorActivity::class.java).putExtra(EXTRA_START_LIST, true)
 
         /**
          * Opent een notitie in de editor. [orderedUris] is optioneel de zichtbare
@@ -297,12 +303,18 @@ private fun EditorScreen(
     navUris: List<String>,
     initialThumbnail: Pair<String, Uri>?,
     initialLabel: String?,
+    startList: Boolean,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val dark = isSystemInDarkTheme()
+    // "New list" (issue #91): the note starts as one empty task. That start is no change of its own: no Undo step, and
+    // left as it is the note is not saved (attemptSaveAndClose).
+    val startBody = if (startList) NEW_LIST_BODY else ""
+    // The caret goes into that task once, when the editor opens; turning the phone does not ask again.
+    var caretToStart by rememberSaveable { mutableStateOf(startList) }
 
     // Alle inhouds-state is rememberSaveable: bij rotatie of procesdood
     // (camera/foto-picker opent een andere app!) recreëert de activity en
@@ -330,7 +342,7 @@ private fun EditorScreen(
     var parkedBusy by remember { mutableStateOf(false) }
     var showParkedDiscard by rememberSaveable { mutableStateOf(false) }
     var bodyText by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(""))
+        mutableStateOf(TextFieldValue(startBody, TextRange(startBody.length)))
     }
     val staleBody = remember { StaleField() }
     // The Markdown switch (design opmaak-editor 5.1): off shows the formatting, on the raw text; kept per device.
@@ -1417,7 +1429,8 @@ private fun EditorScreen(
                             }
                         }
                         IconButton(
-                            enabled = !saving && (bodyText.text.isNotBlank() || titleText.isNotBlank() || embedLines.isNotEmpty()) && (isDirty || !isExisting),
+                            enabled = !saving && (bodyText.text.isNotBlank() || titleText.isNotBlank() || embedLines.isNotEmpty()) && (isDirty || !isExisting) &&
+                                !untouchedNewList(currentUri, titleText, bodyText.text, embedLines),
                             onClick = {
                                 writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
                                 val reminderAtSave = reminder
@@ -1733,6 +1746,8 @@ private fun EditorScreen(
                     // Only the link goes: the file stays in the attachments folder (Android has no trash for files).
                     onRemoveEmbed = { name -> embedLines.removeAll { extractEmbedBasename(it) == name } },
                     foreground = fg,
+                    caretOnOpen = caretToStart,
+                    onCaretPlaced = { caretToStart = false },
                 )
             }
             if (undoBlock) UndoBlock(steps, fg, bg, Modifier.align(Alignment.BottomEnd).padding(UNDO_BLOCK_MARGIN))
@@ -2067,6 +2082,9 @@ private fun EditorBody(
     onEditDrawing: (Uri) -> Unit,
     onRemoveEmbed: (String) -> Unit,
     foreground: Color,
+    // A new list (issue #91): the caret goes to where the body's selection is, once; [onCaretPlaced] says it went.
+    caretOnOpen: Boolean = false,
+    onCaretPlaced: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var lightboxUri by remember { mutableStateOf<Uri?>(null) }
@@ -2101,7 +2119,7 @@ private fun EditorBody(
     var relayout by remember { mutableIntStateOf(0) }
     var focusText by remember { mutableStateOf<Int?>(null) }
     // The piece that holds the caret should get the focus: "+ List item" puts the caret in its new task.
-    var focusCaret by remember { mutableStateOf(false) }
+    var focusCaret by remember { mutableStateOf(caretOnOpen) }
     val laidOut = formatted && value.text.length <= FORMAT_RAW_ABOVE
     val pieces = when {
         bodyTooTall -> emptyList()
@@ -2382,6 +2400,7 @@ private fun EditorBody(
                         withFrameNanos {}
                         runCatching { requester.requestFocus() }
                         focusText = null
+                        if (focusCaret) onCaretPlaced()
                         focusCaret = false
                     }
                 }
@@ -3360,6 +3379,13 @@ private fun ConfirmDialog(
     )
 }
 
+// "New list" under the app icon (issue #91) starts as one empty task.
+private const val NEW_LIST_BODY = "- [ ] "
+
+/** A new list left as it started, only its one empty task: as empty as a blank new note, so it is not saved. */
+private fun untouchedNewList(currentUri: String?, title: String, body: String, embedLines: List<String>) =
+    currentUri == null && title.isBlank() && embedLines.isEmpty() && body.trim() == NEW_LIST_BODY.trim()
+
 private fun attemptSaveAndClose(
     scope: CoroutineScope,
     context: Context,
@@ -3403,7 +3429,7 @@ private fun attemptSaveAndClose(
     // kaart 'm af uit de body (ongewijzigd fallback-gedrag).
     val merged = joinHeadingTitle(title, bodyText, titleLevel)
     val combinedBody = combineBodyAndEmbeds(merged, embedLines)
-    if (combinedBody.isBlank()) {
+    if (combinedBody.isBlank() || untouchedNewList(currentUri, title, bodyText, embedLines)) {
         if (currentUri == null) {
             if (closeWhenClean) onClose()
         } else {
