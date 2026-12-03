@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Title
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -295,7 +294,7 @@ internal fun FormatBar(
             BarButton(Icons.Filled.EmojiEmotions, R.string.format_emoji, foreground) { emojiOpen = !emojiOpen }
             Box {
                 BarButton(Icons.Filled.MoreHoriz, R.string.format_more, foreground) { moreOpen = true }
-                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                SafeDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                     for ((command, label, icon) in listOf(
                         Triple("strike", R.string.format_strike, Icons.Filled.FormatStrikethrough),
                         Triple("quote", R.string.format_quote, Icons.Filled.FormatQuote),

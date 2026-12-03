@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -165,7 +166,7 @@ internal fun ShareNoteScreen(note: Uri, startWithLink: Boolean, onOpenCloud: () 
     }
     BackHandler(onBack = onClose)
 
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text("Share note") }, navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") } })
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

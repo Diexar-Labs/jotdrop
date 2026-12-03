@@ -32,7 +32,8 @@ internal fun JotDropDrawer(
     onCloud: () -> Unit,
     onHelp: () -> Unit,
 ) {
-    ModalDrawerSheet {
+    // In landscape the camera can be on the drawer's side; the sheet itself only knew the system bars (#135).
+    ModalDrawerSheet(windowInsets = DrawerDefaults.windowInsets.union(WindowInsets.displayCutout.only(WindowInsetsSides.Start))) {
         LazyColumn(Modifier.fillMaxHeight().widthIn(max = 320.dp)) {
             item {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall,

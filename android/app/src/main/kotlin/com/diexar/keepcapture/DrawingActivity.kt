@@ -185,7 +185,7 @@ private fun DrawingScreen(initial: DrawingFormat.Drawing?, onCancel: () -> Unit,
     fun close() { if (dirty) askDiscard = true else onCancel() }
     BackHandler(onBack = ::close)
 
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text(stringResource(R.string.drawing_title)) },
             navigationIcon = { IconButton(onClick = ::close) { Icon(Icons.Filled.Close, stringResource(R.string.action_close)) } },
             actions = {

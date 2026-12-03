@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -312,7 +313,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     LaunchedEffect(error) { if (error != null) list.animateScrollToItem(0) }
 
     BackHandler(enabled = tab >= 0) { tab = -1 }
-    Scaffold(topBar = {
+    Scaffold(modifier = Modifier.background(MaterialTheme.colorScheme.background).safeSidesPadding(), topBar = {
         TopAppBar(title = { Text(if (tab >= 0) CLOUD_SECTIONS[tab].title else "JotDrop Cloud") },
             navigationIcon = { IconButton(onClick = { if (tab >= 0) tab = -1 else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
     }) { padding ->

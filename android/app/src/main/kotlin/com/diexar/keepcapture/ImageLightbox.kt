@@ -2,6 +2,8 @@ package com.diexar.keepcapture
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,18 +14,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 
 /**
@@ -39,13 +45,26 @@ internal fun ImageLightbox(uri: Uri, onClose: () -> Unit, onEditDrawing: (() -> 
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = true,
+            decorFitsSystemWindows = false,
         ),
     ) {
+        // The window asks for the whole screen, but Android kept it between the system bars, so its bottom
+        // (with Close) fell off the screen (#135). Let it cover the bars; safeDrawingPadding keeps the buttons clear.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.attributes.fitInsetsTypes != 0) {
+                window.attributes = window.attributes.apply {
+                    fitInsetsTypes = 0
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xCC000000))
-                .clickable(onClick = onClose),
+                .clickable(onClick = onClose)
+                .safeDrawingPadding(),
             contentAlignment = Alignment.Center,
         ) {
             AsyncImage(
