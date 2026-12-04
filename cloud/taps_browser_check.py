@@ -1,6 +1,7 @@
 """Run: python cloud/taps_browser_check.py. Synthetic checks on a phone-sized touch screen: the choice to stay signed in
 has no default (#80), only a task's box ticks it (#81), a toast uses the width it needs (#87), the tap that closes a card
-menu does nothing else (#88), and an empty archive talks about the archive."""
+menu does nothing else (#88), a tapped card does not lift onto the hover shadow (#109), and an empty archive talks about
+the archive."""
 import sys
 
 sys.dont_write_bytecode = True
@@ -156,6 +157,39 @@ def check_taps(browser, url, token):
         page.wait_for_timeout(500)
         expect(card("One").evaluate("node => node.classList.contains('note-blue')"), "88: choosing from a menu still works")
 
+        # #109 (mrjo118): a phone keeps :hover on the card it last tapped. The lift onto the amber shadow is for a mouse,
+        # so after a long press and a tap no chosen card lies on that shadow over its blue ring.
+        def lifted(title):
+            return card(title).locator(".card-paper").evaluate(
+                "node => { const style = getComputedStyle(node); return style.filter.includes('drop-shadow') || style.translate !== 'none'; }")
+
+        def chosen(title):
+            return card(title).evaluate("node => node.classList.contains('is-selected')")
+
+        expect(page.evaluate("matchMedia('(hover: none)').matches"), "109: the test screen has no hover, like a phone")
+        card("Two").locator("h3").evaluate("node => node.scrollIntoView({ block: 'center' })")
+        page.wait_for_timeout(300)
+        box = card("Two").locator("h3").bounding_box()
+        point = {"x": box["x"] + 40, "y": box["y"] + box["height"] / 2}
+        touch = context.new_cdp_session(page)
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+        page.wait_for_timeout(800)
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(500)
+        expect(chosen("Two"), "109: a long press chooses the card")
+        card("One").locator("h3").tap(position={"x": 40, "y": 8})
+        page.wait_for_timeout(500)
+        expect(chosen("One"), "109: a tap adds a card to the choice")
+        expect(not lifted("One"), "109: the tapped card does not lift onto the hover shadow")
+        expect(not lifted("Two"), "109: the long-pressed card does not lift onto the hover shadow")
+        # app.js carries the hover over to the new card after a render (.is-hovered): on a phone that must not lift it either.
+        card("One").evaluate("node => node.classList.add('is-hovered')")
+        expect(not lifted("One"), "109: .is-hovered does not lift a card on a phone")
+        card("One").evaluate("node => node.classList.remove('is-hovered')")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        expect(page.locator(".note-card.is-selected").count() == 0, "109: Escape clears the choice")
+
         # #87: short messages stay on one line, a long one stays on the screen.
         card("One").get_by_role("button", name="Archive", exact=True).tap()
         page.locator("#toast:not([hidden])").wait_for()
@@ -178,7 +212,7 @@ def check_taps(browser, url, token):
 
         assert not failed, "\n".join(failed)
         assert not errors, errors
-        return {"stay_is_a_choice": True, "only_the_box_ticks": True, "menu_closes_only": True, "toast_width": True, "archive_empty_text": True}
+        return {"stay_is_a_choice": True, "only_the_box_ticks": True, "menu_closes_only": True, "hover_only_with_a_mouse": True, "toast_width": True, "archive_empty_text": True}
     finally:
         context.close()
 
