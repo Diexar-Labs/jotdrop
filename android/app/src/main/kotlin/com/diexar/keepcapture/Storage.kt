@@ -805,24 +805,6 @@ object Storage {
     }
 
     /**
-     * Alle exemplaren van [basename] in zowel de effectieve als de legacy
-     * assets-map. Gebruikt queryChildren (niet DocumentFile.findFile), wat
-     * betrouwbaarder is op SAF-mappen die Syncthing extern aanpast. Voor
-     * refcount-aware delete, waar élke orphan-kopie verwijderd mag worden.
-     */
-    private fun allAttachmentUris(context: Context, vaultUri: Uri, basename: String): List<Uri> {
-        val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: return emptyList()
-        val result = LinkedHashSet<Uri>()
-        for (path in listOf(resolveAssetsFolder(context), legacyAssetsPath(context)).distinct()) {
-            val folder = traverseSubfolder(context, tree, path) ?: continue
-            for (child in queryChildren(context, vaultUri, folder.uri)) {
-                if (child.name == basename) result.add(child.uri)
-            }
-        }
-        return result.toList()
-    }
-
-    /**
      * Eén gecachte attachment-index voor de editor. Een losse [findAttachmentUri]
      * doet meerdere SAF-queries per afbeelding; bij swipen blokkeerde dat eerder
      * de Compose UI-thread. Deze snapshot wordt op Dispatchers.IO opgebouwd en
@@ -1323,41 +1305,26 @@ object Storage {
 
     fun deleteNote(context: Context, uri: Uri): Result<Unit> {
         synchronized(cloudFileLock) {
+            val attachments = deleteNoteFile(context, uri).getOrElse { return Result.failure(it) }
+            removeUnusedAttachments(context, attachments)
+            CloudSyncManager.request(context)
+            return Result.success(Unit)
+        }
+    }
+
+    /**
+     * Deletes the note's file for good and returns the attachments it embedded, without removing them: for a run of
+     * notes [removeUnusedAttachments] reads the vault once at the end, not once per note (4 Dec 2026: ~10 s for each
+     * note with a picture on a phone with ~600 notes). A failed delete returns a failure and strips nothing.
+     */
+    private fun deleteNoteFile(context: Context, uri: Uri): Result<List<String>> {
+        synchronized(cloudFileLock) {
         return try {
-            // Delete the note first; a failed delete must never strip its attachments.
-            // OG-thumbnails worden door OgFetcher gehasht op URL en kunnen dus gedeeld
-            // worden tussen kaarten met dezelfde og:image — wis nooit zo'n shared file.
             val content = readNote(context, uri).getOrElse { return Result.failure(it) }
-            val embeddedImages = findEmbeddedAttachmentBasenames(content)
-            val vaultUri = getVaultUri(context)
-            // Reading the whole vault is only needed when this note has attachments of its own to remove (#156: it took
-            // ~2.4 s per note, also for a note without any).
-            val referenced = if (embeddedImages.isEmpty()) null else vaultUri?.let {
-                runCatching { collectReferencedAttachments(context, it, uri) }.getOrNull()
-            }
             val doc = DocumentFile.fromSingleUri(context, uri)
                 ?: return Result.failure(IllegalStateException("Bestand niet gevonden."))
             if (!doc.delete()) return Result.failure(IllegalStateException("Verwijderen mislukt."))
-            if (embeddedImages.isNotEmpty()) {
-                if (vaultUri != null) {
-                    if (referenced != null) {
-                        val toRemove = embeddedImages.filter { it !in referenced }
-                        if (toRemove.isNotEmpty()) {
-                            for (name in toRemove) {
-                                for (attUri in allAttachmentUris(context, vaultUri, name)) {
-                                    try {
-                                        DocumentsContract.deleteDocument(context.contentResolver, attUri)
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            CloudSyncManager.request(context)
-            Result.success(Unit)
+            Result.success(findEmbeddedAttachmentBasenames(content))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1365,23 +1332,52 @@ object Storage {
     }
 
     /**
+     * Removes those of [names] (attachments of notes deleted for good) that no note in Notes, Archive or Trash embeds
+     * any more. OG-thumbnails worden door OgFetcher gehasht op URL en kunnen dus gedeeld worden tussen kaarten met
+     * dezelfde og:image: wis nooit zo'n shared file. Reads the whole vault, so call it once for a run of notes, after
+     * they are gone. When a note cannot be read, nothing is removed.
+     */
+    fun removeUnusedAttachments(context: Context, names: Collection<String>) {
+        if (names.isEmpty()) return
+        synchronized(cloudFileLock) {
+            try {
+                val vaultUri = getVaultUri(context) ?: return
+                val referenced = collectReferencedAttachments(context, vaultUri) ?: return
+                val unused = names.toSet() - referenced
+                if (unused.isEmpty()) return
+                val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: return
+                // Every copy in the configured and the legacy assets folder, each folder listed once.
+                for (path in listOf(resolveAssetsFolder(context), legacyAssetsPath(context)).distinct()) {
+                    val folder = traverseSubfolder(context, tree, path) ?: continue
+                    for (child in queryChildren(context, vaultUri, folder.uri)) {
+                        if (child.name !in unused) continue
+                        try {
+                            DocumentsContract.deleteDocument(context.contentResolver, child.uri)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // The notes are gone already; an attachment left behind is only a loose file.
+            }
+        }
+    }
+
+    /**
      * Verzamelt alle attachment-basenames die nog gerefereerd worden door notities
-     * in de Notes-map, Archive én Trash, met uitzondering van [excludeUri]. Gebruikt
-     * door [deleteNote] om gedeelde OG-thumbnails te beschermen.
+     * in de Notes-map, Archive én Trash. Gebruikt door [removeUnusedAttachments]
+     * om gedeelde OG-thumbnails te beschermen.
      */
     private fun collectReferencedAttachments(
         context: Context,
         vaultUri: Uri,
-        excludeUri: Uri,
     ): Set<String>? {
-        val excludeKey = excludeUri.toString()
         val result = HashSet<String>()
 
         val notesFolder = openNotesFolder(context).getOrNull()
         if (notesFolder != null) {
             for (child in queryChildren(context, vaultUri, notesFolder.uri, strict = true)) {
                 if (child.name.startsWith(".") || !child.name.endsWith(".md", true)) continue
-                if (child.uri.toString() == excludeKey) continue
                 val body = readNote(context, child.uri).getOrNull() ?: return null
                 result.addAll(findEmbeddedAttachmentBasenames(body))
             }
@@ -1394,7 +1390,6 @@ object Storage {
             if (sub != null) {
                 for (child in queryChildren(context, vaultUri, sub.uri, strict = true)) {
                     if (!child.name.endsWith(".md", true)) continue
-                    if (child.uri.toString() == excludeKey) continue
                     val body = readNote(context, child.uri).getOrNull() ?: return null
                     result.addAll(findEmbeddedAttachmentBasenames(body))
                 }
@@ -1776,11 +1771,14 @@ object Storage {
     /**
      * If [uri] is inside Trash → permanent delete. Otherwise → move to Trash.
      * The editor and bulk selection both use the same deletion policy.
+     * [attachments]: in a run of notes, a permanent delete adds the attachments of the note here and leaves them, and
+     * the sync, to the end of the run ([removeUnusedAttachments], then [CloudSyncManager.request]).
      */
-    fun deleteOrTrashNote(context: Context, uri: Uri): Result<Unit> {
-        return runCatching {
-            if (isInFolder(context, uri, NoteFolder.TRASH)) deleteNote(context, uri).getOrThrow()
-            else trashNote(context, uri).getOrThrow()
+    fun deleteOrTrashNote(context: Context, uri: Uri, attachments: MutableCollection<String>? = null): Result<Unit> {
+        return runCatching<Unit> {
+            if (!isInFolder(context, uri, NoteFolder.TRASH)) trashNote(context, uri).getOrThrow()
+            else if (attachments == null) deleteNote(context, uri).getOrThrow()
+            else attachments.addAll(deleteNoteFile(context, uri).getOrThrow())
         }
     }
 

@@ -1874,6 +1874,8 @@ private fun NotesListScreen(
                 stopDeleting = false
                 if (toDelete.size > 1 || chosen.isNotEmpty()) deleteProgress = DeleteProgress(0, toDelete.size, choosing = chosen.isNotEmpty())
                 val deleted = mutableSetOf<Uri>()
+                // The attachments of the notes deleted for good: they and the sync go once, at the end of the run.
+                val attachments = mutableListOf<String>()
                 val rest: List<Uri>
                 val stay: Set<Uri>
                 val left: List<String>
@@ -1899,7 +1901,7 @@ private fun NotesListScreen(
                     val (done, failed) = bulkPerform(rest, stop = { stopDeleting }) { uri ->
                         ReminderScheduler.cancel(context, uri)
                         withContext(Dispatchers.IO) {
-                            Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri) }
+                            Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri, attachments) }
                         }.also { result ->
                             if (result.isSuccess) deleted += uri
                             deleteProgress = deleteProgress?.let { it.copy(done = it.done + 1) }
@@ -1908,6 +1910,11 @@ private fun NotesListScreen(
                     ok = done
                     fail = failed
                 } finally {
+                    // Also after Stop, or when the screen goes meanwhile.
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        if (attachments.isNotEmpty()) Storage.noteWriteMutex.withLock { Storage.removeUnusedAttachments(context, attachments) }
+                        if (deleted.isNotEmpty() || attachments.isNotEmpty()) CloudSyncManager.request(context)
+                    }
                     deleteProgress = null
                 }
                 // After Stop what was not deleted stays selected, so the delete button goes on from there.
