@@ -396,7 +396,7 @@ object Storage {
             val wished = if (clean.lastIndexOf('.') > 0) clean else
                 android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime ?: context.contentResolver.getType(source))?.let { "$clean.$it" } ?: clean
             // octet-stream: the provider keeps the name as it is instead of adding an extension of its own.
-            return writeAttachment(context, folder, source, mime ?: "application/octet-stream", uniqueFilename(folder, wished))
+            return writeAttachment(context, folder, source, mime ?: "application/octet-stream", uniqueFilename(context, folder, wished))
         }
     }
 
@@ -588,7 +588,7 @@ object Storage {
         val stamp = SimpleDateFormat("yyyy-MM-dd HHmmss", Locale.US).format(Date())
         // Never the asked name blindly: a second photo in the same second (or a drawing saved twice) used to get the
         // same name, the provider made it "name (1).jpg", and the note pointed at the first file (11 Nov 2026).
-        val basename = uniqueFilename(attachmentsFolder, name ?: "diexar-$stamp.$ext")
+        val basename = uniqueFilename(context, attachmentsFolder, name ?: "diexar-$stamp.$ext")
         return writeAttachment(context, attachmentsFolder, imageUri, mimeForFile, basename)
         }
     }
@@ -904,7 +904,7 @@ object Storage {
             }
             val target = requireNotNull(findOrCreateSubfolder(context, tree, spacePath(context, spaceId))) { "Doelmap kon niet worden aangemaakt." }
             val source = requireNotNull(DocumentFile.fromSingleUri(context, uri)) { "Bronbestand niet gevonden." }
-            val file = requireNotNull(target.createFile("text/markdown", uniqueFilename(target, source.name ?: "${System.currentTimeMillis()}.md"))) { "Bestand kon niet worden aangemaakt in doelmap." }
+            val file = requireNotNull(target.createFile("text/markdown", uniqueFilename(context, target, source.name ?: "${System.currentTimeMillis()}.md"))) { "Bestand kon niet worden aangemaakt in doelmap." }
             context.contentResolver.openOutputStream(file.uri, "wt").use { it!!.write(shared.toByteArray(Charsets.UTF_8)) }
             check(readNote(context, file.uri).getOrNull() == shared) { "Doelbestand verificatie mislukt." }
             check(source.delete()) { "Origineel bestand kon niet worden verwijderd." }
@@ -1330,7 +1330,9 @@ object Storage {
             val content = readNote(context, uri).getOrElse { return Result.failure(it) }
             val embeddedImages = findEmbeddedAttachmentBasenames(content)
             val vaultUri = getVaultUri(context)
-            val referenced = vaultUri?.let {
+            // Reading the whole vault is only needed when this note has attachments of its own to remove (#156: it took
+            // ~2.4 s per note, also for a note without any).
+            val referenced = if (embeddedImages.isEmpty()) null else vaultUri?.let {
                 runCatching { collectReferencedAttachments(context, it, uri) }.getOrNull()
             }
             val doc = DocumentFile.fromSingleUri(context, uri)
@@ -1714,7 +1716,7 @@ object Storage {
             return Result.failure(IllegalStateException(context.getString(R.string.error_target_exists)))
         }
         val targetName = if (ownName && CloudSyncEngine.ownName(filename, 1) != null) generateSequence(1) { it + 1 }.map { CloudSyncEngine.ownName(filename, it)!! }.first { targetFolder.findFile(it) == null }
-            else if (unique) uniqueFilename(targetFolder, filename) else filename
+            else if (unique) uniqueFilename(context, targetFolder, filename) else filename
         val newFile = targetFolder.createFile("text/markdown", targetName)
             ?: return Result.failure(IllegalStateException("Bestand kon niet worden aangemaakt in doelmap."))
 
@@ -1787,9 +1789,11 @@ object Storage {
         val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: return false
         val folderPath = folderPath(context, folder)
         val folderDoc = traverseSubfolder(context, tree, folderPath) ?: return false
-        val uriDocId = DocumentsContract.getDocumentId(uri)
-        val children = queryChildren(context, vaultUri, folderDoc.uri, strict = true)
-        return children.any { DocumentsContract.getDocumentId(it.uri) == uriDocId }
+        // Ask the provider instead of listing the whole folder (#156: 150-180 ms per note with 200 notes in Trash). A provider
+        // that serves a folder tree answers this for every file of the tree it hands out; a failed call answers false,
+        // which only ever moves a note instead of deleting it. It means anywhere below the folder: right for Trash (the only
+        // caller), which holds no folders, not for the notes folder itself.
+        return DocumentsContract.isChildDocument(context.contentResolver, folderDoc.uri, uri)
     }
 
     /**
@@ -1958,15 +1962,26 @@ object Storage {
         return current
     }
 
-    private fun uniqueFilename(folder: DocumentFile, desired: String): String {
-        if (folder.findFile(desired) == null) return desired
+    private fun uniqueFilename(context: Context, folder: DocumentFile, desired: String): String {
+        // One cursor for the names, instead of DocumentFile.findFile's metadata query per child (#156: 880 ms per note
+        // with 200 notes in Trash). Same rule as findFile: an exact name match. Unreadable folder: findFile as before.
+        val taken = childNames(context, folder)
+        fun exists(name: String) = taken?.contains(name) ?: (folder.findFile(name) != null)
+        if (!exists(desired)) return desired
         val dot = desired.lastIndexOf('.')
         val base = if (dot > 0) desired.substring(0, dot) else desired
         val ext = if (dot > 0) desired.substring(dot) else ""
         var i = 2
-        while (folder.findFile("$base ($i)$ext") != null) i++
+        while (exists("$base ($i)$ext")) i++
         return "$base ($i)$ext"
     }
+
+    private fun childNames(context: Context, folder: DocumentFile): Set<String>? = try {
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(folder.uri, DocumentsContract.getDocumentId(folder.uri))
+        context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
+            HashSet<String>().apply { while (cursor.moveToNext()) cursor.getString(0)?.let(::add) }
+        }
+    } catch (_: Exception) { null }
 
     // The whole note, like the plugin and the website: links, tasks and tags further down belong on the card too.
     // Only a very large note is cut off, so one pasted log cannot slow the whole list down.
