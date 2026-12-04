@@ -424,10 +424,16 @@ dialog { overscroll-behavior: contain; }
 .note-card.is-pending .card-paper::before { border-style: dashed; }
 .note-card > img.card-cover { rotate: var(--tilt, 0deg); transition: translate .15s ease; }
 .card-tape { position: absolute; inset: -1px; z-index: 1; rotate: var(--tilt, 0deg); transition: translate .15s ease; pointer-events: none; }
-/* Under the pointer the paper stays askew and lifts onto the hard amber shadow of design A (Eric's choice C, 27 Oct). */
-.note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
+/* Under the pointer the paper stays askew and lifts onto the hard amber shadow of design A (Eric's choice C, 27 Oct).
+   Only with a mouse: a phone keeps :hover on the card it last tapped, and the shadow lay over a chosen card's ring (#109).
+   Keyboard focus lifts the card everywhere. */
+@media (hover: hover) {
+  .note-card:is(:hover, .is-hovered) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
+  .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
+}
+.note-card:has(:focus-visible) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
 /* A drop shadow rather than a box shadow: it takes the paper's shape, cut corner included (#109). */
-.note-card:is(:hover, .is-hovered, :has(:focus-visible)) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
+.note-card:has(:focus-visible) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
 /* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
    square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
 .card-paper::after { content: ""; position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
