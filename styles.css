@@ -2281,7 +2281,8 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   translate: -2px -2px;
 }
 .jotdrop-card:is(:hover, :has(:focus-visible)) .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
-/* The flap of the folded corner lies along the cut; past it the corner is open. */
+/* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
+   square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
 .jotdrop-card-paper::after {
   content: "";
   position: absolute;
@@ -2289,9 +2290,8 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   bottom: 0;
   width: 16px;
   height: 16px;
-  border-top-left-radius: 5px;
-  background: linear-gradient(to top left, transparent 50%, color-mix(in oklab, var(--kc-bg) 78%, var(--text-normal)) 50%);
-  filter: drop-shadow(-1px -1px 0 var(--kc-border));
+  background: color-mix(in oklab, var(--kc-bg) 78%, var(--text-normal));
+  clip-path: path("M 0 0 H 13 Q 16 0 14 2 L 2 14 Q 0 16 0 13 Z");
 }
 .jotdrop-card.is-pinned .jotdrop-card-tape::before {
   content: "";
