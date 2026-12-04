@@ -55,6 +55,9 @@ def check_selection(browser, url, token):
         card("Bravo").locator("h3").click()
         assert count() == "2 selected" and not page.locator("#editor").evaluate("dialog => dialog.open")
         assert "is-selected" in card("Bravo").get_attribute("class")
+        # The chosen card's outline follows the cut corner of the paper, not a second round corner (#109).
+        ring = card("Bravo").evaluate("c => { const r = getComputedStyle(c, '::before'); return [getComputedStyle(c).outlineStyle, r.content, r.clipPath]; }")
+        assert ring[0] == "none" and ring[1] == '""' and "17.76px" in ring[2], ring
 
         # Color for both, the choice stays.
         bar("Color").click()

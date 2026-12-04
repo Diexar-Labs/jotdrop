@@ -208,7 +208,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .note-card .card-select svg { width: 22px; height: 22px; }
 .note-card:is(:hover, .is-hovered) .card-select, .note-card:focus-within .card-select, .selecting .card-select { opacity: 1; }
 .note-card .card-select[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.note-card.is-selected { outline: 3px solid var(--accent); outline-offset: 1px; }
+/* The outline of a chosen card follows the paper, cut corner included: an outline went round it as a second corner (#109).
+   It lies 3px wide behind the paper; its cut runs 3px outside the paper's 16px cut (16 + 2 x 3 - 3 x sqrt 2 = 17.76). */
+.note-card.is-selected::before { content: ""; position: absolute; inset: -4px; z-index: -2; border-radius: 13px; background: var(--accent); pointer-events: none;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 17.76px), calc(100% - 17.76px) 100%, 0 100%); }
 .selecting .card-actions, .selecting .card-pin { display: none; }
 @media (hover: none) { .note-card .card-select { opacity: 1; } }
 .selection-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1rem; padding: .6rem .8rem; background: var(--surface); border: 2px solid var(--accent); border-radius: 12px; }
