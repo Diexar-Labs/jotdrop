@@ -35,6 +35,12 @@
     <string name="delete_message">Diese Notiz in den Papierkorb verschieben? Sie können sie dort wiederherstellen. Notizen, die sich bereits im Papierkorb befinden, werden dauerhaft gelöscht.</string>
     <string name="bulk_delete_title">%1$d Notizen löschen?</string>
     <string name="bulk_delete_message">Die Notizen werden in den Papierkorb verschoben. Sie können sie dort wiederherstellen.</string>
+    <string name="delete_progress_title">Wird gelöscht</string>
+    <string name="delete_progress_count">%1$d von %2$d</string>
+    <string name="delete_progress_choosing">Zuerst wird die Version auf diesem Telefon behalten. Dieser Schritt lässt sich nicht stoppen.</string>
+    <string name="delete_stop">Stoppen</string>
+    <string name="delete_stopping">Wird gestoppt…</string>
+    <string name="toast_delete_stopped">Gestoppt. %1$d gelöscht, %2$d nicht gelöscht und weiter ausgewählt.</string>
     <string name="delete_permanent_message">Diese Notizen dauerhaft löschen? Dies kann nicht rückgängig gemacht werden.</string>
     <string name="label_rename">Label umbenennen</string>
     <string name="label_delete">Label löschen</string>
