@@ -428,10 +428,10 @@ dialog { overscroll-behavior: contain; }
 .note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
 /* A drop shadow rather than a box shadow: it takes the paper's shape, cut corner included (#109). */
 .note-card:is(:hover, .is-hovered, :has(:focus-visible)) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
-/* The flap of the folded corner lies along the cut; past it the corner is open. */
-.card-paper::after { content: ""; position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; border-top-left-radius: 5px;
-  background: linear-gradient(to top left, transparent 50%, color-mix(in oklab, var(--note) 78%, var(--ink)) 50%);
-  filter: drop-shadow(-1px -1px 0 color-mix(in oklab, var(--line) 70%, var(--ink))); }
+/* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
+   square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
+.card-paper::after { content: ""; position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
+  background: color-mix(in oklab, var(--note) 78%, var(--ink)); clip-path: path("M 0 0 H 13 Q 16 0 14 2 L 2 14 Q 0 16 0 13 Z"); }
 .note-card.is-pinned .card-tape::before { content: ""; position: absolute; top: -9px; left: 50%; width: 78px; height: 20px; translate: -50% 0; rotate: -4deg;
   background: color-mix(in srgb, var(--amber) 62%, transparent);
   clip-path: polygon(0 0, 100% 0, 94% 50%, 100% 100%, 0 100%, 6% 50%); }
