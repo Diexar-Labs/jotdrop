@@ -215,6 +215,12 @@
     <string name="toast_bulk_archived">%1$d notities gearchiveerd</string>
     <string name="toast_bulk_deleted">%1$d notities verwijderd</string>
     <string name="toast_bulk_partial">%1$d gedaan, %2$d mislukt</string>
+    <string name="delete_progress_title">Bezig met verwijderen</string>
+    <string name="delete_progress_count">%1$d van %2$d</string>
+    <string name="delete_progress_choosing">Eerst de versie op deze telefoon houden. Deze stap kun je niet stoppen.</string>
+    <string name="delete_stop">Stoppen</string>
+    <string name="delete_stopping">Bezig met stoppen…</string>
+    <string name="toast_delete_stopped">Gestopt. %1$d verwijderd, %2$d niet verwijderd en nog geselecteerd.</string>
 
     <string name="tag_placeholder">Voeg tag toe (Enter/komma)…</string>
     <string name="color_picker_title">Kies kleur</string>

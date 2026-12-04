@@ -130,6 +130,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.DrawerValue
@@ -220,6 +221,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.draw.clip
@@ -1085,6 +1087,9 @@ private fun NotesListScreen(
     var selectedNoteUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
     var showBulkArchiveDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    // Deleting several notes, or a conflict copy whose choice runs as a sync, takes a while: how far it is (#156). Null when nothing runs.
+    var deleteProgress by remember { mutableStateOf<DeleteProgress?>(null) }
+    var stopDeleting by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -1864,25 +1869,53 @@ private fun NotesListScreen(
                     showBulkDeleteDialog = true
                     return@launch
                 }
-                // The choice comes first: only the copy of a settled note may go, or the next sync would put it back.
-                // Once started it finishes, also when the screen turns meanwhile.
-                val left = if (chosen.isEmpty()) emptyList() else try {
-                    withContext(NonCancellable) { CloudSyncManager.resolve(context, chosen, CloudSyncChoice.PHONE) }.left
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Toast.makeText(context, context.getString(R.string.conflict_discard_failed, cloudProblem(error)), Toast.LENGTH_LONG).show()
-                    finishAction()
+                // Several notes, or a choice that runs as a sync, take a while: show how far it is, with Stop (#156).
+                stopDeleting = false
+                if (toDelete.size > 1 || chosen.isNotEmpty()) deleteProgress = DeleteProgress(0, toDelete.size, choosing = chosen.isNotEmpty())
+                val deleted = mutableSetOf<Uri>()
+                val rest: List<Uri>
+                val stay: Set<Uri>
+                val left: List<String>
+                val ok: Int
+                val fail: Int
+                try {
+                    // The choice comes first: only the copy of a settled note may go, or the next sync would put it back.
+                    // Once started it finishes, also when the screen turns meanwhile.
+                    left = if (chosen.isEmpty()) emptyList() else try {
+                        withContext(NonCancellable) { CloudSyncManager.resolve(context, chosen, CloudSyncChoice.PHONE) }.left
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Toast.makeText(context, context.getString(R.string.conflict_discard_failed, cloudProblem(error)), Toast.LENGTH_LONG).show()
+                        finishAction()
+                        onRefresh()
+                        return@launch
+                    }
+                    // Outside the trash the choice moved its copy there already. A copy whose note still waits stays where it is.
+                    stay = copies.filter { folder != NoteFolder.TRASH || it.second.path in left }.map { it.first }.toSet()
+                    rest = toDelete - stay
+                    deleteProgress = deleteProgress?.copy(done = stay.size, choosing = false)
+                    val (done, failed) = bulkPerform(rest, stop = { stopDeleting }) { uri ->
+                        ReminderScheduler.cancel(context, uri)
+                        withContext(Dispatchers.IO) {
+                            Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri) }
+                        }.also { result ->
+                            if (result.isSuccess) deleted += uri
+                            deleteProgress = deleteProgress?.let { it.copy(done = it.done + 1) }
+                        }
+                    }
+                    ok = done
+                    fail = failed
+                } finally {
+                    deleteProgress = null
+                }
+                // After Stop what was not deleted stays selected, so the delete button goes on from there.
+                if (ok + fail < rest.size) {
+                    val notDeleted = rest.filterNot { it in deleted }
+                    Toast.makeText(context, context.getString(R.string.toast_delete_stopped, ok + stay.size, notDeleted.size), Toast.LENGTH_LONG).show()
+                    if (cardTarget != null) cardTarget = null else { selectedNoteUris = notDeleted.toSet(); selectionMode = notDeleted.isNotEmpty() }
                     onRefresh()
                     return@launch
-                }
-                // Outside the trash the choice moved its copy there already. A copy whose note still waits stays where it is.
-                val stay = copies.filter { folder != NoteFolder.TRASH || it.second.path in left }.map { it.first }.toSet()
-                val (ok, fail) = bulkPerform(toDelete - stay) { uri ->
-                    ReminderScheduler.cancel(context, uri)
-                    withContext(Dispatchers.IO) {
-                        Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri) }
-                    }
                 }
                 val msg = when {
                     left.isNotEmpty() -> context.getString(R.string.conflict_discard_left)
@@ -1959,6 +1992,28 @@ private fun NotesListScreen(
             dismissButton = {
                 TextButton(onClick = { showBulkDeleteDialog = false; cardTarget = null }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    deleteProgress?.let { progress ->
+        // Only Stop ends it: a dialog that closed would look as if the deleting had stopped (#156).
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            title = { Text(stringResource(R.string.delete_progress_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (progress.choosing) stringResource(R.string.delete_progress_choosing) else stringResource(R.string.delete_progress_count, progress.done, progress.total))
+                    if (progress.choosing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                // Keeping the phone's version runs as a sync and cannot stop halfway; Stop comes once the deleting starts.
+                if (!progress.choosing) TextButton(onClick = { stopDeleting = true }, enabled = !stopDeleting) {
+                    Text(stringResource(if (stopDeleting) R.string.delete_stopping else R.string.delete_stop))
                 }
             },
         )
@@ -2125,11 +2180,14 @@ private fun formatMemoDuration(ms: Long): String {
  */
 private suspend fun bulkPerform(
     uris: List<Uri>,
+    stop: () -> Boolean = { false },
     op: suspend (Uri) -> Result<Unit>,
 ): Pair<Int, Int> {
     var ok = 0
     var fail = 0
     for (uri in uris) {
+        // Stop (#156) waits for the note in hand: a move to Trash is never left half done.
+        if (stop()) break
         if (op(uri).isSuccess) ok++ else fail++
     }
     return ok to fail
@@ -2559,9 +2617,11 @@ private fun Modifier.noteGridDragGestures(
                 }
                 val delta = change.positionChange()
                 if (delta.x != 0f || delta.y != 0f) {
-                    moved = true
                     total += delta
-                    onDragMove(note, total)
+                    // A finger always moves a little: only past touch slop does the long press become a drag, and a
+                    // lift before that selects (#130). The card stays put until then, so a twitch never reorders.
+                    if (!moved && total.getDistance() > touchSlop) moved = true
+                    if (moved) onDragMove(note, total)
                 }
                 change.consume()
             }
@@ -2877,6 +2937,9 @@ private fun repeatIndicatorLabel(repeat: String?): String? {
         else -> stringResource(R.string.repeat_every)
     }
 }
+
+/** [choosing]: the phone's version is being kept first, as a sync, which cannot stop halfway (#156). */
+private data class DeleteProgress(val done: Int, val total: Int, val choosing: Boolean)
 
 private data class PreviewLayoutRow(val source: PreviewTaskRow, val text: AnnotatedString, val lines: Int, val height: Int,
                                     val table: FormatCore.Table? = null, val indent: Int = 0)

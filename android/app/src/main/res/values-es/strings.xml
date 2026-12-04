@@ -35,6 +35,12 @@
     <string name="delete_message">¿Mover esta nota a la Papelera? Puedes restaurarla allí. Las notas ya en la Papelera se eliminan permanentemente.</string>
     <string name="bulk_delete_title">¿Eliminar %1$d notas?</string>
     <string name="bulk_delete_message">Las notas se moverán a la Papelera. Puedes restaurarlas allí.</string>
+    <string name="delete_progress_title">Eliminando</string>
+    <string name="delete_progress_count">%1$d de %2$d</string>
+    <string name="delete_progress_choosing">Primero se conserva la versión de este teléfono. Este paso no se puede detener.</string>
+    <string name="delete_stop">Detener</string>
+    <string name="delete_stopping">Deteniendo…</string>
+    <string name="toast_delete_stopped">Detenido. %1$d eliminadas, %2$d sin eliminar y aún seleccionadas.</string>
     <string name="delete_permanent_message">¿Eliminar permanentemente estas notas? Esto no se puede deshacer.</string>
     <string name="label_rename">Renombrar etiqueta</string>
     <string name="label_delete">Eliminar etiqueta</string>

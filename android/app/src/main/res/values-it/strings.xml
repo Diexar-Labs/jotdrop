@@ -35,6 +35,12 @@
     <string name="delete_message">Spostare questa nota nel Cestino? Puoi ripristinarla lì. Le note già nel Cestino vengono eliminate permanentemente.</string>
     <string name="bulk_delete_title">Eliminare %1$d note?</string>
     <string name="bulk_delete_message">Le note verranno spostate nel Cestino. Puoi ripristinarle lì.</string>
+    <string name="delete_progress_title">Eliminazione in corso</string>
+    <string name="delete_progress_count">%1$d di %2$d</string>
+    <string name="delete_progress_choosing">Prima viene mantenuta la versione su questo telefono. Questo passaggio non si può interrompere.</string>
+    <string name="delete_stop">Interrompi</string>
+    <string name="delete_stopping">Interruzione…</string>
+    <string name="toast_delete_stopped">Interrotto. %1$d eliminate, %2$d non eliminate e ancora selezionate.</string>
     <string name="delete_permanent_message">Eliminare permanentemente queste note? Questo non può essere annullato.</string>
     <string name="label_rename">Rinomina etichetta</string>
     <string name="label_delete">Elimina etichetta</string>

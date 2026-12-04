@@ -35,6 +35,12 @@
     <string name="delete_message">Déplacer cette note dans la Corbeille ? Vous pouvez la restaurer là-bas. Les notes déjà dans la Corbeille sont supprimées définitivement.</string>
     <string name="bulk_delete_title">Supprimer %1$d notes ?</string>
     <string name="bulk_delete_message">Les notes seront déplacées dans la Corbeille. Vous pouvez les restaurer là-bas.</string>
+    <string name="delete_progress_title">Suppression en cours</string>
+    <string name="delete_progress_count">%1$d sur %2$d</string>
+    <string name="delete_progress_choosing">D\'abord, la version de ce téléphone est conservée. Cette étape ne peut pas être arrêtée.</string>
+    <string name="delete_stop">Arrêter</string>
+    <string name="delete_stopping">Arrêt en cours…</string>
+    <string name="toast_delete_stopped">Arrêté. %1$d supprimées, %2$d non supprimées et toujours sélectionnées.</string>
     <string name="delete_permanent_message">Supprimer définitivement ces notes ? Cela ne peut pas être annulé.</string>
     <string name="label_rename">Renommer l\'étiquette</string>
     <string name="label_delete">Supprimer l\'étiquette</string>
