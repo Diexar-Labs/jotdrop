@@ -75,7 +75,6 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Close
@@ -156,6 +155,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -187,6 +187,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
@@ -2347,26 +2348,31 @@ private fun NotesGrid(
     } else null
     val density = LocalDensity.current
     val placementSpec = remember { tween<IntOffset>(220, easing = FastOutSlowInEasing) }
+    val hitTest: (Offset) -> Pair<NoteSummary, Offset>? = { position ->
+        val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+            info.key is String && (info.key as String).startsWith("note:") &&
+                position.x >= info.offset.x && position.x <= info.offset.x + info.size.width &&
+                position.y >= info.offset.y && position.y <= info.offset.y + info.size.height
+        }
+        val note = ordered.firstOrNull { item?.key == noteKey(it) }
+        if (item != null && note != null) note to (position - Offset(item.offset.x.toFloat(), item.offset.y.toFloat()))
+        else null
+    }
+    // The long press itself turns selection on or off; the detector must keep running through that, so it reads these
+    // two through state instead of restarting on them (else the lift opened or re-toggled the card).
+    val longPressHitTest by rememberUpdatedState(hitTest)
+    val longPressAction by rememberUpdatedState(onCardLongClick)
     val gridGesture = if (manualMode) Modifier.noteGridDragGestures(
         notes = notes,
         selectionMode = selectionMode,
-        hitTest = { position ->
-            val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                info.key is String && (info.key as String).startsWith("note:") &&
-                    position.x >= info.offset.x && position.x <= info.offset.x + info.size.width &&
-                    position.y >= info.offset.y && position.y <= info.offset.y + info.size.height
-            }
-            val note = ordered.firstOrNull { item?.key == noteKey(it) }
-            if (item != null && note != null) note to (position - Offset(item.offset.x.toFloat(), item.offset.y.toFloat()))
-            else null
-        },
+        hitTest = hitTest,
         onClick = onCardClick,
         onLongPress = onCardLongClick,
         onDragStart = handleDragStart,
         onDragMove = handleDragMove,
         onDragEnd = handleDragEnd,
         onDragCancel = handleDragCancel,
-    ) else Modifier
+    ) else Modifier.noteGridLongPress({ longPressHitTest(it) }, { longPressAction(it) })
 
     // The last card can scroll clear of the floating buttons (#131): room below it from the top of the buttons down, plus 8dp.
     var gridBottom by remember { mutableStateOf<Float?>(null) }
@@ -2631,6 +2637,38 @@ private fun Modifier.noteGridDragGestures(
     }
 }
 
+/**
+ * Outside "Drag cards" the grid catches a long press too, anywhere on the card. The card's text, photo and chips have
+ * tap handlers of their own that kept the press, so only the title selected and a press on the text opened the note
+ * (Eric, 4 Dec). Like [noteGridDragGestures] it reads on the Initial pass; a tap or a scroll stays with the card and its parts.
+ */
+private fun Modifier.noteGridLongPress(
+    hitTest: (Offset) -> Pair<NoteSummary, Offset>?,
+    onLongPress: (NoteSummary) -> Unit,
+): Modifier = this.pointerInput(Unit) {
+    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val (note, _) = hitTest(down.position) ?: return@awaitEachGesture
+        // Lifted or moved past touch slop before the timeout: a tap or a scroll, not a long press.
+        val notLong = withTimeoutOrNull(longPressTimeout) {
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed() || (change.position - down.position).getDistance() > touchSlop) break
+            }
+        }
+        if (notLong != null) return@awaitEachGesture
+        onLongPress(note)
+        // The rest of this touch is ours, so the card or its text does not open the note on lift and the list stays put.
+        while (true) {
+            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+            change.consume()
+            if (change.changedToUpIgnoreConsumed()) break
+        }
+    }
+}
+
 private fun applyFilters(
     notes: List<NoteSummary>,
     query: String,
@@ -2890,19 +2928,12 @@ private fun SelectionTopBar(
             )
         },
         actions = {
+            // A word, not two ticks: the icon did not say "select all" (Eric, 4 Dec). To make room, colour and labels
+            // moved into the menu, with their names.
             if (canSelectAll) {
-                IconButton(onClick = onSelectAll) {
-                    Icon(
-                        Icons.Filled.DoneAll,
-                        contentDescription = stringResource(R.string.action_select_all),
-                    )
+                TextButton(onClick = onSelectAll) {
+                    Text(stringResource(R.string.action_select_all), maxLines = 1)
                 }
-            }
-            IconButton(onClick = onColor, enabled = canBulkAct) {
-                Icon(Icons.Filled.Palette, stringResource(R.string.color_picker_title))
-            }
-            IconButton(onClick = onLabels, enabled = canBulkAct) {
-                Icon(Icons.Filled.Label, stringResource(R.string.nav_assign_label))
             }
             IconButton(onClick = onArchive, enabled = canBulkAct) {
                 Icon(
@@ -2915,6 +2946,26 @@ private fun SelectionTopBar(
                     Icons.Filled.Delete,
                     contentDescription = stringResource(R.string.action_delete),
                 )
+            }
+            Box {
+                var moreOpen by remember { mutableStateOf(false) }
+                IconButton(onClick = { moreOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.more_options))
+                }
+                SafeDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_color)) },
+                        leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
+                        enabled = canBulkAct,
+                        onClick = { moreOpen = false; onColor() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.nav_labels)) },
+                        leadingIcon = { Icon(Icons.Filled.Label, contentDescription = null) },
+                        enabled = canBulkAct,
+                        onClick = { moreOpen = false; onLabels() },
+                    )
+                }
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -3315,12 +3366,12 @@ private fun NoteCard(
     } else if (manualMode) {
         Modifier.graphicsLayer { alpha = if (isDragPlaceholder) 0.16f else 1f }
     } else {
+        // The grid catches the long press everywhere on the card (noteGridLongPress); a second one here would select
+        // and deselect at once. TalkBack keeps its long-press action through the semantics.
         Modifier
             .graphicsLayer { }
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            .combinedClickable(onClick = onClick)
+            .semantics { this.onLongClick(label = null) { onLongClick(); true } }
     }
 
     // Geen Card: the paper is drawn behind the content, askew, and may reach past the card (tape), so only the
