@@ -113,6 +113,15 @@ internal object EditorPrefs {
         val others = foldedNotes(context).filter { it != note }
         prefs(context).edit().putString("checked_folded", ((if (folded) listOf(note) else emptyList()) + others).take(300).joinToString("\n")).apply()
     }
+
+    // Issue #169: the file of the last new note the editor saved on its way to the background, so an editor brought
+    // back from the state Android kept before that save finished still finds it. Written at once: the app may be closed
+    // any moment after.
+    fun savedOnLeave(context: Context, newNoteKey: String): String? =
+        prefs(context).takeIf { it.getString("left_key", null) == newNoteKey }?.getString("left_uri", null)
+    fun setSavedOnLeave(context: Context, newNoteKey: String, uri: String) {
+        prefs(context).edit().putString("left_key", newNoteKey).putString("left_uri", uri).commit()
+    }
 }
 
 /** The same emoji, in the same groups, as the web app (cloud/web/app.js, EMOJI). TalkBack reads each emoji's own name. */

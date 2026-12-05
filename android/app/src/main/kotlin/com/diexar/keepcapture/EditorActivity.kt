@@ -15,6 +15,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -235,6 +238,9 @@ class EditorActivity : ThemedComponentActivity() {
                     initialLabel = intent.getStringExtra(EXTRA_INITIAL_LABEL)?.takeIf { noteUri == null && LabelNames.validate(it) },
                     startList = noteUri == null && intent.getBooleanExtra(EXTRA_START_LIST, false),
                     onClose = { finish() },
+                    // Not when the phone turns (the text comes back by itself) or the editor closes (it saved on its way out).
+                    toBackground = { !isChangingConfigurations && !isFinishing },
+                    restored = savedInstanceState != null,
                 )
             }
         }
@@ -305,6 +311,8 @@ private fun EditorScreen(
     initialLabel: String?,
     startList: Boolean,
     onClose: () -> Unit,
+    toBackground: () -> Boolean,
+    restored: Boolean,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1101,6 +1109,9 @@ private fun EditorScreen(
     }
 
     fun closeWithSaveIfNeeded() {
+        // A save that is still running (the one on the way to the background) must finish first: a second one at the
+        // same time would make a new note twice.
+        if (saving) return
         writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
         val reminderAtSave = reminder
         attemptSaveAndClose(
@@ -1210,6 +1221,91 @@ private fun EditorScreen(
         } else {
             proceed()
         }
+    }
+
+    // Issue #169: the note is saved when the editor goes to the background (another app, the recent apps, the camera),
+    // so nothing is lost when the app is then swiped away or closed by the system. The editor stays open; after a new
+    // note is saved once, the next save writes the same file.
+    fun saveOnLeave() {
+        if (!toBackground() || saving || !loaded || loadError != null || parkedBusy || saveConflict != null || !isDirty) return
+        // An emptied note is not saved (Back says so); while the app is away it gets no message either. An untouched
+        // new list is skipped by the save itself.
+        if (combineBodyAndEmbeds(joinHeadingTitle(titleText, bodyText.withoutEmptyPair().text, titleLevel), embedLines.toList()).isBlank()) return
+        writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
+        val savedBody = bodyText.text
+        val savedTitle = titleText
+        val savedEmbeds = embedLines.toList()
+        val reminderAtSave = reminder
+        attemptSaveAndClose(
+            scope = scope,
+            context = context,
+            bodyText = bodyText.text,
+            title = titleText,
+            titleLevel = titleLevel,
+            embedLines = savedEmbeds,
+            currentUri = currentUri,
+            expectedBodyHash = loadedBodyHash,
+            color = color,
+            pinned = pinned,
+            tags = tags.toList(),
+            labels = labels.toList(),
+            reminder = reminderAtSave,
+            reminderRepeat = reminderRepeat,
+            reminderUntil = reminderUntil,
+            reminderLimit = reminderLimit,
+            reminderDone = reminderDone,
+            isDirty = true,
+            onSavingChange = { saving = it },
+            onWritten = { bodyHash -> loadedBodyHash = bodyHash },
+            onSaved = { newUri ->
+                if (newUri != null) EditorPrefs.setSavedOnLeave(context, newNoteKey, newUri.toString())
+                if (newUri != null) currentUri = newUri.toString()
+                if (newUri != null && checkedFolded) EditorPrefs.setCheckedFolded(context, newUri.toString(), true)
+                historySaved(newUri)
+                originalBody = savedBody
+                originalTitle = savedTitle
+                originalEmbeds = savedEmbeds
+                val finalUri = newUri ?: currentUri?.let { Uri.parse(it) }
+                if (finalUri != null) {
+                    ReminderScheduler.cancel(context, finalUri)
+                    if (!reminderAtSave.isNullOrBlank()) {
+                        ReminderScheduler.schedule(context, finalUri, reminderAtSave)
+                    }
+                    originalReminder = reminderAtSave
+                }
+            },
+            onError = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            },
+            onConflict = { current -> saveConflict = current to { saveOnLeave() } },
+            closeWhenClean = false,
+            onClose = {},
+        )
+    }
+    // The owner from Compose UI itself: with this Compose version the lifecycle library's own one is not provided
+    // ("CompositionLocal LocalLifecycleOwner not present", the editor crashed at once).
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE, LocalLifecycleOwner.current) { saveOnLeave() }
+    // Android keeps the editor's state when it goes out of sight, and the save above can finish after that. Brought
+    // back from that state (the system closed the app while it was away, or the theme changed), the editor would still
+    // think the note new or as it was loaded: Back then made a second note, or asked about a conflict with its own
+    // text. So once, it looks at the file: when that holds what the editor shows, it was saved.
+    LaunchedEffect(Unit) {
+        if (!restored || !loaded || loadError != null) return@LaunchedEffect
+        val wasNew = currentUri == null
+        val uri = currentUri ?: EditorPrefs.savedOnLeave(context, newNoteKey) ?: return@LaunchedEffect
+        val raw = withContext(Dispatchers.IO) {
+            Storage.noteWriteMutex.withLock { Storage.readNote(context, Uri.parse(uri)).getOrNull() }
+        } ?: return@LaunchedEffect
+        val onFile = editorBodyHash(FrontmatterParser.parse(raw).body)
+        val shownBody = bodyText.withoutEmptyPair().text
+        val shown = combineBodyAndEmbeds(joinHeadingTitle(titleText, shownBody, titleLevel), embedLines.toList())
+        if (saving || onFile != editorBodyHash(shown)) return@LaunchedEffect
+        if (wasNew) currentUri = uri
+        loadedBodyHash = onFile
+        historySaved(if (wasNew) Uri.parse(uri) else null)
+        originalBody = shownBody
+        originalTitle = titleText
+        originalEmbeds = embedLines.toList()
     }
 
     BackHandler(enabled = true) { closeWithSaveIfNeeded() }
@@ -3411,6 +3507,8 @@ private fun attemptSaveAndClose(
     onConflict: (currentBody: String) -> Unit,
     closeWhenClean: Boolean,
     onClose: () -> Unit,
+    // The body as the editor will read it back (editorBodyHash): an editor that stays open needs it for its next save.
+    onWritten: (bodyHash: String) -> Unit = {},
 ) {
     val meta = NoteMeta(
         color = color, tags = tags, pinned = pinned,
@@ -3439,6 +3537,7 @@ private fun attemptSaveAndClose(
     }
     onSavingChange(true)
     scope.launch {
+        var written = ""
         val result: Result<Uri?> = withContext(Dispatchers.IO) {
             // Onder de schrijf-mutex zodat deze read-modify-write niet kan
             // verweven met een nog lopende meta-update of PreviewWorker-write.
@@ -3454,16 +3553,20 @@ private fun attemptSaveAndClose(
                     val fmBlock = parsed.frontmatter
                     val newRaw = if (fmBlock.isEmpty()) combinedBody else fmBlock + combinedBody
                     // Pas eerst meta toe (geeft consistente frontmatter), dan write.
-                    Storage.updateNote(context, Uri.parse(currentUri), FrontmatterWriter.apply(newRaw, meta)).map { null }
+                    written = FrontmatterWriter.apply(newRaw, meta)
+                    Storage.updateNote(context, Uri.parse(currentUri), written).map { null }
                 } else {
                     // Nieuwe notitie: body + meta in één keer wegschrijven.
-                    val combined = FrontmatterWriter.apply(combinedBody, meta, labels = labels)
-                    Storage.createNote(context, combined).map { it.second }
+                    written = FrontmatterWriter.apply(combinedBody, meta, labels = labels)
+                    Storage.createNote(context, written).map { it.second }
                 }
             }
         }
         onSavingChange(false)
-        result.onSuccess { newUri -> onSaved(newUri) }
+        result.onSuccess { newUri ->
+            onWritten(editorBodyHash(FrontmatterParser.parse(written).body))
+            onSaved(newUri)
+        }
             .onFailure { err ->
                 if (err is NoteChangedException) onConflict(err.currentBody)
                 else onError(context.getString(R.string.toast_error, err.message ?: ""))
