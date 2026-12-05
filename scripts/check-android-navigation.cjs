@@ -62,7 +62,20 @@ assert(editorBody.includes('TextButton(onClick = onEditBody)'), 'Reading view mu
 assert(editorBody.includes('CustomAccessibilityAction('), 'Screen readers must be able to open individual preview links');
 assert(editorBody.includes('Intent(Intent.ACTION_VIEW, Uri.parse(url))'), 'Link labels must open their annotated destination');
 assert.match(editorBody, /TextField\(\s+value = value,\s+onValueChange = onValueChange/, 'Editing must retain the original Markdown value');
-assert.equal((editor.match(/bodyText = bodyText.text,/g) || []).length, 3, 'All save paths must persist raw Markdown, never the preview');
+assert.equal((editor.match(/bodyText = bodyText.text,/g) || []).length, 4, 'All save paths must persist raw Markdown, never the preview');
+// Issue #169: going to the background saves the note, so swiping the app away loses nothing. Not when the phone
+// turns or the editor closes, and an editor that stays open takes the written body for its next save.
+const leaveSave = editor.slice(editor.indexOf('fun saveOnLeave('), editor.indexOf('BackHandler(enabled = true)'));
+assert(leaveSave.includes('LifecycleEventEffect(Lifecycle.Event.ON_PAUSE, LocalLifecycleOwner.current) { saveOnLeave() }'), 'The editor must save when it goes to the background');
+assert(editor.includes('import androidx.compose.ui.platform.LocalLifecycleOwner') && !editor.includes('import androidx.lifecycle.compose.LocalLifecycleOwner'), 'The lifecycle comes from Compose UI: the lifecycle library one is not provided here and crashes the editor');
+assert(leaveSave.includes('!toBackground() ||') && editor.includes('toBackground = { !isChangingConfigurations && !isFinishing }'), 'Turning the phone or closing the editor is no going to the background');
+assert(leaveSave.includes('onWritten = { bodyHash -> loadedBodyHash = bodyHash }') && leaveSave.includes('closeWhenClean = false'), 'The editor stays open after that save and remembers what it wrote');
+// Android keeps the editor's state when it goes out of sight; the save on the way can finish after that. An editor
+// brought back from that state looks at the file once, and a new note finds its file again: no second note, no conflict.
+const restoreCheck = editor.slice(editor.indexOf('LifecycleEventEffect(Lifecycle.Event.ON_PAUSE'), editor.indexOf('BackHandler(enabled = true)'));
+assert(restoreCheck.includes('if (!restored || !loaded || loadError != null) return@LaunchedEffect') && restoreCheck.includes('EditorPrefs.savedOnLeave(context, newNoteKey)') && restoreCheck.includes('onFile != editorBodyHash(shown)'), 'A restored editor must check its note against the file once');
+assert(leaveSave.includes('EditorPrefs.setSavedOnLeave(context, newNoteKey, newUri.toString())') && editor.includes('restored = savedInstanceState != null'), 'A new note saved on the way out must be findable after a restore');
+assert(editor.slice(editor.indexOf('fun closeWithSaveIfNeeded('), editor.indexOf('writeBody(bodyText.withoutEmptyPair()', editor.indexOf('fun closeWithSaveIfNeeded('))).includes('if (saving) return'), 'Back must wait for a running save, or a new note is made twice');
 for (const name of ['insertOcrAndEmbed', 'toggleOrInsertChecklist', 'insertText']) {
   const start = editor.indexOf(`fun ${name}(`);
   const end = editor.indexOf('\n    fun ', start + 1);
@@ -81,7 +94,7 @@ assert.equal((editor.match(/\btitleText = /g) || []).length, 2, 'The title is wr
 assert(!/\bstaleBody\.settle\(/.test(editor.replace(writeBody, '')), 'Only writeBody settles the keyboard: every other writer goes through it');
 const loadNote = editor.slice(editor.indexOf('suspend fun loadInto('), editor.indexOf('fun resolveParked('));
 assert(loadNote.includes('history = EditHistories.of(uriString, loadedTitle, loadedBody)'), 'A loaded note takes its own undo stack, and only when it is as that stack left it');
-assert.equal((editor.match(/historySaved\(/g) || []).length, 4, 'All three save paths must tell the undo stack how the note is read back');
+assert.equal((editor.match(/historySaved\(/g) || []).length, 6, 'All four save paths, and the editor that finds its note saved, must tell the undo stack how the note is read back');
 // The swipe over the editor to the next note is gone (4.6); the only sideways drag left is the one that takes the strip away.
 assert(!editor.includes('onSwipeNavigate'), 'A swipe over the editor must not go to another note');
 assert.equal((editor.match(/detectHorizontalDragGestures\(/g) || []).length, 1, 'The strip is the only thing in the editor that takes a sideways swipe');
