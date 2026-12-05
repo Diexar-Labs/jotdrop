@@ -24,6 +24,12 @@ data class CloudSyncBase(val revision: Int, val hash: String, val deleted: Boole
  * this device. [phoneHash] is set only by the comparison, which showed the file's text: its [CloudSyncEngine.hash].
  */
 data class CloudSyncConflict(val path: String, val revision: Int, val cloudDeleted: Boolean, val onPhone: Boolean, val phoneHash: String? = null)
+/**
+ * A file changed in two places that a sync compared and left for the person, with all the comparison saw: the [cloud]
+ * version, this device's file ([phoneHash], null when it is not here) and the version both last shared ([base], null
+ * without one). While all of it is the same, comparing again gives the same conflict ([CloudSyncEngine.sync]).
+ */
+data class CloudSyncWaiting(val path: String, val cloud: CloudSyncBase, val phoneHash: String?, val base: CloudSyncBase?)
 /** What the person chose for a file changed in two places. */
 enum class CloudSyncChoice { PHONE, CLOUD, BOTH }
 /**
@@ -45,6 +51,12 @@ data class CloudSyncReport(var uploaded: Int = 0, var downloaded: Int = 0, var d
     val uploadedPaths: MutableList<String> = mutableListOf()
     /** [conflictPaths] with what a choice needs to know; not part of comparing reports. */
     val conflictFiles: MutableList<CloudSyncConflict> = mutableListOf()
+    /**
+     * The conflicts among them that the comparison itself left, with what it saw, for the next sync to pass on as
+     * `waiting`. A conflict left because a file here could not be read or written is not among them: the next sync
+     * tries that again. Not part of comparing reports.
+     */
+    val waiting: MutableList<CloudSyncWaiting> = mutableListOf()
     /** The paths a choice was applied to; a choice for a file that had changed since, or was in no conflict, is not among them. Not part of comparing reports. */
     val decidedPaths: MutableList<String> = mutableListOf()
     /**
@@ -85,6 +97,11 @@ interface CloudSyncLocal {
     fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean
     /** The cloud's version stays next to the file as a copy: one for each cloud version, however often a sync finds the conflict. */
     fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray)
+    /**
+     * Whether a conflict copy of [path] for that cloud version was on this device when [list] last looked. For a
+     * conflict that waits unchanged [conflict] would write nothing then, so the sync does not call it.
+     */
+    fun hasConflictCopy(path: String, revision: Int): Boolean = false
     /** [compareAndSet] for a version the person chose to give up. No cloud has it, so it stays on this device, out of the notes: in the trash. */
     fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean
     /**
@@ -139,6 +156,24 @@ object CloudSyncEngine {
     fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[3] }
     /** The cloud version a ".cloud-conflict" copy holds, or null for any other path. */
     fun conflictRevision(path: String): Int? = conflictCopy.find(path)?.groupValues?.get(2)?.toIntOrNull()
+
+    /**
+     * The conflicts a sync left ([CloudSyncReport.waiting]) as the app kept them, for the next sync: only when this
+     * version of the app ([app]) is the one that compared them ([savedBy]). After an update every conflict is compared
+     * once more, so a merge that got better gets its chance.
+     */
+    fun waitingFor(app: Int, savedBy: Int?, saved: List<CloudSyncWaiting>): List<CloudSyncWaiting> = if (savedBy == app) saved else emptyList()
+
+    /**
+     * What [CloudSyncRemote.base] makes of a failure to get the earlier version of a file. True: there is no such version
+     * to merge with, and it gives null; a conflict left without that version may wait ([CloudSyncReport.waiting]).
+     * False: it passes the failure on, which stops the sync like any other failed request, and the next sync compares
+     * the file again. [status]: the cloud's answer when it refused the request. Final are a version locked behind a
+     * plan (402) and one that was cleared (404); any other refusal can pass (a device on hold, signed out). A connection
+     * or a read that failed ([offline]: any IOException) is passed on. What is left is a version that does not open:
+     * none for the notes of a shared [group], passed on for the own notes.
+     */
+    fun baseGone(status: Int?, offline: Boolean, group: Boolean): Boolean = if (status != null) status == 402 || status == 404 else !offline && group
 
     /**
      * The ".cloud-conflict" copies of one cloud version that go when a sync finds that conflict again. [same]: for each
@@ -212,12 +247,21 @@ object CloudSyncEngine {
      * wrong one, and deletes only what the person does there, by throwing notes away or by going back to an earlier
      * moment. It is removed here as always, however many there are, and is never asked about. Once removed it is no
      * note of this device any more when the others are measured.
+     *
+     * [waiting], Android only: the conflicts the last sync left after comparing ([CloudSyncReport.waiting]). Which way
+     * a file goes depends only on its cloud version, the file on this device and the version both last shared. So a
+     * conflict that waits with all three as they were, and with its conflict copy still here
+     * ([CloudSyncLocal.hasConflictCopy]), is the same conflict: it is reported again without downloading, merging or
+     * touching a file, and a sync takes as long however many conflicts wait. When anything differs, or the copy is
+     * gone, the file is compared as always. A choice comes first. One thing is not looked at again while a conflict
+     * waits: whether the cloud can now give the version both last shared when it could not before (a plan with more
+     * history). That note waits until something changes or the person chooses.
      */
     fun sync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
         seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), progress: (Int, Int) -> Unit = { _, _ -> },
         maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong(), decisions: Map<String, CloudSyncDecision> = emptyMap(),
         folderMissing: Boolean = false, asked: List<CloudSyncMissing> = emptyList(), askedRemoved: List<CloudSyncMissing> = emptyList(),
-        answers: Map<String, CloudSyncAnswer> = emptyMap(), persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
+        answers: Map<String, CloudSyncAnswer> = emptyMap(), waiting: List<CloudSyncWaiting> = emptyList(), persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
         checkActive()
         val result = CloudSyncReport()
         val choices = decisions.filterKeys { !isSpacePath(it) }
@@ -269,11 +313,15 @@ object CloudSyncEngine {
         fun remember(entry: CloudSyncEntry) = remember(entry.path, CloudSyncBase(entry.revision, entry.hash, entry.deleted))
         fun remember(saved: CloudSyncObject) = remember(saved.path, CloudSyncBase(saved.revision, saved.hash, saved.deleted))
         if (cleared.isNotEmpty()) { next -= cleared; dirty = true; flush() }
-        fun conflict(entry: CloudSyncEntry, bytes: ByteArray? = null) {
+        val known = waiting.toSet()
+        // [compared]: what the comparison saw, when it is the comparison itself that leaves this conflict and not a file
+        // here that could not be read or written. [copied]: the conflict waited already and its copy is still here.
+        fun conflict(entry: CloudSyncEntry, bytes: ByteArray? = null, compared: CloudSyncWaiting? = null, copied: Boolean = false) {
             result.conflicts++
             result.conflictPaths += entry.path
             result.conflictFiles += CloudSyncConflict(entry.path, entry.revision, entry.deleted, entry.path in files)
-            local.conflict(entry.path, entry.revision, bytes ?: entry.bytes())
+            if (!copied) local.conflict(entry.path, entry.revision, bytes ?: entry.bytes())
+            if (compared != null) result.waiting += compared
         }
         fun upload(name: String, read: ByteArray?, baseRevision: Int) {
             val bytes = read ?: local.read(name)
@@ -298,19 +346,20 @@ object CloudSyncEngine {
         fun replace(name: String, expected: ByteArray?, replacement: ByteArray?): Boolean = expected != null && local.compareAndSet(name, expected, replacement)
         // Both sides changed a note. When the changes do not overlap, measured against the version both last shared
         // (from the cloud's history, when it can still be read), one merged note goes both ways instead of a copy.
-        fun merge(entry: CloudSyncEntry, base: CloudSyncBase?, localHash: String, read: ByteArray?, theirs: ByteArray): Boolean {
-            val mine = unchanged(entry.path, localHash, read) ?: return false
+        // False: the two versions do not merge. Null: the file here could not be read or written, which a later sync tries again.
+        fun merge(entry: CloudSyncEntry, base: CloudSyncBase?, localHash: String, read: ByteArray?, theirs: ByteArray): Boolean? {
+            val mine = unchanged(entry.path, localHash, read) ?: return null
             if (mine.size > MERGE_BYTES || theirs.size > MERGE_BYTES) return false
             val old = if (base != null && !base.deleted) remote.base(entry.path, base.revision)?.takeIf { hash(it) == base.hash } else null
             val note = CloudNoteMerge.merge(old, mine, theirs) ?: return false
             val noteHash = hash(note)
             if (noteHash == entry.hash) {
-                if (!local.compareAndSet(entry.path, mine, note)) return false
+                if (!local.compareAndSet(entry.path, mine, note)) return null
                 remember(entry)
                 result.downloaded++
                 return true
             }
-            if (noteHash != localHash && !local.compareAndSet(entry.path, mine, note)) return false
+            if (noteHash != localHash && !local.compareAndSet(entry.path, mine, note)) return null
             upload(entry.path, note, entry.revision)
             return true
         }
@@ -411,6 +460,12 @@ object CloudSyncEngine {
                     decide(entry, decision.choice, localHash, bytes)
                     continue
                 }
+                // All the comparison below looks at. A conflict the last sync left with exactly this waits on as it is.
+                val compared = CloudSyncWaiting(name, CloudSyncBase(entry.revision, entry.hash, entry.deleted), localHash, base)
+                if (compared in known && local.hasConflictCopy(name, entry.revision)) {
+                    conflict(entry, compared = compared, copied = true)
+                    continue
+                }
                 if (entry.deleted) {
                     when {
                         localHash == null -> remember(entry)
@@ -425,7 +480,7 @@ object CloudSyncEngine {
                                 else -> taken += entry to localHash
                             }
                         }
-                        else -> conflict(entry)
+                        else -> conflict(entry, compared = compared)
                     }
                     continue
                 }
@@ -435,7 +490,7 @@ object CloudSyncEngine {
                         else conflict(entry)
                     } else if (base.revision == entry.revision && base.hash == entry.hash) {
                         gone += entry
-                    } else conflict(entry)
+                    } else conflict(entry, compared = compared)
                     continue
                 }
                 when {
@@ -447,7 +502,8 @@ object CloudSyncEngine {
                     base != null && !base.deleted && base.revision == entry.revision && base.hash == entry.hash -> upload(name, bytes, entry.revision)
                     else -> {
                         val theirs = if (name.startsWith("notes/")) entry.bytes() else null
-                        if (theirs == null || !merge(entry, base, localHash, bytes, theirs)) conflict(entry, theirs)
+                        val merged = if (theirs == null) false else merge(entry, base, localHash, bytes, theirs)
+                        if (merged != true) conflict(entry, theirs, compared.takeIf { merged == false })
                     }
                 }
             }
