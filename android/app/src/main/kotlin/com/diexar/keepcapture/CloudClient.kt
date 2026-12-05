@@ -209,6 +209,9 @@ class CloudClient(val credentials: CloudCredentials) {
     fun commitWrite(prepared: CloudPreparedUpload, source: ByteArray?, checkActive: () -> Unit): Int =
         prepared.chunks?.let { commitPieces(prepared, it, source, checkActive) } ?: commitEnvelope(prepared, checkActive)
 
+    /** The server said it keeps encrypted pieces ([commitPieces]). */
+    private var takesPieces = false
+
     /** Uploads the pieces the cloud does not have yet, then saves the manifest, as `commitPieces` in cloud/shared/client.mjs. */
     private fun commitPieces(prepared: CloudPreparedUpload, names: List<String>, source: ByteArray?, checkActive: () -> Unit): Int {
         require(prepared.id.matches(hex64) && names.size <= pieces(CloudCrypto.MAX_CHUNKED_BYTES) && names.all { it.matches(hex64) }) { "Invalid prepared upload" }
@@ -217,9 +220,13 @@ class CloudClient(val credentials: CloudCredentials) {
             checkActive()
             return try { block() } catch (_: IOException) { checkActive(); block() }
         }
-        // An older server would keep a manifest that older devices cannot read: never save there.
-        val capability = retrying { call("/status") }.optJSONObject("pieces")
-        check(capability?.optInt("version") == 1 && capability.optInt("pieceBytes") == CloudCrypto.CHUNK_BYTES) { "This server does not support encrypted pieces. The encrypted draft was kept." }
+        // An older server would keep a manifest that older devices cannot read: never save there. Asked once for all
+        // the uploads of this client, which is one sync: a first sync of a thousand files asked a thousand times.
+        if (!takesPieces) {
+            val capability = retrying { call("/status") }.optJSONObject("pieces")
+            check(capability?.optInt("version") == 1 && capability.optInt("pieceBytes") == CloudCrypto.CHUNK_BYTES) { "This server does not support encrypted pieces. The encrypted draft was kept." }
+            takesPieces = true
+        }
         val missing = if (names.isEmpty()) emptySet() else retrying { call("/chunks/missing", "POST", JSONObject().put("names", JSONArray(names))) }
             .getJSONArray("missing").let { list -> List(list.length()) { list.getString(it) }.toSet() }
         if (missing.isNotEmpty() && source == null) throw CloudSourceMissingException()

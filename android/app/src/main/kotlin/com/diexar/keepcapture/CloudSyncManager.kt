@@ -114,6 +114,35 @@ object CloudSyncManager {
     private fun missingJson(files: List<CloudSyncMissing>): JSONArray = JSONArray(files.map { JSONObject().put("path", it.path).put("revision", it.revision) })
     private fun missingOf(files: JSONArray?): List<CloudSyncMissing> = files?.let { List(it.length()) { index -> it.getJSONObject(index).let { file -> CloudSyncMissing(file.getString("path"), file.getInt("revision")) } } }.orEmpty()
 
+    private fun baseJson(base: CloudSyncBase): JSONObject = JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted)
+    private fun baseOf(json: JSONObject): CloudSyncBase = CloudSyncBase(json.getInt("revision"), json.getString("hash"), json.getBoolean("deleted"))
+
+    /**
+     * The conflicts the last sync of a folder left after comparing them ([CloudSyncReport.waiting]), kept with the
+     * shared state of that folder and passed on to its next sync, which then does not compare them again while nothing
+     * changed. Only what this version of the app compared counts. The list only saves work: one that cannot be read is
+     * no list, and every conflict is compared again.
+     */
+    private fun waitingOf(state: JSONObject): List<CloudSyncWaiting> {
+        val saved = state.optJSONObject("waiting") ?: return emptyList()
+        return runCatching {
+            val files = saved.getJSONArray("files")
+            CloudSyncEngine.waitingFor(BuildConfig.VERSION_CODE, saved.getInt("app"), List(files.length()) { index ->
+                files.getJSONObject(index).let { CloudSyncWaiting(it.getString("path"), baseOf(it.getJSONObject("cloud")), it.text("phone"), it.optJSONObject("base")?.let(::baseOf)) }
+            })
+        }.getOrDefault(emptyList())
+    }
+
+    private fun keepWaiting(state: JSONObject, files: List<CloudSyncWaiting>) {
+        if (files.isEmpty()) { state.remove("waiting"); return }
+        state.put("waiting", JSONObject().put("app", BuildConfig.VERSION_CODE).put("files", JSONArray(files.map { file ->
+            JSONObject().put("path", file.path).put("cloud", baseJson(file.cloud)).apply {
+                file.phoneHash?.let { put("phone", it) }
+                file.base?.let { put("base", baseJson(it)) }
+            }
+        })))
+    }
+
     /**
      * The files that wait for an answer as the last sync left them: the own notes first, then each shared group that is
      * on this phone. Each has two questions at most: files gone from this phone, and files deleted in the cloud.
@@ -690,7 +719,7 @@ object CloudSyncManager {
         val adapter = CloudVaultAdapter(context, { path, original, replacement ->
             state.put("pending", JSONObject().put("path", path).put("original", original.orEmpty()).put("replacement", replacement.orEmpty()))
             store.saveSyncState(scope, state)
-        }, { state.remove("pending"); store.saveSyncState(scope, state) }, spaceId = spaceId)
+        }, { state.remove("pending"); store.saveSyncState(scope, state) }, spaceId = spaceId, checked = true)
         val tracked = mutableMapOf<String, CloudSyncBase>()
         val baseline = state.optJSONObject("tracked") ?: JSONObject()
         for (name in baseline.keys()) baseline.getJSONObject(name).let { tracked[name] = CloudSyncBase(it.getInt("revision"), it.getString("hash"), it.getBoolean("deleted")) }
@@ -719,21 +748,26 @@ object CloudSyncManager {
             override fun base(path: String, revision: Int): ByteArray? {
                 checkActive()
                 return try { client.read(CloudCrypto.objectId(client.credentials.vaultKey, path), revision).bytes }
-                catch (error: Exception) { if (error is CloudRequestException && error.status !in 400..499 || error is java.io.IOException) throw error else null }
+                catch (error: Exception) { if (CloudSyncEngine.baseGone((error as? CloudRequestException)?.status, error is java.io.IOException, group = true)) null else throw error }
             }
         }
         // After the state above started over for a folder that is gone, nothing is shared any more and no answer counts.
         val choices = if (answer != null && !answer.removed) CloudMissing.answers(answer.shown, asked, tracked, answer.restore) else emptyMap()
         val answers = if (answer != null && answer.removed) CloudMissing.removedAnswers(answer.shown, askedRemoved, answer.restore) else emptyMap()
+        // The group's conflicts the last sync left after comparing them: unchanged, they wait on without being compared again.
+        val waited = waitingOf(state)
         return try {
             // A group whose folder is gone starts over above, so that is never said here; the open questions are.
-            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, asked = asked, askedRemoved = askedRemoved, answers = answers) { values ->
+            CloudSyncEngine.sync(remote, adapter, tracked, active, seen, maxFileBytes = maxFileBytes, decisions = choices, asked = asked, askedRemoved = askedRemoved, answers = answers, waiting = waited) { values ->
                 val next = JSONObject()
                 for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
                 state.put("tracked", next)
                 store.saveSyncState(scope, state)
                 saveIndex(store, client, index)
-            }.also { answer?.took(it) }
+            }.also { report ->
+                answer?.took(report)
+                if (report.waiting != waited) { keepWaiting(state, report.waiting); store.saveSyncState(scope, state) }
+            }
         } finally { runCatching { saveIndex(store, client, index); saveSeen(store, scope, seen) } }
     }
 
@@ -950,7 +984,7 @@ object CloudSyncManager {
                 state.remove("pending")
                 store.saveSyncState(scope, state)
                 phase = CloudDiagnostics.Phase.RECONCILE
-            })
+            }, checked = true)
             phase = CloudDiagnostics.Phase.STATE_LOAD
             val tracked = mutableMapOf<String, CloudSyncBase>()
             val baseline = state.optJSONObject("tracked") ?: JSONObject()
@@ -1006,7 +1040,7 @@ object CloudSyncManager {
                 override fun base(path: String, revision: Int): ByteArray? {
                     checkActive()
                     return try { client.read(CloudCrypto.objectId(client.credentials.vaultKey, path), revision).bytes }
-                    catch (error: CloudRequestException) { if (error.status in 400..499) null else throw error }
+                    catch (error: Exception) { if (CloudSyncEngine.baseGone((error as? CloudRequestException)?.status, error is java.io.IOException, group = false)) null else throw error }
                 }
             }
             phase = CloudDiagnostics.Phase.RECONCILE
@@ -1019,14 +1053,16 @@ object CloudSyncManager {
             val mine = answer?.takeIf { it.space == null }
             val answered = if (mine != null && !mine.removed) CloudMissing.answers(mine.shown, asked, tracked, mine.restore) else emptyMap()
             val answeredRemoved = if (mine != null && mine.removed) CloudMissing.removedAnswers(mine.shown, askedRemoved, mine.restore) else emptyMap()
+            // The conflicts the last sync left after comparing them: unchanged, they wait on without being compared again.
+            val waited = waitingOf(state)
             // The notes folder itself is gone, whatever took it: then one missing note is enough for the sync to ask first.
             // The engine also gets the open questions: what they asked about waits on, and so does a note gone since.
             var folderGone = false
-            // [open] and [openRemoved]: the questions as they are when this run starts.
+            // [open] and [openRemoved]: the questions as they are when this run starts. [known]: the same for the conflicts that wait.
             fun engine(choices: Map<String, CloudSyncDecision> = emptyMap(), answers: Map<String, CloudSyncAnswer> = emptyMap(),
-                open: List<CloudSyncMissing> = asked, openRemoved: List<CloudSyncMissing> = askedRemoved): CloudSyncReport = try {
+                open: List<CloudSyncMissing> = asked, openRemoved: List<CloudSyncMissing> = askedRemoved, known: List<CloudSyncWaiting> = waited): CloudSyncReport = try {
                 folderGone = !adapter.hasFolder()
-                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, folderGone, open, openRemoved, answers) { values ->
+                CloudSyncEngine.sync(remote, adapter, tracked, uploadActive, seen, progress("Syncing..."), maxFileBytes, choices, folderGone, open, openRemoved, answers, known) { values ->
                     phase = CloudDiagnostics.Phase.STATE_SAVE
                     val next = JSONObject()
                     for ((path, base) in values) next.put(path, JSONObject().put("revision", base.revision).put("hash", base.hash).put("deleted", base.deleted))
@@ -1048,7 +1084,7 @@ object CloudSyncManager {
             if (checkListLinks(client, adapter, tracked, checkActive)) {
                 // The second run gets the questions the first one left, not the ones from before it: what the first run
                 // brought in or sent up must not make the files it left waiting look few enough to go after all.
-                val again = engine(open = report.missing.toList(), openRemoved = report.removed.toList())
+                val again = engine(open = report.missing.toList(), openRemoved = report.removed.toList(), known = report.waiting.toList())
                 report.uploaded += again.uploaded
                 report.downloaded += again.downloaded
                 report.deleted += again.deleted
@@ -1058,6 +1094,8 @@ object CloudSyncManager {
                 report.conflictPaths += again.conflictPaths
                 report.conflictFiles.clear()
                 report.conflictFiles += again.conflictFiles
+                report.waiting.clear()
+                report.waiting += again.waiting
                 // The same for the files that are gone from this phone and wait for an answer.
                 report.missing.clear()
                 report.missing += again.missing
@@ -1081,9 +1119,10 @@ object CloudSyncManager {
                         big.take(3).joinToString(", ") { it.substringAfterLast('/') } + (if (big.size > 3) " and ${big.size - 3} more." else ".")
                 }.orEmpty()
             phase = CloudDiagnostics.Phase.STATE_SAVE
-            if (asked != report.missing.toList() || askedRemoved != report.removed.toList()) {
+            if (asked != report.missing.toList() || askedRemoved != report.removed.toList() || waited != report.waiting.toList()) {
                 if (report.missing.isEmpty()) state.remove("missing") else state.put("missing", missingJson(report.missing))
                 if (report.removed.isEmpty()) state.remove("removed") else state.put("removed", missingJson(report.removed))
+                keepWaiting(state, report.waiting)
                 store.saveSyncState(scope, state)
             }
             settings.put("lastSynced", Instant.now().toString()).put("conflicts", report.conflicts).put("conflictPaths", JSONArray(report.conflictPaths))

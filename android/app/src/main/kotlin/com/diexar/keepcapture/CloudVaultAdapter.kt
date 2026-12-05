@@ -18,6 +18,9 @@ class CloudVaultAdapter(
     private val allowOtherSync: Boolean = false,
     // A shared space: its notes and attachments together in notes/Shared/<id>/, under the same cloud paths as a vault.
     private val spaceId: String? = null,
+    // Another adapter for the same folders checked them just now and the sync that follows starts with [list], which
+    // checks them again: this one does not check them a third time when it is made.
+    checked: Boolean = false,
 ) : CloudSyncLocal {
     private val treeUri = requireNotNull(Storage.getVaultUri(context)) { "Choose a local vault in Settings first" }
     private val vaultNotes = CloudCrypto.safePath(Storage.getSubfolder(context))
@@ -34,11 +37,35 @@ class CloudVaultAdapter(
         }
     }
 
+    /**
+     * One operation on the folders asks the provider for a folder's children once. On a slow phone that query takes
+     * half a second for a few hundred notes, and one operation used to ask for the same folder up to ten times: to check
+     * the folders, to find the file, to find its copies, to check that a new name is free. [holding] keeps the answers
+     * for the operation it wraps, by folder; the operation has the folders locked for the rest of the app all that time.
+     * What the operation writes or deletes itself ([changing]) drops them all, so what it looks at after that is asked
+     * again. Before it makes a folder, or a file under a note's or an attachment's own name, it asks at that moment
+     * whether the name is free ([childrenNow]): another app can have taken it since. A file's content is never kept: it
+     * is read, and compared, right before it is replaced.
+     */
+    private var held: MutableMap<String, List<Child>>? = null
+    private inline fun <T> holding(block: () -> T): T {
+        check(held == null) { "A local folder operation is already running" }
+        held = mutableMapOf()
+        try { return block() } finally { held = null }
+    }
+    /** A write or a deletion by the operation itself: after it the folders are not as they were [held]. */
+    private inline fun <T> changing(block: () -> T): T = try { block() } finally { held?.clear() }
+    /** A folder's children as they are now, not as the operation [held] them. */
+    private fun childrenNow(parent: DocumentFile): List<Child> {
+        held?.remove(DocumentsContract.getDocumentId(parent.uri))
+        return children(parent)
+    }
+
     init {
         require(assets != notes && !notes.startsWith("$assets/") && assets != "$notes/Archive" && assets != "$notes/Trash") { "Note and attachment folders overlap" }
         require(assets == legacyAssets || !assets.startsWith("$notes/")) { "Keep custom attachments outside the note folder" }
         check(tree.canRead() && tree.canWrite()) { "Local vault permission is missing. Choose the folder again in Settings" }
-        validate()
+        if (!checked) holding { validate() }
     }
 
     fun validateBinding() {
@@ -65,10 +92,11 @@ class CloudVaultAdapter(
         for (segment in path.split('/')) {
             val entries = children(current)
             check(allowOtherSync || entries.none { it.name.lowercase() in setOf(".stfolder", ".stignore", ".stversions") }) { "Syncthing markers found. Cloud sync stopped" }
-            val found = entries.firstOrNull { it.name == segment }
+            // Before the folder is made it is looked for once more: another app can have made it since.
+            val found = entries.firstOrNull { it.name == segment } ?: if (create) childrenNow(current).firstOrNull { it.name == segment } else null
             current = if (found != null) found.also { check(it.directory) { "Local folder path is occupied" } }.file
                 else if (create) {
-                    val uri = DocumentsContract.createDocument(context.contentResolver, current.uri, DocumentsContract.Document.MIME_TYPE_DIR, segment) ?: error("Could not create local folder")
+                    val uri = changing { DocumentsContract.createDocument(context.contentResolver, current.uri, DocumentsContract.Document.MIME_TYPE_DIR, segment) } ?: error("Could not create local folder")
                     requireNotNull(DocumentFile.fromSingleUri(context, uri))
                 } else return null
         }
@@ -123,7 +151,9 @@ class CloudVaultAdapter(
      */
     private class Child(val file: DocumentFile, val name: String, val directory: Boolean, val size: Long, val modified: Long)
     private fun children(parent: DocumentFile): List<Child> {
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getDocumentId(parent.uri))
+        val folder = DocumentsContract.getDocumentId(parent.uri)
+        held?.get(folder)?.let { return it }
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folder)
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
         val result = mutableListOf<Child>()
@@ -141,25 +171,37 @@ class CloudVaultAdapter(
                 result += Child(requireNotNull(DocumentFile.fromSingleUri(context, DocumentsContract.buildDocumentUriUsingTree(treeUri, id))), name, directory, size, modified)
             }
         }
+        held?.put(folder, result)
         return result
     }
 
     // The files of the last list(), so reading one does not search its folder again.
     private val listed = mutableMapOf<String, DocumentFile>()
+    // The conflict copies the last list() passed, each as its note's path and the cloud version it holds.
+    private val copied = mutableSetOf<Pair<String, Int>>()
+
+    override fun hasConflictCopy(path: String, revision: Int): Boolean = (path to revision) in copied
 
     override fun list(): Map<String, CloudLocalFile> = runBlocking {
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) {
-            validate()
             // Een tijdens deze sync mislukte notitie-write laat een halve notitie plus journaal achter; die niet uploaden.
+            // This can write a note, so it comes before the folders are looked at and held.
             check(Storage.recoverInterruptedNoteWrite(context)) { "A note was not saved completely. Sync again; if this repeats, open that note in JotDrop to keep the change as a copy or discard it" }
+            holding {
+            validate()
             val result = linkedMapOf<String, CloudLocalFile>()
             listed.clear()
+            copied.clear()
             fun walk(directory: DocumentFile, prefix: String, attachments: Boolean, depth: Int = 0) {
                 require(depth <= 16) { "Cloud folder nesting exceeds the sync limit" }
                 for (child in children(directory)) {
                     val name = child.name
-                    if (preserved(name)) continue
+                    if (preserved(name)) {
+                        // The same files as [copies] finds for a note, seen here on the way.
+                        if (!child.directory) CloudSyncEngine.conflictOriginal("$prefix/$name")?.let { note -> CloudSyncEngine.conflictRevision("$prefix/$name")?.let { copied += note to it } }
+                        continue
+                    }
                     if (name.startsWith('.')) {
                         check(name.lowercase() !in setOf(".stfolder", ".stignore", ".stversions")) { "Syncthing markers found. Cloud sync stopped" }
                         continue
@@ -181,6 +223,7 @@ class CloudVaultAdapter(
             folder(notes, false)?.let { walk(it, "notes", false) }
             for (path in listOf(assets, legacyAssets).distinct()) folder(path, false)?.let { walk(it, "attachments", true) }
             result
+            }
             }
         }
     }
@@ -208,16 +251,20 @@ class CloudVaultAdapter(
     private fun writeNew(path: String, bytes: ByteArray): DocumentFile {
         val mapped = localPath(path)
         val parent = folder(mapped.substringBeforeLast('/'), true) ?: error("Local folder is unavailable")
-        check(children(parent).none { it.name == mapped.substringAfterLast('/') }) { "Local destination already exists" }
-        val uri = DocumentsContract.createDocument(context.contentResolver, parent.uri, if (path.endsWith(".md", true)) "text/markdown" else "application/octet-stream", mapped.substringAfterLast('/')) ?: error("Could not create local file")
+        // A note's or an attachment's own name can be taken by another app at any moment, so whether it is free is asked
+        // now. A copy's name is JotDrop's own (a version number, a fingerprint or a random part in it): for that what was
+        // held is enough, and a name the provider gives instead is refused below.
+        val taken = if (preserved(mapped.substringAfterLast('/'))) children(parent) else childrenNow(parent)
+        check(taken.none { it.name == mapped.substringAfterLast('/') }) { "Local destination already exists" }
+        val uri = changing { DocumentsContract.createDocument(context.contentResolver, parent.uri, if (path.endsWith(".md", true)) "text/markdown" else "application/octet-stream", mapped.substringAfterLast('/')) } ?: error("Could not create local file")
         val target = requireNotNull(DocumentFile.fromSingleUri(context, uri))
-        if (target.name != mapped.substringAfterLast('/')) { target.delete(); error("Provider changed the destination filename") }
+        if (target.name != mapped.substringAfterLast('/')) { changing { target.delete() }; error("Provider changed the destination filename") }
         write(target, bytes)
         return target
     }
 
     private fun write(target: DocumentFile, bytes: ByteArray) {
-        (context.contentResolver.openOutputStream(target.uri, "wt") ?: error("Could not write local file")).use { it.write(bytes) }
+        changing { (context.contentResolver.openOutputStream(target.uri, "wt") ?: error("Could not write local file")).use { it.write(bytes) } }
         check(read(target).contentEquals(bytes)) { "Local write verification failed. Preserved copies were kept" }
     }
 
@@ -239,11 +286,11 @@ class CloudVaultAdapter(
 
     fun recoverUpload(path: String, bytes: ByteArray): Unit = runBlocking {
         Storage.noteWriteMutex.withLock {
-            synchronized(Storage.cloudFileLock) {
+            synchronized(Storage.cloudFileLock) { holding {
                 validate()
                 CloudSyncEngine.path(path)
                 preserve(path, bytes, ".cloud-recovery-${CloudSyncEngine.hash(bytes).take(12)}")
-            }
+            } }
         }
     }
 
@@ -258,7 +305,7 @@ class CloudVaultAdapter(
         val old = find(target)
         if (old == null) writeNew(target, bytes)
         else if (!read(old).contentEquals(bytes)) writeNew(copyName(target, "-${UUID.randomUUID()}"), bytes)
-        check(file.delete()) { "Local deletion failed. The copy was kept" }
+        check(changing { file.delete() }) { "Local deletion failed. The copy was kept" }
     }
 
     override fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean = change(path, expected, replacement, false)
@@ -268,7 +315,7 @@ class CloudVaultAdapter(
     /** [keep]: what was there is a version the person gave up and no cloud has; its recovery copy stays, for a note in the trash. */
     private fun change(path: String, expected: ByteArray?, replacement: ByteArray?, keep: Boolean): Boolean = runBlocking {
         Storage.noteWriteMutex.withLock {
-            synchronized(Storage.cloudFileLock) {
+            synchronized(Storage.cloudFileLock) { holding {
             validate()
             val files = candidates(path)
             val actual = files.firstOrNull()?.let(::read)
@@ -278,16 +325,16 @@ class CloudVaultAdapter(
             // SAF has no universal atomic replacement. Verify a visible recovery copy first.
             val copy = actual?.let { preserve(path, it, ".cloud-recovery-${CloudSyncEngine.hash(it).take(12)}") }
             beforeMutation(path, actual?.let(CloudSyncEngine::hash), replacement?.let(CloudSyncEngine::hash))
-            if (replacement == null) files.forEach { check(it.delete()) { "Local deletion failed. Recovery copy was kept" } }
+            if (replacement == null) files.forEach { check(changing { it.delete() }) { "Local deletion failed. Recovery copy was kept" } }
             else if (files.isEmpty()) writeNew(path, replacement)
             else files.forEach { write(it, replacement) }
             afterMutation()
             // The change is verified and no longer pending, so the copy has nothing left to guard; left behind, it shows as a duplicate note.
-            if (!keep) copy?.delete()
+            if (!keep) changing { copy?.delete() }
             // Attachments have no trash: there the copy stays beside the file, where no screen shows it.
             else if (path.startsWith("notes/")) copy?.let { trash(it, requireNotNull(it.name) { "Invalid local filename" }, path.substringBeforeLast('/')) }
             true
-            }
+            } }
         }
     }
 
@@ -302,7 +349,7 @@ class CloudVaultAdapter(
 
     override fun settle(path: String, kept: ByteArray?): Unit = runBlocking {
         Storage.noteWriteMutex.withLock {
-            synchronized(Storage.cloudFileLock) {
+            synchronized(Storage.cloudFileLock) { holding {
             validate()
             // Copies with the same text (an earlier version could make one at every sync): one moves, the others only go.
             val moved = mutableSetOf<String>()
@@ -310,24 +357,24 @@ class CloudVaultAdapter(
                 // A copy open in an editor stays: the editor would save into a file that is gone.
                 if (CloudSyncManager.isEditing(child.file.uri)) continue
                 val bytes = read(child.file)
-                if (kept != null && bytes.contentEquals(kept) || !moved.add(CloudSyncEngine.hash(bytes))) check(child.file.delete()) { "Local deletion failed. The copy was kept" }
+                if (kept != null && bytes.contentEquals(kept) || !moved.add(CloudSyncEngine.hash(bytes))) check(changing { child.file.delete() }) { "Local deletion failed. The copy was kept" }
                 else if (path.startsWith("notes/")) trash(child.file, child.name, path.substringBeforeLast('/'))
             }
-            }
+            } }
         }
     }
 
     override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray): Unit = runBlocking {
         Storage.noteWriteMutex.withLock {
-            synchronized(Storage.cloudFileLock) {
+            synchronized(Storage.cloudFileLock) { holding {
             validate()
             // One copy for each cloud version, written only when there is none ([CloudSyncEngine.spareCopies]). The one
             // with the plain name comes first, so that is the one that stays.
             val copies = copies(path, remoteRevision).sortedWith(compareBy({ it.name.length }, { it.name }))
             if (copies.isEmpty()) writeNew(copyName(path, ".cloud-conflict-r$remoteRevision"), remoteBytes)
             // A copy open in an editor stays: the editor would save into a file that is gone.
-            else for (index in CloudSyncEngine.spareCopies(copies.map { read(it.file).contentEquals(remoteBytes) })) if (!CloudSyncManager.isEditing(copies[index].file.uri)) copies[index].file.delete()
-            }
+            else for (index in CloudSyncEngine.spareCopies(copies.map { read(it.file).contentEquals(remoteBytes) })) if (!CloudSyncManager.isEditing(copies[index].file.uri)) changing { copies[index].file.delete() }
+            } }
         }
     }
 }

@@ -1,5 +1,27 @@
 package com.diexar.keepcapture
 
+// Since #156 the app passes the conflicts a sync left after comparing on to the next sync of that folder, which then
+// leaves an unchanged one as it is. With [passOn] set every sync in this file runs that way, each device (its folder)
+// with its own list, and every check has to end the same as without.
+private var passOn = false
+private val left = java.util.IdentityHashMap<CloudSyncLocal, List<CloudSyncWaiting>>()
+// How often a sync with [passOn] left a conflict as it was without comparing it: the second pass has to do that.
+private var waitedOn = 0
+private fun engineSync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
+    seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong(), decisions: Map<String, CloudSyncDecision> = emptyMap(),
+    folderMissing: Boolean = false, asked: List<CloudSyncMissing> = emptyList(), askedRemoved: List<CloudSyncMissing> = emptyList(),
+    answers: Map<String, CloudSyncAnswer> = emptyMap(), persist: (Map<String, CloudSyncBase>) -> Unit): CloudSyncReport {
+    val known = if (passOn) left[local].orEmpty() else emptyList()
+    return CloudSyncEngine.sync(remote, local, tracked, checkActive, seen, maxFileBytes = maxFileBytes, decisions = decisions, folderMissing = folderMissing, asked = asked,
+        askedRemoved = askedRemoved, answers = answers, waiting = known, persist = persist).also { report ->
+        if (passOn) {
+            left[local] = report.waiting.toList()
+            // A conflict that was passed on, is kept again and has its copy: that is the one the sync did not compare.
+            waitedOn += report.waiting.count { it in known && local.hasConflictCopy(it.path, it.cloud.revision) }
+        }
+    }
+}
+
 private class CheckRemote : CloudSyncRemote {
     val files = linkedMapOf<String, CloudSyncObject>()
     var loseWrite = false
@@ -9,7 +31,9 @@ private class CheckRemote : CloudSyncRemote {
     val history = mutableMapOf<Pair<String, Int>, ByteArray>()
     // The paths whose deletion the web app made.
     val byHand = mutableSetOf<String>()
-    override fun base(path: String, revision: Int): ByteArray? = history[path to revision]?.copyOf()
+    // How often a merge asked for the version both devices last shared.
+    var bases = 0
+    override fun base(path: String, revision: Int): ByteArray? { bases++; return history[path to revision]?.copyOf() }
     override fun list(): List<CloudSyncEntry> = files.values.map { file -> CloudSyncEntry(file.path, file.revision, file.deleted, CloudSyncEngine.hash(file.bytes), byHand = file.deleted && file.path in byHand) { downloads++; file.bytes.copyOf() } }
     override fun write(path: String, bytes: ByteArray, baseRevision: Int): CloudSyncObject {
         check((files[path]?.revision ?: 0) == baseRevision) { "409" }
@@ -40,18 +64,24 @@ private class CheckLocal : CloudSyncLocal {
     val beside = mutableListOf<ByteArray>()
     var race = false
     var reads = 0
+    // Every call that can change something here: a file, a conflict copy, the trash.
+    var touched = 0
     // Each new content is a new array, so its identity stands in for a modification time.
     private val times = java.util.IdentityHashMap<ByteArray, Long>()
-    override fun list(): Map<String, CloudLocalFile> = files.mapValues { (_, bytes) -> CloudLocalFile(bytes.size.toLong(), times.getOrPut(bytes) { times.size + 1L }) }
+    // Like CloudVaultAdapter: the conflict copies as the last list() passed them.
+    private var listedCopies = emptySet<String>()
+    override fun list(): Map<String, CloudLocalFile> { listedCopies = copies.keys.toSet(); return files.mapValues { (_, bytes) -> CloudLocalFile(bytes.size.toLong(), times.getOrPut(bytes) { times.size + 1L }) } }
+    override fun hasConflictCopy(path: String, revision: Int): Boolean = "$path:$revision" in listedCopies
     override fun read(path: String): ByteArray { reads++; return requireNotNull(files[path]) { "Expected a local file" }.copyOf() }
     override fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean {
+        touched++
         if (race) { race = false; files[path] = "racing edit".toByteArray(); return false }
         val current = files[path]
         if ((expected == null) != (current == null) || current != null && !current.contentEquals(expected!!)) return false
         if (replacement == null) files.remove(path) else files[path] = replacement.copyOf()
         return true
     }
-    override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray) { copies["$path:$remoteRevision"] = remoteBytes.copyOf() }
+    override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray) { touched++; copies["$path:$remoteRevision"] = remoteBytes.copyOf() }
     override fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean {
         if (!compareAndSet(path, expected, replacement)) return false
         (if (path.startsWith("notes/")) trash else beside) += expected.copyOf()
@@ -59,6 +89,7 @@ private class CheckLocal : CloudSyncLocal {
     }
     // Like CloudVaultAdapter: a copy equal to [kept] goes, a note's other copies go to the trash, an attachment's stay.
     override fun settle(path: String, kept: ByteArray?) {
+        touched++
         for (key in copies.keys.filter { it.substringBeforeLast(':') == path }) {
             val copy = copies.getValue(key)
             if (kept != null && copy.contentEquals(kept)) copies.remove(key)
@@ -144,7 +175,7 @@ private class ScaleDevice(val cloud: ScaleCloud) {
                 return CloudSyncObject(path, bytes, baseRevision + 1, true)
             }
         }
-        return CloudSyncEngine.sync(remote, local, tracked, stop, seen) { savedTracked = it; savedSeen = seen.toMap() }
+        return engineSync(remote, local, tracked, stop, seen) { savedTracked = it; savedSeen = seen.toMap() }
     }
     fun restart() { tracked = savedTracked.toMutableMap(); seen = savedSeen.toMutableMap(); index = copy(savedIndex) }
 }
@@ -156,8 +187,17 @@ private class ChoiceBench {
     val other = CheckLocal()
     private val phoneBase = mutableMapOf<String, CloudSyncBase>()
     private val otherBase = mutableMapOf<String, CloudSyncBase>()
-    fun syncOther() = CloudSyncEngine.sync(remote, other, otherBase) {}
-    fun syncPhone(decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote) = CloudSyncEngine.sync(cloud, phone, phoneBase, decisions = decisions) {}
+    fun syncOther() = engineSync(remote, other, otherBase) {}
+    fun syncPhone(decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote) = engineSync(cloud, phone, phoneBase, decisions = decisions) {}
+    private val phoneSeen = mutableMapOf<String, CloudSeenFile>()
+    /**
+     * The phone's sync the way the app runs it: with what it knows of each file from the sync before, so an unchanged
+     * file is not read, and with the conflicts that sync left ([CloudSyncReport.waiting]) as [waiting].
+     */
+    fun again(waiting: List<CloudSyncWaiting> = emptyList(), decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote) =
+        CloudSyncEngine.sync(cloud, phone, phoneBase, seen = phoneSeen, decisions = decisions, waiting = waiting) {}
+    /** The work a sync does besides listing both sides: downloads and reads of the shared version in the cloud, reads and changes on the phone. */
+    fun work() = listOf(remote.downloads, remote.bases, phone.reads, phone.touched)
     /** The choice for conflicts as a sync reported them, like the app passes it on. */
     fun choose(choice: CloudSyncChoice, vararg conflicts: CloudSyncConflict, cloud: CloudSyncRemote = remote) =
         syncPhone(conflicts.associate { it.path to CloudSyncDecision(choice, it.revision, it.onPhone, it.phoneHash) }, cloud)
@@ -459,6 +499,280 @@ private fun checkChoices() {
     println("Native choice checks passed: a conflict without a choice comes back, this phone's version, the cloud's version, both, a copy thrown away first, three at once either way, a note that changes while choosing stays, deletions on either side, lost answers, leftover copies, attachments, shared groups left alone")
 }
 
+/**
+ * A conflict that waits costs the next sync nothing (issue #156). The app passes the conflicts a sync left after
+ * comparing on to the next sync. One that is unchanged, with its copy still there, is reported again without a
+ * download, a merge or a touch of the phone's files; anything that differs sends the file through the comparison.
+ */
+private fun checkWaiting() {
+    val note = "notes/Plan.md"
+    val drawing = "attachments/drawing.png"
+    val quiet = CloudSyncReport()
+    fun bytes(text: String) = text.toByteArray()
+    fun choice(choice: CloudSyncChoice, found: CloudSyncConflict) = mapOf(found.path to CloudSyncDecision(choice, found.revision, found.onPhone))
+
+    // 1. Every kind of conflict a comparison leaves waits on untouched: changed on both sides, deleted here and changed
+    // there, deleted there and changed here, and an attachment. The report is the same, with what a choice needs.
+    for ((path, mine, theirs) in listOf(Triple(note, "phone", "cloud"), Triple(note, null, "cloud"), Triple(note, "phone", null), Triple(drawing, "phone lines", "cloud lines"))) ChoiceBench().run {
+        val found = conflict(path, mine, theirs)
+        val first = again()
+        check(first.conflictFiles == listOf(found) && first.waiting.single().let { it.path == path && it.cloud.revision == found.revision && it.cloud.deleted == found.cloudDeleted && (it.phoneHash != null) == found.onPhone }) { path }
+        val before = work()
+        val copies = copied()
+        val next = again(first.waiting)
+        check(next == first && next.conflictFiles == listOf(found) && next.waiting == first.waiting && next.decidedPaths.isEmpty() && next.uploadedPaths.isEmpty()) { path }
+        check(work() == before && copied() == copies && trashed().isEmpty() && text(phone, path) == mine) { path }
+        // Without the list the same sync does that work again, with the same outcome.
+        val full = again()
+        check(full == first && full.waiting == first.waiting && work() != before && copied() == copies) { path }
+    }
+
+    // A note too long to merge is a conflict of the comparison as well: it waits without being downloaded again.
+    ChoiceBench().run {
+        val long = "x".repeat(CloudSyncEngine.MERGE_BYTES)
+        conflict(note, "phone $long", "cloud $long")
+        val first = again()
+        val before = work()
+        check(first.waiting.size == 1 && again(first.waiting).let { it == first && it.waiting == first.waiting } && work() == before)
+    }
+
+    // Thirty conflicts wait: the next sync does none of that work, and a choice for one does the work of one.
+    ChoiceBench().run {
+        val found = (1..30).map { conflict("notes/Note $it.md", "phone $it", "cloud $it") }
+        val first = again()
+        check(first.conflicts == 30 && first.waiting.size == 30)
+        val before = work()
+        check(again(first.waiting).let { it == first && it.conflictFiles == first.conflictFiles && it.waiting == first.waiting } && work() == before)
+        val one = found[10]
+        val report = again(first.waiting, choice(CloudSyncChoice.PHONE, one))
+        check(report.uploaded == 1 && report.decidedPaths == listOf(one.path) && report.conflicts == 29 && report.waiting == first.waiting.filter { it.path != one.path })
+        // That one note was read to go up, and its copy left for the trash: nothing else.
+        check(work() == listOf(before[0], before[1], before[2] + 1, before[3] + 1) && trashed() == listOf("cloud 11") && copied().size == 29)
+    }
+
+    // 2. The note changes on the phone: it is compared again. It stays a conflict, kept as what the comparison sees now...
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        val first = again()
+        phone.files[note] = bytes("phone, later")
+        val before = work()
+        val next = again(first.waiting)
+        check(next.conflicts == 1 && work() != before && next.waiting != first.waiting && next.waiting.single().phoneHash == CloudSyncEngine.hash(bytes("phone, later")))
+        // ...or it is the cloud's text now, and no conflict.
+        phone.files[note] = bytes("cloud")
+        check(again(next.waiting).let { it == quiet && it.waiting.isEmpty() })
+    }
+    // Or the two merge now: then they are merged, as without the list.
+    val start = "one\ntwo\nthree\n"
+    val theirs = "ONE\ntwo\nthree\n"
+    val apart = "one\ntwo\nTHREE\n"
+    val merged = "ONE\ntwo\nTHREE\n"
+    fun ChoiceBench.shared() {
+        other.files[note] = bytes(start)
+        syncOther()
+        check(again() == CloudSyncReport(downloaded = 1))
+        other.files[note] = bytes(theirs)
+        syncOther()
+    }
+    ChoiceBench().run {
+        shared()
+        phone.files[note] = bytes("uno\ntwo\nthree\n")
+        val first = again()
+        check(first.conflicts == 1 && first.waiting.size == 1 && again(first.waiting).let { it == first && it.waiting == first.waiting })
+        phone.files[note] = bytes(apart)
+        check(again(first.waiting).let { it == CloudSyncReport(uploaded = 1) && it.waiting.isEmpty() } && text(phone, note) == merged && String(cloud(note).bytes) == merged)
+    }
+
+    // 3. The cloud gets a newer version: compared again, with a copy of that version next to the one that was there.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        val first = again()
+        other.files[note] = bytes("cloud again")
+        syncOther()
+        val next = again(first.waiting)
+        check(next.conflictFiles == listOf(CloudSyncConflict(note, 3, cloudDeleted = false, onPhone = true)) && copied() == listOf("cloud", "cloud again"))
+        check(next.waiting.single().cloud == CloudSyncBase(3, CloudSyncEngine.hash(bytes("cloud again"))) && again(next.waiting).let { it == next && it.waiting == next.waiting })
+    }
+
+    // 4. The copy is gone (thrown away without a choice): compared again, and the copy is back.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        val first = again()
+        phone.copies.clear()
+        val before = work()
+        check(again(first.waiting).let { it == first && it.waiting == first.waiting } && copied() == listOf("cloud") && work() != before)
+    }
+
+    // 5. A choice for a conflict that waits is applied, whichever it is, and then it waits no more: not in the list the
+    // sync leaves, and not when the app still had the old list (a sync cut off before it was kept).
+    for (chosen in CloudSyncChoice.entries) ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        val first = again()
+        val report = again(first.waiting, choice(chosen, found))
+        check(report.decidedPaths == listOf(note) && report.conflicts == 0 && report.waiting.isEmpty() && phone.copies.isEmpty()) { chosen }
+        check(text(phone, note) == (if (chosen == CloudSyncChoice.CLOUD) "cloud" else "phone") && String(cloud(note).bytes) == text(phone, note)) { chosen }
+        check(again(report.waiting) == quiet && again(first.waiting).let { it == quiet && it.waiting.isEmpty() }) { chosen }
+    }
+    // A choice that is not for what is there now (the cloud moved on) changes nothing, and the conflict it finds is kept.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        val first = again()
+        val report = again(first.waiting, choice(CloudSyncChoice.CLOUD, found.copy(revision = 9)))
+        check(report == first && report.decidedPaths.isEmpty() && report.waiting == first.waiting && text(phone, note) == "phone")
+    }
+
+    // 6. A conflict left because a file here could not be written or read is not kept: the next sync tries again.
+    // A download that finds the note saved again meanwhile:
+    ChoiceBench().run {
+        shared()
+        phone.race = true
+        val report = again()
+        check(report.conflicts == 1 && report.waiting.isEmpty() && text(phone, note) == "racing edit")
+        check(again(report.waiting).let { it.conflicts == 1 && it.waiting.single().phoneHash == CloudSyncEngine.hash(bytes("racing edit")) })
+    }
+    // Two versions that merge, where the merged note could not be saved. Kept as a conflict, the note would wait for a
+    // choice for good; now the next sync, with the same text here, merges them.
+    ChoiceBench().run {
+        shared()
+        phone.files[note] = bytes(apart)
+        phone.race = true
+        val report = again()
+        check(report.conflicts == 1 && report.waiting.isEmpty() && text(phone, note) == "racing edit" && copied() == listOf(theirs))
+        phone.files[note] = bytes(apart)
+        check(again(report.waiting) == CloudSyncReport(uploaded = 1) && text(phone, note) == merged)
+    }
+    // The same where the merged note is the cloud's own text, which has this phone's change in it already.
+    ChoiceBench().run {
+        other.files[note] = bytes(start)
+        syncOther()
+        check(again() == CloudSyncReport(downloaded = 1))
+        other.files[note] = bytes(merged)
+        syncOther()
+        phone.files[note] = bytes(apart)
+        phone.race = true
+        val report = again()
+        check(report.conflicts == 1 && report.waiting.isEmpty() && text(phone, note) == "racing edit" && copied() == listOf(merged))
+        phone.files[note] = bytes(apart)
+        check(again(report.waiting) == CloudSyncReport(downloaded = 1) && text(phone, note) == merged)
+    }
+    // The note is not what it was when the sync looked at the folder (saved in between, same size and time): not compared.
+    ChoiceBench().run {
+        shared()
+        phone.files[note] = bytes("uno\ntwo\nthree\n")
+        val first = again()
+        other.files[note] = bytes("EEN\ntwo\nthree\n")
+        syncOther()
+        phone.files.getValue(note)[0] = 'U'.code.toByte()
+        val report = again(first.waiting)
+        check(report.conflicts == 1 && report.waiting.isEmpty() && text(phone, note) == "Uno\ntwo\nthree\n")
+    }
+    // A choice that could not be applied, because the note was saved again at that moment.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        val first = again()
+        phone.race = true
+        val report = again(first.waiting, choice(CloudSyncChoice.CLOUD, found))
+        check(report.conflicts == 1 && report.waiting.isEmpty() && text(phone, note) == "racing edit" && trashed().isEmpty())
+        check(again(report.waiting).let { it.conflicts == 1 && it.waiting.size == 1 })
+    }
+    // The same for the choice to follow the cloud's deletion: the note could not go to the trash.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", null)
+        val first = again()
+        phone.race = true
+        val report = again(first.waiting, choice(CloudSyncChoice.CLOUD, found))
+        check(report.conflicts == 1 && report.deleted == 0 && report.waiting.isEmpty() && text(phone, note) == "racing edit" && trashed().isEmpty())
+        check(again(report.waiting).let { it.conflicts == 1 && it.waiting.single().let { kept -> kept.cloud.deleted && kept.phoneHash == CloudSyncEngine.hash(bytes("racing edit")) } })
+    }
+    // A new note from the cloud that could not be saved here: a note of that name was made at that moment.
+    ChoiceBench().run {
+        other.files[note] = bytes("cloud")
+        syncOther()
+        phone.race = true
+        val report = again()
+        check(report.conflicts == 1 && report.downloaded == 0 && report.waiting.isEmpty() && text(phone, note) == "racing edit" && copied() == listOf("cloud"))
+        check(again(report.waiting).let { it.conflicts == 1 && it.waiting.single().let { kept -> kept.base == null && kept.phoneHash == CloudSyncEngine.hash(bytes("racing edit")) } })
+    }
+    // A note deleted in the cloud that could not be removed here: it was saved again at that moment.
+    ChoiceBench().run {
+        other.files[note] = bytes(start)
+        syncOther()
+        check(again() == CloudSyncReport(downloaded = 1))
+        other.files.remove(note)
+        syncOther()
+        phone.race = true
+        val report = again()
+        check(cloud(note).deleted && report.conflicts == 1 && report.deleted == 0 && report.waiting.isEmpty() && text(phone, note) == "racing edit")
+        check(again(report.waiting).let { it.conflicts == 1 && it.waiting.single().cloud.deleted })
+    }
+    // A note deleted here whose deletion could not go to the cloud: a note of that name was saved at that moment. It is a
+    // note changed here now, and goes up.
+    ChoiceBench().run {
+        other.files[note] = bytes(start)
+        syncOther()
+        check(again() == CloudSyncReport(downloaded = 1))
+        phone.files.remove(note)
+        phone.race = true
+        val report = again()
+        check(!cloud(note).deleted && report.conflicts == 1 && report.deleted == 0 && report.waiting.isEmpty() && text(phone, note) == "racing edit")
+        check(again(report.waiting) == CloudSyncReport(uploaded = 1) && String(cloud(note).bytes) == "racing edit")
+    }
+
+    // The version both last shared. When the cloud says it is gone for good (locked behind a plan, or cleared), the two
+    // do not merge without it, and that conflict waits like any other, also when the cloud can give the version again...
+    ChoiceBench().run {
+        shared()
+        phone.files[note] = bytes(apart)
+        val shared = requireNotNull(remote.history.remove(note to 1))
+        val first = again()
+        check(first.conflicts == 1 && first.waiting.single().base == CloudSyncBase(1, CloudSyncEngine.hash(bytes(start))) && remote.bases == 1)
+        remote.history[note to 1] = shared
+        val before = work()
+        check(again(first.waiting).let { it == first && it.waiting == first.waiting } && work() == before)
+        // ...until the note changes, or the app is updated and its list no longer counts: then they merge.
+        check(again() == CloudSyncReport(uploaded = 1) && text(phone, note) == merged && String(cloud(note).bytes) == merged)
+    }
+    // A failure to get that version that is passed on (which failures those are: [CloudSyncEngine.baseGone], below)
+    // stops the sync before anything is left to wait, and the next sync that gets the version merges.
+    ChoiceBench().run {
+        shared()
+        phone.files[note] = bytes(apart)
+        val refusing = object : CloudSyncRemote by remote { override fun base(path: String, revision: Int): ByteArray? = error("Refused for now") }
+        check(runCatching { again(cloud = refusing) }.exceptionOrNull()?.message == "Refused for now" && text(phone, note) == apart && String(cloud(note).bytes) == theirs)
+        check(again() == CloudSyncReport(uploaded = 1) && text(phone, note) == merged && String(cloud(note).bytes) == merged)
+    }
+    // Which failures mean there is no such version, for the own notes and for a shared group's. Of the cloud's refusals
+    // only a version locked behind a plan and one that was cleared: a device on hold (403), signed out (401) or a server
+    // error is passed on. So is a connection that failed. A version that does not open is none for a group only.
+    for (group in listOf(false, true)) {
+        check((300..599).filter { CloudSyncEngine.baseGone(it, offline = false, group = group) } == listOf(402, 404) && !CloudSyncEngine.baseGone(-1, offline = false, group = group)) { group }
+        check(!CloudSyncEngine.baseGone(null, offline = true, group = group) && CloudSyncEngine.baseGone(null, offline = false, group = group) == group) { group }
+    }
+
+    // 7. Each part of what the comparison saw counts. A list that differs from the conflict in one of them is not this
+    // conflict, and the file is compared: another cloud version, another file here, another shared version.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        val first = again()
+        val kept = first.waiting.single()
+        val base = requireNotNull(kept.base)
+        val odd = CloudSyncEngine.hash(bytes("something else"))
+        check(kept == CloudSyncWaiting(note, CloudSyncBase(2, CloudSyncEngine.hash(bytes("cloud"))), CloudSyncEngine.hash(bytes("phone")), CloudSyncBase(1, CloudSyncEngine.hash(bytes("start")))))
+        for (other in listOf(kept.copy(path = "notes/Other.md"), kept.copy(cloud = kept.cloud.copy(revision = 3)), kept.copy(cloud = kept.cloud.copy(hash = odd)), kept.copy(cloud = kept.cloud.copy(deleted = true)),
+            kept.copy(phoneHash = odd), kept.copy(phoneHash = null), kept.copy(base = null), kept.copy(base = base.copy(revision = 2)), kept.copy(base = base.copy(hash = odd)), kept.copy(base = base.copy(deleted = true)))) {
+            val before = work()
+            check(again(listOf(other)).let { it == first && it.waiting == first.waiting } && work() != before) { other }
+        }
+        // The list of an older sync next to this one changes nothing either.
+        val before = work()
+        check(again(listOf(kept.copy(cloud = kept.cloud.copy(revision = 1)), kept)).let { it == first && it.waiting == first.waiting } && work() == before)
+    }
+    // And only this version of the app's own list counts: after an update every conflict is compared once more.
+    val list = listOf(CloudSyncWaiting(note, CloudSyncBase(2, "cloud"), "phone", null))
+    check(CloudSyncEngine.waitingFor(146, 146, list) == list && CloudSyncEngine.waitingFor(147, 146, list).isEmpty() && CloudSyncEngine.waitingFor(145, 146, list).isEmpty() && CloudSyncEngine.waitingFor(146, null, list).isEmpty())
+    println("Native waiting-conflict checks passed: a conflict that waits unchanged costs the next sync no download, merge or touch of the phone's files, for every kind of conflict and for thirty at once; a note or cloud version that changed, a copy that is gone, and a list that differs in any part are compared again; a choice is applied and ends the wait; a conflict left by a failed write, read or deletion is not kept; without the shared version a conflict waits only when that version is gone for good, and a refusal for now stops the sync; another app version's list does not count")
+}
+
 /** Undo of an archive puts the note back on its old path: one note, its history goes on, no copy. Before a sync the cloud sees nothing. */
 private fun checkUndoMove() {
     val remote = CheckRemote()
@@ -466,8 +780,8 @@ private fun checkUndoMove() {
     val desktop = CheckLocal()
     val tp = mutableMapOf<String, CloudSyncBase>()
     val td = mutableMapOf<String, CloudSyncBase>()
-    fun syncPhone() = CloudSyncEngine.sync(remote, phone, tp) {}
-    fun syncDesktop() = CloudSyncEngine.sync(remote, desktop, td) {}
+    fun syncPhone() = engineSync(remote, phone, tp) {}
+    fun syncDesktop() = engineSync(remote, desktop, td) {}
     val note = "notes/Plan.md"
     val archived = "notes/Archive/Plan.md"
     fun move(from: String, to: String) { phone.files[to] = phone.files.remove(from)!! }
@@ -511,8 +825,8 @@ private fun checkMerge() {
     val phone = CheckLocal()
     val td = mutableMapOf<String, CloudSyncBase>()
     val tp = mutableMapOf<String, CloudSyncBase>()
-    fun syncDesktop() = CloudSyncEngine.sync(remote, desktop, td) {}
-    fun syncPhone() = CloudSyncEngine.sync(remote, phone, tp) {}
+    fun syncDesktop() = engineSync(remote, desktop, td) {}
+    fun syncPhone() = engineSync(remote, phone, tp) {}
     val note = "notes/daily.md"
     val body = "# Daily\n\nStretch.\n"
     desktop.files[note] = "---\ntags:\n  - health\nreminder: 2026-10-27T14:00\nreminder_repeat: daily\nreminder_done: 9\n---\n$body".toByteArray()
@@ -554,8 +868,8 @@ private fun checkMerge() {
     val listPhone = CheckLocal()
     val tld = mutableMapOf<String, CloudSyncBase>()
     val tlp = mutableMapOf<String, CloudSyncBase>()
-    fun syncListDesktop() = CloudSyncEngine.sync(listRemote, listDesktop, tld) {}
-    fun syncListPhone() = CloudSyncEngine.sync(listRemote, listPhone, tlp) {}
+    fun syncListDesktop() = engineSync(listRemote, listDesktop, tld) {}
+    fun syncListPhone() = engineSync(listRemote, listPhone, tlp) {}
     val list = "notes/Shopping.md"
     listDesktop.files[list] = "- [ ] milk\n- [ ] eggs\n- [ ] milk\n".toByteArray()
     syncListDesktop()
@@ -622,7 +936,7 @@ private fun checkMerge() {
     val spaceRemote = CheckRemote()
     val spaceDevice = CheckLocal()
     val spaces = mutableMapOf<String, CloudSyncBase>()
-    fun syncSpaces() = CloudSyncEngine.sync(spaceRemote, spaceDevice, spaces) {}
+    fun syncSpaces() = engineSync(spaceRemote, spaceDevice, spaces) {}
     val spaceNote = "notes/Shared/3f2a1c9e-8b7d-4e6f-a5c4-1d2e3f4a5b6c/List.md"
     val ordinary = "notes/Shared/Holiday.md"
     spaceDevice.files[spaceNote] = "From the space\n".toByteArray()
@@ -714,9 +1028,9 @@ private class BrakeBench(paths: List<String>) {
      */
     fun sync(decisions: Map<String, CloudSyncDecision> = emptyMap(), folderMissing: Boolean = false, cloud: CloudSyncRemote = remote, asked: List<CloudSyncMissing> = emptyList(),
         askedRemoved: List<CloudSyncMissing> = emptyList(), answers: Map<String, CloudSyncAnswer> = emptyMap()) =
-        CloudSyncEngine.sync(cloud, phone, phoneBase, decisions = decisions, folderMissing = folderMissing, asked = asked, askedRemoved = askedRemoved, answers = answers) {}
+        engineSync(cloud, phone, phoneBase, decisions = decisions, folderMissing = folderMissing, asked = asked, askedRemoved = askedRemoved, answers = answers) {}
     fun syncOther(askedRemoved: List<CloudSyncMissing> = emptyList(), answers: Map<String, CloudSyncAnswer> = emptyMap()) =
-        CloudSyncEngine.sync(remote, other, otherBase, askedRemoved = askedRemoved, answers = answers) {}
+        engineSync(remote, other, otherBase, askedRemoved = askedRemoved, answers = answers) {}
     /** The person's answer for files deleted in the cloud that wait here: back in the cloud, or removed here too. */
     fun answers(removed: List<CloudSyncMissing>, restore: Boolean) = removed.associate { it.path to CloudSyncAnswer(it.revision, restore) }
     /**
@@ -1986,6 +2300,15 @@ private fun checkMissing() {
 }
 
 fun main() {
+    checks()
+    // Once more, every sync now with the conflicts its device's sync before left, as the app runs it: all of it ends the same.
+    passOn = true
+    checks()
+    check(waitedOn > 0) { "No sync of the second pass left a waiting conflict as it was: the passing on is not tested" }
+    println("Native sync checks passed a second time, with waiting conflicts passed on to each next sync ($waitedOn times a sync left one as it was without comparing it)")
+}
+
+private fun checks() {
     val uploadBytes = ByteArray(CloudCrypto.MAX_FILE_BYTES) { (it * 31).toByte() }
     val uploadKey = CloudCrypto.token()
     val uploadPayload = """{"path":"attachments/max.bin","content":"${CloudCrypto.encode(uploadBytes)}","modifiedAt":"2026-10-19T00:00:00Z"}""".toByteArray(Charsets.UTF_8)
@@ -2093,8 +2416,8 @@ fun main() {
     val tb = mutableMapOf<String, CloudSyncBase>()
     var savedA: Map<String, CloudSyncBase> = emptyMap()
     var savedB: Map<String, CloudSyncBase> = emptyMap()
-    fun syncA() = CloudSyncEngine.sync(remote, a, ta) { savedA = it.toMap() }
-    fun syncB() = CloudSyncEngine.sync(remote, b, tb) { savedB = it.toMap() }
+    fun syncA() = engineSync(remote, a, ta) { savedA = it.toMap() }
+    fun syncB() = engineSync(remote, b, tb) { savedB = it.toMap() }
     val note = "notes/test.md"
     a.files[note] = "first".toByteArray()
     a.files["attachments/binary.bin"] = ByteArray(256) { it.toByte() }
@@ -2141,7 +2464,7 @@ fun main() {
     check(syncA().deleted == 0 && ta.getValue(note).deleted && remote.files.getValue(note).revision == deletedRevision)
 
     val stale = CheckLocal().also { it.files[note] = "unsynced local".toByteArray() }
-    check(CloudSyncEngine.sync(remote, stale, mutableMapOf()) {}.conflicts == 1)
+    check(engineSync(remote, stale, mutableMapOf()) {}.conflicts == 1)
     check(String(stale.files.getValue(note)) == "unsynced local" && remote.files.getValue(note).deleted)
     b.files[note] = "edited before remote delete".toByteArray()
     check(syncB().conflicts == 1 && String(b.files.getValue(note)) == "edited before remote delete")
@@ -2150,9 +2473,9 @@ fun main() {
     check(syncA().downloaded == 1 && String(a.files.getValue(note)) == "restored history")
     val pending = CheckLocal().also { it.files["notes/new.md"] = "persist failure".toByteArray() }
     val tracked = mutableMapOf<String, CloudSyncBase>()
-    check(runCatching { CloudSyncEngine.sync(remote, pending, tracked) { error("Disk full") } }.isFailure)
+    check(runCatching { engineSync(remote, pending, tracked) { error("Disk full") } }.isFailure)
     check(tracked.isEmpty())
-    check(CloudSyncEngine.sync(remote, pending, tracked) {}.conflicts == 0)
+    check(engineSync(remote, pending, tracked) {}.conflicts == 0)
 
     remote.files.remove(note)
     check(runCatching { syncA() }.isFailure)
@@ -2161,11 +2484,11 @@ fun main() {
     val newerLocal = CheckLocal().also { it.files[note] = "newer local edit".toByteArray() }
     val acknowledgedSnapshot = resumedRemote.write(note, "older sealed snapshot".toByteArray(), 0)
     val resumedBase = mutableMapOf(note to CloudSyncBase(acknowledgedSnapshot.revision, CloudSyncEngine.hash(acknowledgedSnapshot.bytes)))
-    check(CloudSyncEngine.sync(resumedRemote, newerLocal, resumedBase) {}.uploaded == 1)
+    check(engineSync(resumedRemote, newerLocal, resumedBase) {}.uploaded == 1)
     check(resumedRemote.files.getValue(note).revision == 2 && String(resumedRemote.files.getValue(note).bytes) == "newer local edit")
     newerLocal.files[note] = "second offline edit".toByteArray()
     resumedRemote.write(note, "newer remote edit".toByteArray(), 2)
-    check(CloudSyncEngine.sync(resumedRemote, newerLocal, resumedBase) {}.conflicts == 1)
+    check(engineSync(resumedRemote, newerLocal, resumedBase) {}.conflicts == 1)
     check(String(newerLocal.files.getValue(note)) == "second offline edit" && String(resumedRemote.files.getValue(note).bytes) == "newer remote edit")
     // A full free cloud clears a note that sat in the trash for 30 days; its name can be used again.
     val clearing = CheckRemote()
@@ -2174,14 +2497,14 @@ fun main() {
     val tc = mutableMapOf<String, CloudSyncBase>()
     val td = mutableMapOf<String, CloudSyncBase>()
     var savedC: Map<String, CloudSyncBase> = emptyMap()
-    CloudSyncEngine.sync(clearing, c, tc) {}
-    CloudSyncEngine.sync(clearing, d, td) {}
+    engineSync(clearing, c, tc) {}
+    engineSync(clearing, d, td) {}
     c.files.remove(note)
-    check(CloudSyncEngine.sync(clearing, c, tc) {}.deleted == 1 && CloudSyncEngine.sync(clearing, d, td) {}.deleted == 1)
+    check(engineSync(clearing, c, tc) {}.deleted == 1 && engineSync(clearing, d, td) {}.deleted == 1)
     clearing.files.remove(note)
-    check(CloudSyncEngine.sync(clearing, c, tc) { savedC = it.toMap() }.conflicts == 0 && tc.isEmpty() && savedC.isEmpty())
+    check(engineSync(clearing, c, tc) { savedC = it.toMap() }.conflicts == 0 && tc.isEmpty() && savedC.isEmpty())
     clearing.write(note, "new note, same name".toByteArray(), 0)
-    check(CloudSyncEngine.sync(clearing, d, td) {}.downloaded == 1 && String(d.files.getValue(note)) == "new note, same name")
+    check(engineSync(clearing, d, td) {}.downloaded == 1 && String(d.files.getValue(note)) == "new note, same name")
     // Time machine: one step per minute with a change, and a restore plan like the web app's.
     check(CloudTimeMachine.steps(listOf("2026-10-23T08:00:05.000Z", "2026-10-23T08:00:40.000Z", "2026-10-22T07:00:00.000Z", "2026-10-23T08:01:00.000Z")) ==
         listOf("2026-10-22T07:00:00.000Z", "2026-10-23T08:00:40.000Z", "2026-10-23T08:01:00.000Z"))
@@ -2207,31 +2530,31 @@ fun main() {
     val bigRemote = CheckRemote()
     val oversized = CheckLocal().also { it.files[note] = ByteArray(CloudCrypto.MAX_FILE_BYTES + 1); it.files["attachments/small.bin"] = ByteArray(10) }
     val bigTracked = mutableMapOf<String, CloudSyncBase>()
-    val bigReport = CloudSyncEngine.sync(bigRemote, oversized, bigTracked) {}
+    val bigReport = engineSync(bigRemote, oversized, bigTracked) {}
     check(bigReport == CloudSyncReport(uploaded = 1, skipped = mutableListOf(note)))
     // The report names what went up, for the "Sealed" stamp; never a file that stayed on the device.
     check(bigReport.uploadedPaths == listOf("attachments/small.bin"))
     check(note !in bigRemote.files)
     oversized.files["attachments/small.bin"] = ByteArray(CloudCrypto.MAX_FILE_BYTES + 1)
-    check(CloudSyncEngine.sync(bigRemote, oversized, bigTracked) {} == CloudSyncReport(skipped = mutableListOf("attachments/small.bin", note)))
+    check(engineSync(bigRemote, oversized, bigTracked) {} == CloudSyncReport(skipped = mutableListOf("attachments/small.bin", note)))
     check(!bigRemote.files.getValue("attachments/small.bin").deleted && bigRemote.files.getValue("attachments/small.bin").bytes.size == 10)
     // The plan's maximum replaces 4 MiB: a 5 MiB photo goes along, a file over the maximum stays.
     val planRemote = CheckRemote()
     val planLocal = CheckLocal().also { it.files["attachments/photo.jpg"] = ByteArray(5 * 1024 * 1024); it.files["attachments/video.mp4"] = ByteArray(7 * 1024 * 1024) }
-    check(CloudSyncEngine.sync(planRemote, planLocal, mutableMapOf(), maxFileBytes = 6L * 1024 * 1024) {} == CloudSyncReport(uploaded = 1, skipped = mutableListOf("attachments/video.mp4")))
+    check(engineSync(planRemote, planLocal, mutableMapOf(), maxFileBytes = 6L * 1024 * 1024) {} == CloudSyncReport(uploaded = 1, skipped = mutableListOf("attachments/video.mp4")))
     val stopped = CheckRemote()
     val unsent = CheckLocal().also { it.files[note] = "retained after pause".toByteArray() }
-    check(runCatching { CloudSyncEngine.sync(stopped, unsent, mutableMapOf(), { error("Paused") }) {} }.isFailure)
+    check(runCatching { engineSync(stopped, unsent, mutableMapOf(), { error("Paused") }) {} }.isFailure)
     check(stopped.files.isEmpty() && String(unsent.files.getValue(note)) == "retained after pause")
     // A quiet sync reads no unchanged local file again.
     val quiet = CheckLocal().also { it.files["notes/quiet.md"] = "quiet".toByteArray() }
     val quietSeen = mutableMapOf<String, CloudSeenFile>()
     val quietRemote = CheckRemote()
     val quietTracked = mutableMapOf<String, CloudSyncBase>()
-    CloudSyncEngine.sync(quietRemote, quiet, quietTracked, seen = quietSeen) {}
+    engineSync(quietRemote, quiet, quietTracked, seen = quietSeen) {}
     quiet.reads = 0
     quietRemote.downloads = 0
-    check(CloudSyncEngine.sync(quietRemote, quiet, quietTracked, seen = quietSeen) {} == CloudSyncReport() && quiet.reads == 0 && quietRemote.downloads == 0)
+    check(engineSync(quietRemote, quiet, quietTracked, seen = quietSeen) {} == CloudSyncReport() && quiet.reads == 0 && quietRemote.downloads == 0)
     // In a shared space a bad newest version stops nobody: the note stays, and a change on top of it repairs it.
     val badPath = "notes/List.md"
     val badHash = CloudSyncEngine.hash("mine".toByteArray())
@@ -2246,16 +2569,17 @@ fun main() {
     }
     val badLocal = CheckLocal().also { it.files[badPath] = "mine".toByteArray() }
     val badTracked = mutableMapOf(badPath to CloudSyncBase(1, badHash))
-    check(CloudSyncEngine.sync(badRemote, badLocal, badTracked) {} == CloudSyncReport() && badWrites.isEmpty() && badTracked.getValue(badPath).revision == 2)
+    check(engineSync(badRemote, badLocal, badTracked) {} == CloudSyncReport() && badWrites.isEmpty() && badTracked.getValue(badPath).revision == 2)
     badLocal.files[badPath] = "changed here".toByteArray()
-    check(CloudSyncEngine.sync(badRemote, badLocal, badTracked) {}.uploaded == 1 && badWrites == listOf(badPath to 2))
+    check(engineSync(badRemote, badLocal, badTracked) {}.uploaded == 1 && badWrites == listOf(badPath to 2))
     // Changed here at the moment the bad version arrives: the same, without reading what does not open.
     val badTrackedOld = mutableMapOf(badPath to CloudSyncBase(1, badHash))
-    check(CloudSyncEngine.sync(badRemote, badLocal, badTrackedOld) {}.uploaded == 1 && badWrites.last() == badPath to 2)
+    check(engineSync(badRemote, badLocal, badTrackedOld) {}.uploaded == 1 && badWrites.last() == badPath to 2)
     println("Native sync checks passed: two devices,binary attachments, offline conflicts, CAS races, delete/recreate/restore, lost responses, persisted baselines and fail-closed limits")
     checkMerge()
     checkUndoMove()
     checkChoices()
+    checkWaiting()
     checkBrake()
     checkBrakeThere()
     checkDeleters()
