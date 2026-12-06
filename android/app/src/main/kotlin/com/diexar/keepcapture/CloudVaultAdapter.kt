@@ -182,6 +182,10 @@ class CloudVaultAdapter(
 
     override fun hasConflictCopy(path: String, revision: Int): Boolean = (path to revision) in copied
 
+    // A shared group's copies stay where they are (#175): [trash] would put them in a Trash folder inside the group's
+    // folder, and the app shows only the trash of the own notes.
+    override fun conflictCopies(): Set<String> = if (spaceId != null) emptySet() else copied.mapTo(mutableSetOf()) { it.first }
+
     override fun list(): Map<String, CloudLocalFile> = runBlocking {
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) {
@@ -347,19 +351,28 @@ class CloudVaultAdapter(
         }
     }
 
-    override fun settle(path: String, kept: ByteArray?): Unit = runBlocking {
+    override fun settle(path: String, kept: ByteArray?): CloudSettled = runBlocking {
         Storage.noteWriteMutex.withLock {
             synchronized(Storage.cloudFileLock) { holding {
             validate()
             // Copies with the same text (an earlier version could make one at every sync): one moves, the others only go.
             val moved = mutableSetOf<String>()
+            var trashed = 0
+            var same = 0
+            var doubles = 0
             for (child in copies(path)) {
                 // A copy open in an editor stays: the editor would save into a file that is gone.
                 if (CloudSyncManager.isEditing(child.file.uri)) continue
                 val bytes = read(child.file)
-                if (kept != null && bytes.contentEquals(kept) || !moved.add(CloudSyncEngine.hash(bytes))) check(changing { child.file.delete() }) { "Local deletion failed. The copy was kept" }
+                val isKept = kept != null && bytes.contentEquals(kept)
+                val isDouble = !isKept && !moved.add(CloudSyncEngine.hash(bytes))
+                if (isKept || isDouble) check(changing { child.file.delete() }) { "Local deletion failed. The copy was kept" }
                 else if (path.startsWith("notes/")) trash(child.file, child.name, path.substringBeforeLast('/'))
+                // An attachment has no trash: a copy of it that is not the file itself stays where it is.
+                else continue
+                if (isKept) same++ else if (isDouble) doubles++ else trashed++
             }
+            CloudSettled(trashed, same, doubles)
             } }
         }
     }

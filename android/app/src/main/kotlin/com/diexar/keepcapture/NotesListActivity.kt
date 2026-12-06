@@ -1725,6 +1725,7 @@ private fun NotesListScreen(
                     if (s.notes.isEmpty()) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             StartOverNotice()
+                            if (folder != NoteFolder.TRASH) ClearedCopiesLine(onOpenTrash = { navigate(NoteFolder.TRASH, false, null) })
                             // An empty list is where this card matters most: every note may be gone from this phone.
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1755,6 +1756,7 @@ private fun NotesListScreen(
                             }
                             StartOverNotice()
                             SyncHoldLine()
+                            if (folder != NoteFolder.TRASH) ClearedCopiesLine(onOpenTrash = { navigate(NoteFolder.TRASH, false, null) })
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             SearchAndFilterBar(
                                 query = searchQuery,
@@ -1836,7 +1838,8 @@ private fun NotesListScreen(
                 // A sync that runs now is waited for, and none starts until this is done: what it leaves for a choice is saved when it ends.
                 val result = CloudSyncManager.exclusive {
                     // What waits may have changed since the question was put: then the card's own button comes first.
-                    if (copy.uri !in (readExtraCopies() ?: extraCopies)) null
+                    // The sync that was waited for may also have cleared this copy itself: then there is nothing left to do.
+                    if (copy.uri !in (readExtraCopies() ?: extraCopies) || androidx.documentfile.provider.DocumentFile.fromSingleUri(context, copy.uri)?.exists() != true) null
                     else Storage.noteWriteMutex.withLock { if (keep) Storage.keepCopyAsNote(context, copy.uri) else Storage.trashNote(context, copy.uri) }
                 }
                 if (result == null) {

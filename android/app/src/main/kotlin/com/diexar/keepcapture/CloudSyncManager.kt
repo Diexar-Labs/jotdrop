@@ -1118,9 +1118,16 @@ object CloudSyncManager {
                 report.removed.clear()
                 report.removed += again.removed
                 report.uploadedPaths += again.uploadedPaths
+                // Each run cleared the extra copies it found; the second one tried again what the first could not clear.
+                report.copies += again.copies
+                report.copiesStuck = again.copiesStuck
                 checkListLinks(client, adapter, tracked, checkActive)
             }
             if (mine != null) mine.waiting = mine.left(report)
+            // They keep their card and its own way out, and the next sync tries again; this only leaves a trace of it.
+            if (report.copiesStuck > 0) Log.i("JotDropCloud", "Extra conflict copies of ${report.copiesStuck} notes could not be cleared")
+            // The copies cleared away also get a line on the board, which stays until it is tapped away.
+            if (report.copies != CloudSettled()) ClearedCopies.add(context, report.copies)
             // Files that wait for an answer: the sync is not complete, and the message says what to do.
             val waiting = CloudMissing.words(report.missing, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), folderGone)
             val leaving = CloudMissing.words(report.removed, "", "", removed = true)
@@ -1128,6 +1135,8 @@ object CloudSyncManager {
             fun said(groups: List<String> = emptyList()): String = "Uploaded ${report.uploaded}, downloaded ${report.downloaded}, deleted ${report.deleted}. " +
                 (listOfNotNull(if (report.conflicts > 0) "${if (report.conflicts == 1) "1 note was" else "${report.conflicts} notes were"} changed in two places. Both versions are kept: tap Resolve now." else null,
                     waiting?.status, leaving?.status) + groups).joinToString(" ").ifEmpty { "Sync complete. Recovery copies remain local." } +
+                // Extra copies the sync cleared away (#175): their cards left the notes list, so the message says where they went.
+                CloudSyncEngine.copiesSaid(report.copies)?.let { " $it" }.orEmpty() +
                 report.skipped.takeIf { it.isNotEmpty() }?.let { big ->
                     " ${if (big.size == 1) "1 file is" else "${big.size} files are"} larger than ${(maxFileBytes + 524288) / 1048576} MB, " +
                         "${if (maxFileBytes < planMax) "this device's" else "your plan's"} maximum per file, and ${if (big.size == 1) "stays" else "stay"} only on this device: " +
