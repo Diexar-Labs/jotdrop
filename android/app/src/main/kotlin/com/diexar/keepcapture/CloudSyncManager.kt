@@ -1126,6 +1126,8 @@ object CloudSyncManager {
             if (mine != null) mine.waiting = mine.left(report)
             // They keep their card and its own way out, and the next sync tries again; this only leaves a trace of it.
             if (report.copiesStuck > 0) Log.i("JotDropCloud", "Extra conflict copies of ${report.copiesStuck} notes could not be cleared")
+            // The copies cleared away also get a line on the board, which stays until it is tapped away.
+            if (report.copies != CloudSettled()) ClearedCopies.add(context, report.copies)
             // Files that wait for an answer: the sync is not complete, and the message says what to do.
             val waiting = CloudMissing.words(report.missing, Storage.getSubfolder(context), Storage.resolveAssetsFolder(context), folderGone)
             val leaving = CloudMissing.words(report.removed, "", "", removed = true)

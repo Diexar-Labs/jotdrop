@@ -363,6 +363,20 @@
     <string name="copy_extra_kept">Kept as a note of its own.</string>
     <string name="copy_extra_trashed">Moved the extra copy to Trash.</string>
     <string name="copy_extra_changed">Nothing was changed: this is not an extra copy any more.</string>
+    <!-- The line on the board about extra copies a sync cleared away (#175). -->
+    <plurals name="copies_board_moved">
+        <item quantity="one">Sync moved %d extra copy to Trash.</item>
+        <item quantity="other">Sync moved %d extra copies to Trash.</item>
+    </plurals>
+    <plurals name="copies_board_doubles">
+        <item quantity="one">Sync removed %d extra copy that was the same as one in Trash.</item>
+        <item quantity="other">Sync removed %d extra copies that were the same as one in Trash.</item>
+    </plurals>
+    <plurals name="copies_board_same">
+        <item quantity="one">Sync removed %d extra copy that was the same as its note.</item>
+        <item quantity="other">Sync removed %d extra copies that were the same as their notes.</item>
+    </plurals>
+    <string name="copies_board_open_trash">Open Trash</string>
     <!-- A conflict copy thrown away is the choice for this phone's version (design A6). -->
     <string name="conflict_discard_title">Keep the version on this phone?</string>
     <string name="conflict_discard_title_gone">Delete in the cloud too?</string>

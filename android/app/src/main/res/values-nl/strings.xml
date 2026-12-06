@@ -350,6 +350,19 @@
     <string name="copy_extra_kept">Gehouden als eigen notitie.</string>
     <string name="copy_extra_trashed">De extra kopie staat in de prullenbak.</string>
     <string name="copy_extra_changed">Er is niets gewijzigd: dit is geen extra kopie meer.</string>
+    <plurals name="copies_board_moved">
+        <item quantity="one">De sync zette %d extra kopie in de prullenbak.</item>
+        <item quantity="other">De sync zette %d extra kopieën in de prullenbak.</item>
+    </plurals>
+    <plurals name="copies_board_doubles">
+        <item quantity="one">De sync haalde %d extra kopie weg die gelijk was aan een kopie in de prullenbak.</item>
+        <item quantity="other">De sync haalde %d extra kopieën weg die gelijk waren aan een kopie in de prullenbak.</item>
+    </plurals>
+    <plurals name="copies_board_same">
+        <item quantity="one">De sync haalde %d extra kopie weg die gelijk was aan haar notitie.</item>
+        <item quantity="other">De sync haalde %d extra kopieën weg die gelijk waren aan hun notitie.</item>
+    </plurals>
+    <string name="copies_board_open_trash">Prullenbak openen</string>
     <string name="conflict_discard_title">De versie op deze telefoon houden?</string>
     <string name="conflict_discard_title_gone">Ook in de cloud verwijderen?</string>
     <string name="conflict_discard_message">De versie op deze telefoon houden en de versie uit de cloud van \"%1$s\" weghalen? De versie uit de cloud gaat naar de prullenbak op deze telefoon en blijft in de geschiedenis van de cloud staan.</string>

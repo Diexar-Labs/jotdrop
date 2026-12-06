@@ -1725,6 +1725,7 @@ private fun NotesListScreen(
                     if (s.notes.isEmpty()) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             StartOverNotice()
+                            if (folder != NoteFolder.TRASH) ClearedCopiesLine(onOpenTrash = { navigate(NoteFolder.TRASH, false, null) })
                             // An empty list is where this card matters most: every note may be gone from this phone.
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1755,6 +1756,7 @@ private fun NotesListScreen(
                             }
                             StartOverNotice()
                             SyncHoldLine()
+                            if (folder != NoteFolder.TRASH) ClearedCopiesLine(onOpenTrash = { navigate(NoteFolder.TRASH, false, null) })
                             MissingNotes(board = true, onReview = { missingAsked = it })
                             SearchAndFilterBar(
                                 query = searchQuery,
