@@ -1769,6 +1769,18 @@ object Storage {
     }
 
     /**
+     * A conflict copy whose note waits for no choice any more (#175) becomes a note of its own where it is, "Plan (cloud
+     * version)", like "Keep both" and like a copy restored from the trash: under its copy name it would never sync.
+     */
+    fun keepCopyAsNote(context: Context, uri: Uri): Result<Unit> {
+        // Any name with the mark gets its own name ([CloudSyncEngine.ownName]), also one that got something added since ("... (2).md").
+        val path = CloudListLinks.cloudPath(context, uri, allowPreserved = true)?.takeIf { it.substringAfterLast('/').contains(".cloud-conflict-") }
+            ?: return Result.failure(IllegalStateException("The folder of this copy could not be read."))
+        val folder = (getSubfolder(context).trim('/') + "/" + path.removePrefix("notes/")).substringBeforeLast('/')
+        return moveNoteToPath(context, uri, folder, keepSource = false, unique = true, ownName = true)
+    }
+
+    /**
      * If [uri] is inside Trash → permanent delete. Otherwise → move to Trash.
      * The editor and bulk selection both use the same deletion policy.
      * [attachments]: in a run of notes, a permanent delete adds the attachments of the note here and leaves them, and

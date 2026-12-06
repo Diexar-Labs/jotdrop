@@ -353,6 +353,16 @@
     <string name="reminder_day_overdue">%1$d d overdue</string>
     <string name="card_conflict_text">Changed in two places: this is the other version.</string>
     <string name="card_conflict_resolve">Resolve now</string>
+    <!-- A conflict copy whose note waits for no choice any more (#175). -->
+    <string name="card_copy_extra_text">Extra copy of a note that changed in two places. It does not sync.</string>
+    <string name="card_copy_extra_action">Keep or remove</string>
+    <string name="copy_extra_title">Extra copy of \"%1$s\"</string>
+    <string name="copy_extra_message">JotDrop kept this copy when \"%1$s\" changed in two places. No choice waits for it any more. It is only on this phone and does not sync, so what you change in it stays here.\n\nKeep it as a note of its own, or move it to Trash.</string>
+    <string name="copy_extra_keep">Keep as a note</string>
+    <string name="copy_extra_trash">Move to Trash</string>
+    <string name="copy_extra_kept">Kept as a note of its own.</string>
+    <string name="copy_extra_trashed">Moved the extra copy to Trash.</string>
+    <string name="copy_extra_changed">Nothing was changed: this is not an extra copy any more.</string>
     <!-- A conflict copy thrown away is the choice for this phone's version (design A6). -->
     <string name="conflict_discard_title">Keep the version on this phone?</string>
     <string name="conflict_discard_title_gone">Delete in the cloud too?</string>

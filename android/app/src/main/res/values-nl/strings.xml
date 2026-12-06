@@ -341,6 +341,15 @@
     <string name="reminder_day_overdue">%1$d d verlopen</string>
     <string name="card_conflict_text">Op twee plekken gewijzigd: dit is de andere versie.</string>
     <string name="card_conflict_resolve">Nu oplossen</string>
+    <string name="card_copy_extra_text">Extra kopie van een notitie die op twee plekken is gewijzigd. Deze kopie synchroniseert niet.</string>
+    <string name="card_copy_extra_action">Houden of weggooien</string>
+    <string name="copy_extra_title">Extra kopie van \"%1$s\"</string>
+    <string name="copy_extra_message">JotDrop bewaarde deze kopie toen \"%1$s\" op twee plekken was gewijzigd. Er wacht geen keuze meer op. De kopie staat alleen op deze telefoon en synchroniseert niet, dus wat je erin wijzigt blijft hier.\n\nHoud de kopie als eigen notitie, of zet de kopie in de prullenbak.</string>
+    <string name="copy_extra_keep">Als notitie houden</string>
+    <string name="copy_extra_trash">Naar de prullenbak</string>
+    <string name="copy_extra_kept">Gehouden als eigen notitie.</string>
+    <string name="copy_extra_trashed">De extra kopie staat in de prullenbak.</string>
+    <string name="copy_extra_changed">Er is niets gewijzigd: dit is geen extra kopie meer.</string>
     <string name="conflict_discard_title">De versie op deze telefoon houden?</string>
     <string name="conflict_discard_title_gone">Ook in de cloud verwijderen?</string>
     <string name="conflict_discard_message">De versie op deze telefoon houden en de versie uit de cloud van \"%1$s\" weghalen? De versie uit de cloud gaat naar de prullenbak op deze telefoon en blijft in de geschiedenis van de cloud staan.</string>

@@ -1135,9 +1135,29 @@ private fun NotesListScreen(
             }.getOrDefault(emptyMap())
         }
     }
+    // Extra copies (#175): a copy of the own notes whose note waits for no choice any more, also not for one that sync on
+    // pause keeps from being made. Its card says so and offers to keep it as a note or to move it to the trash. In a
+    // group this phone does not know whether a copy still waits, so a group's copy is never one of them.
+    // Null while a sync runs and after one that was cut off: it may have written a copy without saving that its note waits.
+    val readExtraCopies: suspend () -> Set<Uri>? = {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val copies = loadedNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) && it.space == null }
+                if (copies.isEmpty()) emptySet()
+                else if (!CloudSyncManager.conflictsKnown(context)) null
+                else CloudSyncManager.conflicts(context, paused = true).let { waiting -> copies.filter { CloudSyncManager.conflictOfCopy(context, it.uri, waiting) == null }.map { it.uri }.toSet() }
+            }.getOrDefault(emptySet())
+        }
+    }
     val syncTick by CloudSyncManager.changes.collectAsState()
     var waitingCopies by remember { mutableStateOf(emptyMap<Uri, CloudSyncConflict>()) }
-    LaunchedEffect(loadedNotes, syncTick) { waitingCopies = readWaitingCopies() }
+    var extraCopies by remember { mutableStateOf(emptySet<Uri>()) }
+    var extraCopyTarget by remember { mutableStateOf<NoteSummary?>(null) }
+    // While it is not known which copies are extra, the ones that were stay so: a copy does not start to wait again for the cloud version it holds.
+    LaunchedEffect(loadedNotes, syncTick) {
+        waitingCopies = readWaitingCopies()
+        readExtraCopies()?.let { extraCopies = it }
+    }
     val tagsByFrequency = remember(loadedNotes) {
         loadedNotes.flatMap { it.meta.allTags }
             .groupingBy { it }.eachCount()
@@ -1782,6 +1802,9 @@ private fun NotesListScreen(
                                         onResolveConflict = onResolveConflict,
                                         // In the trash a copy is what a choice gave up; there is nothing left to resolve from there.
                                         resolvable = if (folder == NoteFolder.TRASH) emptySet() else waitingCopies.keys,
+                                        // In the trash a copy has its way out already: restore it or delete it for good.
+                                        onExtraCopy = { extraCopyTarget = it },
+                                        extraCopies = if (folder == NoteFolder.TRASH) emptySet() else extraCopies,
                                         cardActions = cardActionsFor(folder),
                                         onCardAction = onCardAction,
                                         archived = folder == NoteFolder.ARCHIVE,
@@ -1805,6 +1828,50 @@ private fun NotesListScreen(
         )
     }
     missingAsked?.let { list -> MissingDialog(list, onClose = { missingAsked = null }) }
+    // An extra copy's own question (#175): keep it as a note of its own, which syncs from then on, or move it to the trash.
+    extraCopyTarget?.let { copy ->
+        val act: (Boolean) -> Unit = { keep ->
+            extraCopyTarget = null
+            scope.launch {
+                // A sync that runs now is waited for, and none starts until this is done: what it leaves for a choice is saved when it ends.
+                val result = CloudSyncManager.exclusive {
+                    // What waits may have changed since the question was put: then the card's own button comes first.
+                    if (copy.uri !in (readExtraCopies() ?: extraCopies)) null
+                    else Storage.noteWriteMutex.withLock { if (keep) Storage.keepCopyAsNote(context, copy.uri) else Storage.trashNote(context, copy.uri) }
+                }
+                if (result == null) {
+                    waitingCopies = readWaitingCopies()
+                    readExtraCopies()?.let { extraCopies = it }
+                    Toast.makeText(context, R.string.copy_extra_changed, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (result.isSuccess) {
+                    ReminderScheduler.cancel(context, copy.uri)
+                    if (keep) withContext(Dispatchers.IO) { ReminderScheduler.rescheduleAll(context) }
+                }
+                Toast.makeText(
+                    context,
+                    result.fold({ context.getString(if (keep) R.string.copy_extra_kept else R.string.copy_extra_trashed) }, { context.getString(R.string.toast_error, it.message ?: "") }),
+                    Toast.LENGTH_LONG,
+                ).show()
+                onRefresh()
+            }
+        }
+        // The note's name as its file has it, like the other questions about a copy; the card's title can be the first line of a list.
+        val name = copy.filename.substringBefore(CLOUD_CONFLICT_MARK)
+        AlertDialog(
+            onDismissRequest = { extraCopyTarget = null },
+            title = { Text(stringResource(R.string.copy_extra_title, name)) },
+            text = { Text(stringResource(R.string.copy_extra_message, name)) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { act(true) }) { Text(stringResource(R.string.copy_extra_keep)) }
+                    TextButton(onClick = { act(false) }) { Text(stringResource(R.string.copy_extra_trash)) }
+                    TextButton(onClick = { extraCopyTarget = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            },
+        )
+    }
     if (tagSheetOpen) {
         TagPickerSheet(
             allTags = allTagsAlpha,
@@ -2220,6 +2287,8 @@ private fun NotesGrid(
     onTagClick: (String) -> Unit,
     onResolveConflict: (NoteSummary) -> Unit,
     resolvable: Set<Uri>,
+    onExtraCopy: (NoteSummary) -> Unit,
+    extraCopies: Set<Uri>,
     cardActions: List<CardAction>,
     onCardAction: (NoteSummary, CardAction) -> Unit,
     archived: Boolean,
@@ -2424,6 +2493,8 @@ private fun NotesGrid(
                     onTagClick = onTagClick,
                     onResolveConflict = { onResolveConflict(note) },
                     resolvable = note.uri in resolvable,
+                    onExtraCopy = { onExtraCopy(note) },
+                    extraCopy = note.uri in extraCopies,
                     cardActions = cardActions,
                     onCardAction = { action -> onCardAction(note, action) },
                     archived = archived,
@@ -2458,6 +2529,8 @@ private fun NotesGrid(
                 onTagClick = onTagClick,
                 onResolveConflict = { onResolveConflict(note) },
                 resolvable = note.uri in resolvable,
+                onExtraCopy = { onExtraCopy(note) },
+                extraCopy = note.uri in extraCopies,
                 cardActions = cardActions,
                 onCardAction = { action -> onCardAction(note, action) },
                 archived = archived,
@@ -3317,6 +3390,8 @@ private fun NoteCard(
     onTagClick: (String) -> Unit = {},
     onResolveConflict: () -> Unit = {},
     resolvable: Boolean = false,
+    onExtraCopy: () -> Unit = {},
+    extraCopy: Boolean = false,
     cardActions: List<CardAction> = emptyList(),
     onCardAction: (CardAction) -> Unit = {},
     archived: Boolean = false,
@@ -3463,18 +3538,19 @@ private fun NoteCard(
                     if (note.filename.contains(CLOUD_CONFLICT_MARK)) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = stringResource(R.string.card_conflict_text),
+                            text = stringResource(if (extraCopy && !resolvable) R.string.card_copy_extra_text else R.string.card_conflict_text),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = fg,
                         )
-                        // Only while its note waits for a choice. In a group the other version is simply a note here; the comparison only knows the own cloud.
-                        if (resolvable) OutlinedButton(
-                            onClick = if (selectionMode) onClick else onResolveConflict,
+                        // Resolve now only while its note waits for a choice. In a group the other version is simply a note here; the comparison only knows the own cloud.
+                        // An extra copy stands for no choice any more (#175): its button asks whether to keep it as a note or to move it to the trash.
+                        if (resolvable || extraCopy) OutlinedButton(
+                            onClick = if (selectionMode) onClick else if (resolvable) onResolveConflict else onExtraCopy,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.padding(top = 4.dp).heightIn(min = 32.dp),
                         ) {
-                            Text(stringResource(R.string.card_conflict_resolve), style = MaterialTheme.typography.labelMedium, color = fg)
+                            Text(stringResource(if (resolvable) R.string.card_conflict_resolve else R.string.card_copy_extra_action), style = MaterialTheme.typography.labelMedium, color = fg)
                         }
                     }
                     if (note.snippet.isNotBlank()) {

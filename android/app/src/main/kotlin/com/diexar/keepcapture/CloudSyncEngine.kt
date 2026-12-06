@@ -156,6 +156,16 @@ object CloudSyncEngine {
     fun conflictOriginal(path: String): String? = conflictCopy.find(path)?.let { it.groupValues[1] + it.groupValues[3] }
     /** The cloud version a ".cloud-conflict" copy holds, or null for any other path. */
     fun conflictRevision(path: String): Int? = conflictCopy.find(path)?.groupValues?.get(2)?.toIntOrNull()
+    /**
+     * The conflict a ".cloud-conflict" copy stands for: its note is among [waiting], for the cloud version this copy
+     * holds. Null for any other path, and for a copy that stands for no choice (any more): an older copy of a note that
+     * waits on a newer version by now, a copy in another folder than its note, a copy of a note that waits for nothing.
+     */
+    fun conflictOf(copy: String, waiting: List<CloudSyncConflict>): CloudSyncConflict? {
+        val original = conflictOriginal(copy) ?: return null
+        val revision = conflictRevision(copy)
+        return waiting.firstOrNull { it.path == original && it.revision == revision }
+    }
 
     /**
      * The conflicts a sync left ([CloudSyncReport.waiting]) as the app kept them, for the next sync: only when this
