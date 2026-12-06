@@ -513,11 +513,24 @@ object CloudSyncManager {
     /**
      * The files changed in two places as the last sync left them, for the notes list: only while this phone syncs,
      * because a choice runs as a sync. Without that a conflict copy is a file like any other.
+     * [paused]: also while sync is paused on a paired phone. No choice can be made then, but what the last sync left
+     * still waits: such a copy is not an extra one (#175), and comes back when it is thrown away.
      */
-    fun conflicts(context: Context): List<CloudSyncConflict> {
+    fun conflicts(context: Context, paused: Boolean = false): List<CloudSyncConflict> {
         val store = CloudPreviewStore(context)
         val settings = store.settings()
-        return if (settings.optBoolean("enabled") && store.credentials() != null) storedConflicts(settings) else emptyList()
+        return if ((paused || settings.optBoolean("enabled")) && store.credentials() != null) storedConflicts(settings) else emptyList()
+    }
+
+    /**
+     * Whether what [conflicts] gives is what the folders show. False from the moment a sync starts to compare until it
+     * has saved what it left: a sync that is cut off in between (no connection, a pause, the app killed) has written its
+     * copies and saved nothing, so until the next sync ends a copy it wrote must not be taken for an extra one (#175).
+     * A phone that is not paired has no sync that could leave anything.
+     */
+    fun conflictsKnown(context: Context): Boolean {
+        val store = CloudPreviewStore(context)
+        return store.credentials() == null || !store.settings().optBoolean("conflictsUnknown")
     }
 
     /**
@@ -527,8 +540,7 @@ object CloudSyncManager {
     fun conflictOfCopy(context: Context, copy: Uri, waiting: List<CloudSyncConflict>): CloudSyncConflict? {
         if (waiting.isEmpty()) return null
         val path = CloudListLinks.cloudPath(context, copy, allowPreserved = true) ?: return null
-        val original = CloudSyncEngine.conflictOriginal(path) ?: return null
-        return waiting.firstOrNull { it.path == original && it.revision == CloudSyncEngine.conflictRevision(path) }
+        return CloudSyncEngine.conflictOf(path, waiting)
     }
 
     /**
@@ -1077,6 +1089,9 @@ object CloudSyncManager {
             }
             // A choice counts once. The second run below must not give up what a list link just wrote into a note for the
             // cloud's version again.
+            // From here the sync can write a conflict copy, and what it leaves for a choice is saved only when it ends:
+            // until then, also when it is cut off, the saved list is not what the folders show ([conflictsKnown]).
+            store.saveSettings(settings.put("conflictsUnknown", true))
             val report = engine(decisions + answered, answeredRemoved)
             mine?.took(report)
             // Live list links: what guests ticked goes into the notes and up in this same run, and the check after that
@@ -1125,6 +1140,7 @@ object CloudSyncManager {
                 keepWaiting(state, report.waiting)
                 store.saveSyncState(scope, state)
             }
+            settings.remove("conflictsUnknown")
             settings.put("lastSynced", Instant.now().toString()).put("conflicts", report.conflicts).put("conflictPaths", JSONArray(report.conflictPaths))
                 .put("conflictFiles", JSONArray(report.conflictFiles.map { JSONObject().put("path", it.path).put("revision", it.revision).put("cloudDeleted", it.cloudDeleted).put("onPhone", it.onPhone) }))
                 .put("missingFiles", missingJson(report.missing)).put("missingFolder", folderGone).put("removedFiles", missingJson(report.removed))

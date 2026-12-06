@@ -479,6 +479,17 @@ private fun checkChoices() {
     for (path in listOf(note, "notes/Plan.cloud-recovery-0123456789ab.md", "notes/Plan.cloud-conflict-rx.md", "notes/Plan.cloud-conflict-r5/x.md", "notes/Plan.cloud-conflict-r5-abc.md")) {
         check(CloudSyncEngine.conflictOriginal(path) == null) { path }
     }
+    // The choice a copy stands for (#175): the one for its note, in the cloud version this copy holds. Any other copy is
+    // an extra one: an older copy next to a newer one, a copy in another folder than its note, a copy of a note that
+    // waits for nothing.
+    val waits = listOf(CloudSyncConflict(note, 5, cloudDeleted = false, onPhone = true), CloudSyncConflict("notes/Sub/a.b.md", 12, cloudDeleted = true, onPhone = false))
+    check(CloudSyncEngine.conflictOf("notes/Plan.cloud-conflict-r5.md", waits) == waits[0])
+    check(CloudSyncEngine.conflictOf("notes/Sub/a.b.cloud-conflict-r12-3f2a1c9e-8b7d-4e6f-a5c4-1d2e3f4a5b6c.md", waits) == waits[1])
+    for (path in listOf("notes/Plan.cloud-conflict-r4.md", "notes/Plan.cloud-conflict-r50.md", "notes/Archive/Plan.cloud-conflict-r5.md", "notes/Other.cloud-conflict-r5.md",
+        "notes/Sub/a.b.cloud-conflict-r5.md", note, "notes/Plan.cloud-recovery-0123456789ab.md")) {
+        check(CloudSyncEngine.conflictOf(path, waits) == null) { path }
+    }
+    check(CloudSyncEngine.conflictOf("notes/Plan.cloud-conflict-r5.md", emptyList()) == null)
     // One copy for each cloud version. A copy that is here stays as it is, also when it changed since: no sync adds one.
     for (alone in listOf(listOf(true), listOf(false), listOf(false, false))) check(CloudSyncEngine.spareCopies(alone).isEmpty()) { alone }
     // Copies an earlier version made at every sync next to a changed one all go; without a changed one the first stays.
