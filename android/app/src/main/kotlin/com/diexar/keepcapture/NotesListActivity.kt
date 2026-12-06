@@ -3358,6 +3358,8 @@ private fun CompactNotePreview(
                 }
             }
             // Right-half cards sit under the quick-capture buttons, so their buttons go to the left edge and wrap before them.
+            // They wrap at that width in both halves: a card that is as high in either column keeps the board from
+            // shuffling its cards while it scrolls (#176).
             val screenPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
             var rightHalf by remember { mutableStateOf(false) }
             val labels = buildList {
@@ -3366,7 +3368,7 @@ private fun CompactNotePreview(
                 if (isEmpty() && chosen.hidden) add(stringResource(R.string.card_preview_open))
             }
             if (labels.isNotEmpty()) Box(Modifier.fillMaxWidth().onGloballyPositioned { rightHalf = it.boundsInRoot().center.x > screenPx / 2 }) {
-                Column(Modifier.fillMaxWidth(if (rightHalf) 0.72f else 1f),
+                Column(Modifier.fillMaxWidth(0.72f).align(if (rightHalf) Alignment.TopStart else Alignment.TopEnd),
                     horizontalAlignment = if (rightHalf) Alignment.Start else Alignment.End) {
                     for (label in labels) TextButton(onClick = onOpen) { Text(label, color = foreground) }
                 }
