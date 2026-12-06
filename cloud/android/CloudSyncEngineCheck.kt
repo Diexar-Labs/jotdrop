@@ -63,6 +63,8 @@ private class CheckLocal : CloudSyncLocal {
     // Attachments have no trash, like in CloudVaultAdapter: a version given up stays beside the file.
     val beside = mutableListOf<ByteArray>()
     var race = false
+    // What the person does on this device in the middle of a sync: it runs once, when the sync next changes a file here.
+    var meanwhile: (() -> Unit)? = null
     var reads = 0
     // Every call that can change something here: a file, a conflict copy, the trash.
     var touched = 0
@@ -72,9 +74,15 @@ private class CheckLocal : CloudSyncLocal {
     private var listedCopies = emptySet<String>()
     override fun list(): Map<String, CloudLocalFile> { listedCopies = copies.keys.toSet(); return files.mapValues { (_, bytes) -> CloudLocalFile(bytes.size.toLong(), times.getOrPut(bytes) { times.size + 1L }) } }
     override fun hasConflictCopy(path: String, revision: Int): Boolean = "$path:$revision" in listedCopies
+    // Like CloudVaultAdapter for a shared group's folder: it names no copies, so a sync leaves them where they are.
+    var group = false
+    override fun conflictCopies(): Set<String> = if (group) emptySet() else listedCopies.mapTo(mutableSetOf()) { it.substringBeforeLast(':') }
+    // The file whose copies cannot be moved now, as when the folder refuses.
+    var stuck: String? = null
     override fun read(path: String): ByteArray { reads++; return requireNotNull(files[path]) { "Expected a local file" }.copyOf() }
     override fun compareAndSet(path: String, expected: ByteArray?, replacement: ByteArray?): Boolean {
         touched++
+        meanwhile?.let { meanwhile = null; it() }
         if (race) { race = false; files[path] = "racing edit".toByteArray(); return false }
         val current = files[path]
         if ((expected == null) != (current == null) || current != null && !current.contentEquals(expected!!)) return false
@@ -87,14 +95,23 @@ private class CheckLocal : CloudSyncLocal {
         (if (path.startsWith("notes/")) trash else beside) += expected.copyOf()
         return true
     }
-    // Like CloudVaultAdapter: a copy equal to [kept] goes, a note's other copies go to the trash, an attachment's stay.
-    override fun settle(path: String, kept: ByteArray?) {
+    // Like CloudVaultAdapter: a copy equal to [kept] goes. Of a note's other copies one of each text moves to the trash
+    // and a second one with that text only goes; an attachment's stay.
+    override fun settle(path: String, kept: ByteArray?): CloudSettled {
         touched++
+        check(path != stuck) { "Local deletion failed. The copy was kept" }
+        var trashed = 0
+        var same = 0
+        var doubles = 0
+        val moved = mutableSetOf<String>()
         for (key in copies.keys.filter { it.substringBeforeLast(':') == path }) {
             val copy = copies.getValue(key)
-            if (kept != null && copy.contentEquals(kept)) copies.remove(key)
-            else if (path.startsWith("notes/")) { copies.remove(key); trash += copy }
+            if (kept != null && copy.contentEquals(kept)) { copies.remove(key); same++ }
+            else if (!path.startsWith("notes/")) continue
+            else if (moved.add(CloudSyncEngine.hash(copy))) { copies.remove(key); trash += copy; trashed++ }
+            else { copies.remove(key); doubles++ }
         }
+        return CloudSettled(trashed, same, doubles)
     }
 }
 
@@ -154,7 +171,7 @@ private class ScaleDevice(val cloud: ScaleCloud) {
         override fun conflict(path: String, remoteRevision: Int, remoteBytes: ByteArray) = set("$path.cloud-conflict-r$remoteRevision", recipeOf(remoteBytes))
         // The scale check makes no choices.
         override fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean = error("No choice is made here")
-        override fun settle(path: String, kept: ByteArray?): Unit = error("No choice is made here")
+        override fun settle(path: String, kept: ByteArray?): CloudSettled = error("No choice is made here")
     }
     fun sync(stop: () -> Unit = {}): CloudSyncReport {
         val remote = object : CloudSyncRemote {
@@ -188,7 +205,8 @@ private class ChoiceBench {
     private val phoneBase = mutableMapOf<String, CloudSyncBase>()
     private val otherBase = mutableMapOf<String, CloudSyncBase>()
     fun syncOther() = engineSync(remote, other, otherBase) {}
-    fun syncPhone(decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote) = engineSync(cloud, phone, phoneBase, decisions = decisions) {}
+    fun syncPhone(decisions: Map<String, CloudSyncDecision> = emptyMap(), cloud: CloudSyncRemote = remote, maxFileBytes: Long = CloudCrypto.MAX_FILE_BYTES.toLong()) =
+        engineSync(cloud, phone, phoneBase, maxFileBytes = maxFileBytes, decisions = decisions) {}
     private val phoneSeen = mutableMapOf<String, CloudSeenFile>()
     /**
      * The phone's sync the way the app runs it: with what it knows of each file from the sync before, so an unchanged
@@ -429,14 +447,21 @@ private fun checkChoices() {
         val found = conflict(note, "phone", "cloud")
         remote.loseWrite = true
         check(runCatching { choose(phoneWins, found) }.isFailure && copied() == listOf("cloud") && trashed().isEmpty())
-        check(syncPhone() == quiet && copied() == listOf("cloud") && String(cloud(note).bytes) == "phone")
+        check(choose(phoneWins, found) == quiet && phone.copies.isEmpty() && trashed() == listOf("cloud") && cloud(note).let { it.revision == 3 && String(it.bytes) == "phone" })
+    }
+    // The same when a sync without the choice comes first: that one finds the note in no conflict and clears the copy
+    // itself (#175, checkExtraCopies), and the choice, asked again, changes nothing.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        remote.loseWrite = true
+        check(runCatching { choose(phoneWins, found) }.isFailure && copied() == listOf("cloud") && trashed().isEmpty())
+        check(syncPhone() == quiet && phone.copies.isEmpty() && trashed() == listOf("cloud") && String(cloud(note).bytes) == "phone")
         check(choose(phoneWins, found) == quiet && phone.copies.isEmpty() && trashed() == listOf("cloud") && cloud(note).revision == 3)
     }
-    // A leftover copy of a note that is the same on both sides again: the choice only clears the copy.
+    // A note that is the same on both sides again when the choice comes: the choice only clears the copy.
     ChoiceBench().run {
         val found = conflict(note, "phone", "cloud")
         phone.files[note] = "cloud".toByteArray()
-        check(syncPhone() == quiet && copied() == listOf("cloud"))
         check(choose(phoneWins, found) == quiet && phone.copies.isEmpty() && trashed().isEmpty() && cloud(note).revision == 2)
     }
     // A choice counts for what the person saw, also where the sync alone would not ask: a change made here that has not
@@ -508,6 +533,228 @@ private fun checkChoices() {
     check(CloudSyncEngine.ownName("Plan.cloud-conflict-r5.md", 3) == "Plan (cloud version 3).md" && CloudSyncEngine.ownName("Plan.cloud-recovery-AbC_dEf-1234.md", 2) == "Plan (phone version 2).md")
     for (name in listOf("Plan.md", "Plan (cloud version).md", "cloud-conflict-r5.md", "Plan.cloud-conflict.md")) check(CloudSyncEngine.ownName(name, 1) == null) { name }
     println("Native choice checks passed: a conflict without a choice comes back, this phone's version, the cloud's version, both, a copy thrown away first, three at once either way, a note that changes while choosing stays, deletions on either side, lost answers, leftover copies, attachments, shared groups left alone")
+}
+
+/**
+ * Extra copies (issue #175). A conflict that ended without a choice on this phone (settled on another device, made the
+ * same by hand, merged after an edit here) left its copy behind, on a card that stood for no choice. Now the sync that
+ * finds a note with copies in no conflict clears them like a choice does: a copy that is the same as the note goes, any
+ * other moves to this phone's trash. Whatever the sync decided nothing about keeps its copies.
+ */
+private fun checkExtraCopies() {
+    val note = "notes/Plan.md"
+    val quiet = CloudSyncReport()
+    fun CloudSyncReport.cleared() = copies.trashed to copies.same
+
+    // a. Another device settles the note with this phone's text: the copy, the cloud's version of then, moves to the trash.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        other.files[note] = "phone".toByteArray()
+        syncOther()
+        val report = syncPhone()
+        check(report == quiet && report.cleared() == 1 to 0 && phone.copies.isEmpty() && trashed() == listOf("cloud") && text(phone, note) == "phone")
+        // That was all: the next sync finds nothing to clear.
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && trashed() == listOf("cloud"))
+    }
+    // b. The person makes the note on this phone the same as the cloud's by hand: the copy is the note itself and goes.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        phone.files[note] = "cloud".toByteArray()
+        val report = syncPhone()
+        check(report == quiet && report.cleared() == 0 to 1 && phone.copies.isEmpty() && trashed().isEmpty() && text(phone, note) == "cloud")
+    }
+    // c. The person changes another part of the note, and the next sync merges both: the copy moves to the trash.
+    ChoiceBench().run {
+        other.files[note] = "line1\nline2\nline3\n".toByteArray()
+        syncOther()
+        syncPhone()
+        other.files[note] = "line1 cloud\nline2\nline3\n".toByteArray()
+        syncOther()
+        phone.files[note] = "line1 phone\nline2\nline3\n".toByteArray()
+        check(syncPhone().let { it.conflicts == 1 && it.cleared() == 0 to 0 } && copied() == listOf("line1 cloud\nline2\nline3\n"))
+        phone.files[note] = "line1\nline2\nline3 phone\n".toByteArray()
+        val report = syncPhone()
+        check(report.conflicts == 0 && report.uploaded == 1 && report.cleared() == 1 to 0 && text(phone, note) == "line1 cloud\nline2\nline3 phone\n")
+        check(phone.copies.isEmpty() && trashed() == listOf("line1 cloud\nline2\nline3\n"))
+    }
+    // The note is gone on both sides by now: its copy moves to the trash.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        other.files.remove(note)
+        syncOther()
+        phone.files.remove(note)
+        check(syncPhone().let { it.conflicts == 0 && it.cleared() == 1 to 0 } && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+    }
+    // A copy an earlier version of the app left, next to a note that has been the same on both sides since: the first
+    // sync clears it. That costs one read of the note and one look at its copies; without copies a sync does nothing extra.
+    ChoiceBench().run {
+        other.files[note] = "text".toByteArray()
+        syncOther()
+        again()
+        again()
+        var before = work()
+        check(again() == quiet && work() == before)
+        phone.copies["$note:1"] = "an older text".toByteArray()
+        before = work()
+        check(again().let { it == quiet && it.cleared() == 1 to 0 } && work() == listOf(before[0], before[1], before[2] + 1, before[3] + 1))
+        check(phone.copies.isEmpty() && trashed() == listOf("an older text"))
+        before = work()
+        check(again().cleared() == 0 to 0 && work() == before)
+    }
+    // The note changes on the phone while the sync runs, after it was compared. A copy is "the note itself" only when
+    // that is the version the cloud has: here it is the same as the person's new text, which no cloud has yet, so it
+    // moves to the trash instead of going.
+    ChoiceBench().run {
+        val (first, later) = listOf("notes/a.md", "notes/b.md")
+        other.files[first] = "text".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.copies["$first:1"] = "edited".toByteArray()
+        other.files[later] = "new".toByteArray()
+        syncOther()
+        phone.meanwhile = { phone.files[first] = "edited".toByteArray() }
+        check(syncPhone().let { it == CloudSyncReport(downloaded = 1) && it.cleared() == 1 to 0 } && phone.copies.isEmpty() && trashed() == listOf("edited") && text(phone, first) == "edited")
+    }
+    // Copies with the same text, as an earlier version could leave one at every sync: one of them moves to the trash,
+    // the others only go, and each is counted as what became of it, so the message names what is in the trash.
+    ChoiceBench().run {
+        other.files[note] = "text".toByteArray()
+        syncOther()
+        syncPhone()
+        for (revision in 1..3) phone.copies["$note:$revision"] = "an older text".toByteArray()
+        phone.copies["$note:4"] = "another text".toByteArray()
+        phone.copies["$note:5"] = "text".toByteArray()
+        val report = syncPhone()
+        check(report == quiet && report.copies == CloudSettled(trashed = 2, same = 1, doubles = 2) && phone.copies.isEmpty() && trashed() == listOf("an older text", "another text"))
+    }
+    // Three notes at once: one settled elsewhere, one made the same by hand, one that still waits and keeps its copy.
+    ChoiceBench().run {
+        val (a, b, c) = listOf("notes/a.md", "notes/b.md", "notes/c.md")
+        for (path in listOf(a, b, c)) conflict(path, "phone $path", "cloud $path")
+        other.files[a] = "phone $a".toByteArray()
+        syncOther()
+        phone.files[b] = "cloud $b".toByteArray()
+        val report = syncPhone()
+        check(report.conflictPaths == listOf(c) && report.cleared() == 1 to 1 && copied() == listOf("cloud $c") && trashed() == listOf("cloud $a"))
+    }
+    // A choice clears the copy itself, as before; that one is not an extra copy the sync cleared.
+    ChoiceBench().run {
+        val found = conflict(note, "phone", "cloud")
+        check(choose(CloudSyncChoice.PHONE, found).cleared() == 0 to 0 && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+    }
+
+    // What stays. 1. A note that is still in conflict keeps its copies, also the older one when the cloud has a newer
+    // version by now. When that conflict ends, both go.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        check(syncPhone().let { it.conflicts == 1 && it.cleared() == 0 to 0 } && copied() == listOf("cloud") && trashed().isEmpty())
+        other.files[note] = "cloud again".toByteArray()
+        syncOther()
+        check(syncPhone().let { it.conflicts == 1 && it.cleared() == 0 to 0 } && copied() == listOf("cloud", "cloud again") && trashed().isEmpty())
+        other.files[note] = "phone".toByteArray()
+        syncOther()
+        check(syncPhone().let { it == quiet && it.cleared() == 2 to 0 } && phone.copies.isEmpty() && trashed() == listOf("cloud", "cloud again"))
+    }
+    // 2. A note the sync could decide nothing about. It is over the maximum per file now, so the sync leaves it alone.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        phone.files[note] = "cloud".toByteArray()
+        check(syncPhone(maxFileBytes = 3).let { it.skipped == listOf(note) && it.cleared() == 0 to 0 } && copied() == listOf("cloud") && trashed().isEmpty())
+    }
+    // The newest version in the cloud does not open. A change made here goes on top, which repairs the note; only the
+    // sync after that, which can compare the note again, clears the copy.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        val unreadable = object : CloudSyncRemote by remote {
+            override fun list() = remote.list().map { if (it.path == note) CloudSyncEntry(it.path, it.revision, it.deleted, it.hash, bad = true, bytes = it.bytes) else it }
+        }
+        check(syncPhone(cloud = unreadable).let { it.conflicts == 0 && it.uploaded == 1 && it.cleared() == 0 to 0 } && copied() == listOf("cloud") && trashed().isEmpty())
+        check(syncPhone().let { it == quiet && it.cleared() == 1 to 0 } && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+    }
+    // It waits for the person's answer about many notes that are gone from this phone (design A10), or the other way
+    // about many notes deleted in the cloud: the copy waits with its note.
+    val many = (10..21).map { "notes/n$it.md" }
+    ChoiceBench().run {
+        for (path in many) other.files[path] = "text $path".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.copies["${many[0]}:1"] = "an older text".toByteArray()
+        phone.files.clear()
+        check(syncPhone().let { it.missing.size == 12 && it.deleted == 0 && it.cleared() == 0 to 0 } && copied() == listOf("an older text") && trashed().isEmpty())
+    }
+    ChoiceBench().run {
+        for (path in many) other.files[path] = "text $path".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.copies["${many[0]}:1"] = "an older text".toByteArray()
+        for (path in many) remote.delete(path, 1)
+        check(syncPhone().let { it.removed.size == 12 && it.deleted == 0 && it.cleared() == 0 to 0 } && copied() == listOf("an older text") && trashed().isEmpty() && phone.files.size == 12)
+    }
+    // 4. The sync knows no note where the copy belongs, on this phone or in the cloud: a copy the person moved, to the
+    // archive for one. It stays, with the way out on its own card.
+    ChoiceBench().run {
+        other.files[note] = "text".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.copies["notes/Archive/Plan.md:2"] = "cloud".toByteArray()
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && copied() == listOf("cloud") && trashed().isEmpty())
+    }
+    // 5. In the trash nothing is cleared, whatever is in a copy there: it was thrown away with its note, or by a choice.
+    ChoiceBench().run {
+        val thrown = "notes/Trash/Plan.md"
+        phone.files[thrown] = "text".toByteArray()
+        phone.copies["$thrown:2"] = "text".toByteArray()
+        phone.copies["$thrown:3"] = "another text".toByteArray()
+        check(syncPhone().let { it == CloudSyncReport(uploaded = 1) && it.cleared() == 0 to 0 } && phone.copies.size == 2 && trashed().isEmpty())
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && phone.copies.size == 2 && trashed().isEmpty())
+    }
+    // 7. A shared group's copies stay. The sync of the own notes does not look at a group's folder, and the group's own
+    // sync is told of no copies: the trash they would move to is one the app does not show.
+    ChoiceBench().run {
+        val shared = "notes/Shared/3f2a1c9e-8b7d-4e6f-a5c4-1d2e3f4a5b6c/List.md"
+        phone.files[shared] = "list".toByteArray()
+        phone.copies["$shared:2"] = "list".toByteArray()
+        phone.copies["$shared:3"] = "from the group".toByteArray()
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && phone.copies.size == 2 && trashed().isEmpty())
+    }
+    ChoiceBench().run {
+        phone.group = true
+        conflict(note, "phone", "cloud")
+        other.files[note] = "phone".toByteArray()
+        syncOther()
+        val touched = phone.touched
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && copied() == listOf("cloud") && trashed().isEmpty() && phone.touched == touched)
+    }
+    // An attachment has no trash and no card: its copies are left as they are, as before.
+    ChoiceBench().run {
+        val drawing = "attachments/drawing.png"
+        other.files[drawing] = "lines".toByteArray()
+        syncOther()
+        syncPhone()
+        phone.copies["$drawing:1"] = "lines".toByteArray()
+        val touched = phone.touched
+        check(syncPhone().let { it == quiet && it.cleared() == 0 to 0 } && phone.copies.size == 1 && phone.touched == touched)
+    }
+    // A copy that cannot be moved now, because the folder refuses, stays as it is and does not stop the sync: the rest
+    // syncs, and the next sync tries the copy again.
+    ChoiceBench().run {
+        conflict(note, "phone", "cloud")
+        other.files[note] = "phone".toByteArray()
+        other.files["notes/New.md"] = "new".toByteArray()
+        syncOther()
+        phone.stuck = note
+        check(syncPhone().let { it == CloudSyncReport(downloaded = 1) && it.cleared() == 0 to 0 && it.copiesStuck == 1 } && copied() == listOf("cloud") && trashed().isEmpty() && text(phone, "notes/New.md") == "new")
+        phone.stuck = null
+        check(syncPhone().let { it == quiet && it.cleared() == 1 to 0 && it.copiesStuck == 0 } && phone.copies.isEmpty() && trashed() == listOf("cloud"))
+    }
+
+    // What the sync message says about it; nothing when nothing was cleared.
+    check(CloudSyncEngine.copiesSaid(CloudSettled()) == null)
+    check(CloudSyncEngine.copiesSaid(CloudSettled(trashed = 1)) == "Moved 1 extra copy to Trash." && CloudSyncEngine.copiesSaid(CloudSettled(trashed = 3)) == "Moved 3 extra copies to Trash.")
+    check(CloudSyncEngine.copiesSaid(CloudSettled(same = 1)) == "Removed 1 extra copy that was the same as its note." && CloudSyncEngine.copiesSaid(CloudSettled(same = 2)) == "Removed 2 extra copies that were the same as their notes.")
+    check(CloudSyncEngine.copiesSaid(CloudSettled(trashed = 1, doubles = 1)) == "Moved 1 extra copy to Trash. Removed 1 extra copy that was the same as one in Trash.")
+    check(CloudSyncEngine.copiesSaid(CloudSettled(trashed = 2, same = 1, doubles = 3)) == "Moved 2 extra copies to Trash. Removed 3 extra copies that were the same as one in Trash. Removed 1 extra copy that was the same as its note.")
+    println("Native extra-copy checks passed: a conflict that ended without a choice (settled elsewhere, made the same by hand, merged, the note gone on both sides) and a copy left by an earlier version lose their copies at the next sync, to the trash or gone when the copy is the note itself; a note still in conflict, too big, with a newest version that does not open or waiting for an answer keeps them, and so do a moved copy, the trash, a shared group and an attachment; a copy that cannot be moved does not stop the sync")
 }
 
 /**
@@ -1177,12 +1424,13 @@ private fun checkBrake() {
     BrakeBench(twenty).run {
         remove(gone)
         val missing = sync().missing
-        // A copy left over from another note's conflict: an answer about these notes is not about that one.
+        // A copy left over from another note's conflict: an answer about these notes is not about that one. The sync
+        // itself clears it, as the extra copy of a note in no conflict that it is (#175), and counts it as that.
         phone.copies["${twenty[19]}:7"] = "another note's copy".toByteArray()
-        check(answer(missing, restore = true).isJust(CloudSyncReport(downloaded = 15)))
+        check(answer(missing, restore = true).let { it.isJust(CloudSyncReport(downloaded = 15)) && it.copies == CloudSettled(trashed = 1) })
         check(phone.files.keys.sorted() == twenty && text(phone, gone[3]) == "Text of ${gone[3]}")
         check(remote.files.values.all { it.revision == 1 && !it.deleted }) { "Nothing changed in the cloud" }
-        check(phone.copies.keys == setOf("${twenty[19]}:7") && phone.trash.isEmpty() && sync().isJust())
+        check(phone.copies.isEmpty() && phone.trash.map { String(it) } == listOf("another note's copy") && sync().isJust())
     }
     BrakeBench(twenty).run {
         syncOther()
@@ -1190,8 +1438,8 @@ private fun checkBrake() {
         val missing = sync().missing
         check(missing == asked(gone))
         phone.copies["${twenty[19]}:7"] = "another note's copy".toByteArray()
-        check(answer(missing, restore = false).isJust(CloudSyncReport(deleted = 15)) && cloudPaths() == twenty.drop(15))
-        check(phone.copies.keys == setOf("${twenty[19]}:7") && phone.trash.isEmpty() && sync().isJust())
+        check(answer(missing, restore = false).let { it.isJust(CloudSyncReport(deleted = 15)) && it.copies == CloudSettled(trashed = 1) } && cloudPaths() == twenty.drop(15))
+        check(phone.copies.isEmpty() && phone.trash.map { String(it) } == listOf("another note's copy") && sync().isJust())
         // The other device still has them: there the same brake asks the other way, and "remove them here too" follows.
         val removed = syncOther().removed
         check(removed == asked(gone, 2) && other.files.keys.sorted() == twenty)
@@ -2590,6 +2838,7 @@ private fun checks() {
     checkMerge()
     checkUndoMove()
     checkChoices()
+    checkExtraCopies()
     checkWaiting()
     checkBrake()
     checkBrakeThere()

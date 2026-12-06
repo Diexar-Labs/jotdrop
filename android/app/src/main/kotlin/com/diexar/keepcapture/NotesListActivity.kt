@@ -1836,7 +1836,8 @@ private fun NotesListScreen(
                 // A sync that runs now is waited for, and none starts until this is done: what it leaves for a choice is saved when it ends.
                 val result = CloudSyncManager.exclusive {
                     // What waits may have changed since the question was put: then the card's own button comes first.
-                    if (copy.uri !in (readExtraCopies() ?: extraCopies)) null
+                    // The sync that was waited for may also have cleared this copy itself: then there is nothing left to do.
+                    if (copy.uri !in (readExtraCopies() ?: extraCopies) || androidx.documentfile.provider.DocumentFile.fromSingleUri(context, copy.uri)?.exists() != true) null
                     else Storage.noteWriteMutex.withLock { if (keep) Storage.keepCopyAsNote(context, copy.uri) else Storage.trashNote(context, copy.uri) }
                 }
                 if (result == null) {

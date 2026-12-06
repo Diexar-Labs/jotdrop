@@ -69,6 +69,20 @@ data class CloudSyncReport(var uploaded: Int = 0, var downloaded: Int = 0, var d
      * They stay on this device. Nothing is saved about them either. Not part of comparing reports.
      */
     val removed: MutableList<CloudSyncMissing> = mutableListOf()
+    /**
+     * The extra copies this sync cleared away (#175): conflict copies of notes that are in no conflict any more. The
+     * copies a choice settles are not counted: the person asked for that. [copiesStuck]: the notes whose copies could
+     * not be cleared now and stay as they are. Not part of comparing reports.
+     */
+    var copies: CloudSettled = CloudSettled()
+    var copiesStuck: Int = 0
+}
+/**
+ * What [CloudSyncLocal.settle] did with a file's conflict copies: [trashed] moved to the trash, [same] were the file
+ * itself and went, [doubles] had the same text as an earlier copy and went too.
+ */
+data class CloudSettled(val trashed: Int = 0, val same: Int = 0, val doubles: Int = 0) {
+    operator fun plus(other: CloudSettled): CloudSettled = CloudSettled(trashed + other.trashed, same + other.same, doubles + other.doubles)
 }
 /** A local file without reading it. */
 data class CloudLocalFile(val size: Long, val modified: Long)
@@ -102,13 +116,18 @@ interface CloudSyncLocal {
      * conflict that waits unchanged [conflict] would write nothing then, so the sync does not call it.
      */
     fun hasConflictCopy(path: String, revision: Int): Boolean = false
+    /**
+     * The files that had a conflict copy beside them when [list] last looked, by their own path: the ones a sync may
+     * clear the copies of once their conflict is over (#175). None from a device that keeps its copies where they are.
+     */
+    fun conflictCopies(): Set<String> = emptySet()
     /** [compareAndSet] for a version the person chose to give up. No cloud has it, so it stays on this device, out of the notes: in the trash. */
     fun discard(path: String, expected: ByteArray, replacement: ByteArray?): Boolean
     /**
      * The conflict on this file is settled: its conflict copies leave the notes. A copy equal to [kept] is a note
-     * here already and goes; any other moves to this device's trash.
+     * here already and goes; any other moves to this device's trash. Gives how many went each way.
      */
-    fun settle(path: String, kept: ByteArray?)
+    fun settle(path: String, kept: ByteArray?): CloudSettled
 }
 
 /**
@@ -198,6 +217,17 @@ object CloudSyncEngine {
     fun spareCopies(same: List<Boolean>): List<Int> = same.indices.filter { same[it] }.let { if (it.size < same.size) it else it.drop(1) }
 
     /**
+     * What the sync message says about the extra copies a sync cleared away ([CloudSyncReport.copies]), so that no card
+     * leaves the notes list without a word, and the number it names for the trash is the number that is there. Null
+     * when there were none.
+     */
+    fun copiesSaid(cleared: CloudSettled): String? = listOfNotNull(
+        cleared.trashed.takeIf { it > 0 }?.let { if (it == 1) "Moved 1 extra copy to Trash." else "Moved $it extra copies to Trash." },
+        cleared.doubles.takeIf { it > 0 }?.let { if (it == 1) "Removed 1 extra copy that was the same as one in Trash." else "Removed $it extra copies that were the same as one in Trash." },
+        cleared.same.takeIf { it > 0 }?.let { if (it == 1) "Removed 1 extra copy that was the same as its note." else "Removed $it extra copies that were the same as their notes." },
+    ).takeIf { it.isNotEmpty() }?.joinToString(" ")
+
+    /**
      * "Keep both": the name for the cloud's version as a note of its own. "Plan.md" gives "Plan (cloud version).md", then
      * "Plan (cloud version 2).md". [phone]: the same for a version this phone gave up, "Plan (phone version).md".
      */
@@ -266,6 +296,9 @@ object CloudSyncEngine {
      * gone, the file is compared as always. A choice comes first. One thing is not looked at again while a conflict
      * waits: whether the cloud can now give the version both last shared when it could not before (a plan with more
      * history). That note waits until something changes or the person chooses.
+     *
+     * Android only as well: a sync that ends clears the conflict copies of notes that are in no conflict any more
+     * ([CloudSyncLocal.conflictCopies], #175), and says how many in [CloudSyncReport.copies].
      */
     fun sync(remote: CloudSyncRemote, local: CloudSyncLocal, tracked: MutableMap<String, CloudSyncBase>, checkActive: () -> Unit = {},
         seen: MutableMap<String, CloudSeenFile> = mutableMapOf(), progress: (Int, Int) -> Unit = { _, _ -> },
@@ -551,6 +584,24 @@ object CloudSyncEngine {
             }
             // A file the person chose for that is in no conflict now, whatever settled it, leaves no copy behind.
             for (name in choices.keys) if (name !in settled && name !in result.conflictPaths && name !in result.skipped) settle(name, null)
+            // Extra copies (#175). A conflict that ended without a choice on this device (settled on another device,
+            // made the same by hand, merged after a change here) left its copy behind, on a card that stands for no
+            // choice. So a note with copies that this sync compared and that is in no conflict now loses them like
+            // after a choice: a copy that is the note itself goes, any other moves to this device's trash. They stay
+            // where the sync decided nothing about the note (too big, a newest version that does not open, waiting for
+            // an answer), where it knows no note at all, also no deleted one in the cloud (a copy that was moved, to
+            // the archive for one) and in the trash. A copy that cannot be moved now stays too, with the way out on
+            // its own card: clearing up never stops a sync.
+            val undecided = result.skipped.toSet() + result.conflictPaths + result.missing.map { it.path } + result.removed.map { it.path }
+            for (name in local.conflictCopies()) {
+                if (!name.startsWith("notes/") || name.startsWith(TRASH) || name in settled || name in undecided) continue
+                if (name !in files && name !in clouds || clouds[name]?.bad == true) continue
+                checkActive()
+                // The note itself is the version the cloud has: a copy of what was changed here since moves to the trash like any other.
+                val base = next[name]
+                val kept = if (base != null && !base.deleted) runCatching { local.read(name) }.getOrNull()?.takeIf { hash(it) == base.hash } else null
+                result.copies += try { local.settle(name, kept) } catch (_: Exception) { result.copiesStuck++; continue }
+            }
             progress(names.size, names.size)
         } catch (error: Throwable) {
             // Keep what was done; the error that stopped the sync is the one to report.
