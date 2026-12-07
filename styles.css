@@ -2276,11 +2276,19 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   transition: translate 0.15s ease;
   pointer-events: none;
 }
-/* Under the pointer the paper stays askew and lifts onto the hard amber shadow of design A (Eric's choice C, 27 Oct). */
-.jotdrop-card:is(:hover, :has(:focus-visible)) :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
+/* Under the pointer the paper stays askew and lifts onto the hard amber shadow of design A (Eric's choice C, 27 Oct).
+   Only with a mouse: a phone keeps :hover on the card it last touched, and straight cards already work that way
+   (Diexar-Labs/joplin-plugin-jotdrop#48, as in the web app). Keyboard focus lifts the card everywhere. */
+@media (hover: hover) {
+  .jotdrop-card:hover :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
+    translate: -2px -2px;
+  }
+  .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
+}
+.jotdrop-card:has(:focus-visible) :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
   translate: -2px -2px;
 }
-.jotdrop-card:is(:hover, :has(:focus-visible)) .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
+.jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
 /* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
    square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
 .jotdrop-card-paper::after {

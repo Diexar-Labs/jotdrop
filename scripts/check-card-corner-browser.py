@@ -125,6 +125,44 @@ with sync_playwright() as p:
             results[theme + " straight"] = seen["under"]
             page.close()
 
+        # A touch screen (Diexar-Labs/joplin-plugin-jotdrop#48, mrjo118 on 7 Dec; Eric: every app reacts the same way, only the
+        # look may differ): a phone keeps :hover on the card it last touched, so the hover look is for a mouse only, for playful
+        # and straight cards alike, as in the web app. A tap, and :hover forced on the card through the DevTools protocol, leave
+        # the card as it was at rest; keyboard focus inside the card still shows the hover look.
+        for look in ("playful", "straight"):
+            context = browser.new_context(viewport={"width": 393, "height": 700}, has_touch=True, is_mobile=True)
+            page = context.new_page()
+            page.set_content('<style>body{margin:0;padding:40px;font:16px Arial;' + THEMES["light"] + '}.jotdrop-card{width:260px}</style><style>' + css + '</style>'
+                             '<main class="jotdrop-view"><div class="jotdrop-grid' + (' is-straight' if look == "straight" else '') + '"><div class="jotdrop-card is-pinned" style="--jotdrop-tilt: 1.2deg">'
+                             '<span class="jotdrop-card-paper"></span><span class="jotdrop-card-tape"></span><button class="jotdrop-card-quick-pin is-active">P</button>'
+                             '<div class="jotdrop-card-title">Groceries</div><p>Milk and bread</p></div></div></main>')
+            assert page.evaluate("matchMedia('(hover: none)').matches"), "the test screen has no hover, like a phone"
+            card = page.locator(".jotdrop-card")
+            rest = card.evaluate(STYLE)
+            # Keyboard first: after a tap on the title, Tab would start after it, where nothing can take the focus.
+            page.keyboard.press("Tab")
+            page.wait_for_timeout(400)
+            focused = card.evaluate(STYLE)
+            if look == "playful":
+                assert focused["translate"] == "-2px -2px" and "244, 196, 88" in focused["filter"], (look, "keyboard focus lifts the card", focused)
+            else:
+                assert focused["translate"] == "none" and focused["filter"] == GREY, (look, "keyboard focus shows the grey shadow", focused)
+            page.evaluate("document.activeElement.blur()")
+            card.locator(".jotdrop-card-title").tap()
+            page.wait_for_timeout(400)
+            tapped = card.evaluate(STYLE)
+            cdp = context.new_cdp_session(page)
+            cdp.send("DOM.enable")
+            cdp.send("CSS.enable")
+            node = cdp.send("DOM.querySelector", {"nodeId": cdp.send("DOM.getDocument")["root"]["nodeId"], "selector": ".jotdrop-card"})["nodeId"]
+            cdp.send("CSS.forcePseudoState", {"nodeId": node, "forcedPseudoClasses": ["hover"]})
+            page.wait_for_timeout(400)
+            hovered = card.evaluate(STYLE)
+            for name, seen in (("a tap", tapped), ("a :hover that stays", hovered)):
+                assert seen["translate"] == rest["translate"] == "none" and seen["filter"] == rest["filter"], (look, name, rest, seen)
+            results["touch " + look] = {"rest": rest["filter"], "hover": hovered["filter"], "focus": focused["filter"]}
+            context.close()
+
         # Less motion: the shadow comes and goes at once.
         page = browser.new_page(viewport={"width": 900, "height": 600}, reduced_motion="reduce")
         page.set_content('<style>body{' + THEMES["light"] + '}</style><style>' + css + '</style><main class="jotdrop-view"><div class="jotdrop-card"><span class="jotdrop-card-paper"></span></div></main>')
@@ -133,4 +171,4 @@ with sync_playwright() as p:
     finally:
         browser.close()
 print(results)
-print("PASS card corner (#109)")
+print("PASS card corner (#109), straight cards and touch (joplin-plugin-jotdrop#48)")
