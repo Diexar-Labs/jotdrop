@@ -1072,6 +1072,7 @@ private fun NotesListScreen(
     val context = LocalContext.current
     val isPlayInstall = remember(context) { UpdateChecker.isPlayInstall(context) }
     var oneColumn by remember { mutableStateOf(Storage.getOneColumn(context)) }
+    var straightCards by remember { mutableStateOf(Storage.getStraightCards(context)) }
     val openTesterLink: (String) -> Unit = { url ->
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1545,6 +1546,22 @@ private fun NotesListScreen(
                                         },
                                     )
                                 }
+                                // Straight cards (#48): no tilt, no folded corner, no tape. A check mark when it is on.
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.view_straight_cards)) },
+                                    leadingIcon = {
+                                        if (straightCards) {
+                                            Icon(Icons.Filled.Check, contentDescription = null)
+                                        } else {
+                                            Spacer(Modifier.size(24.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        straightCards = !straightCards
+                                        Storage.saveStraightCards(context, straightCards)
+                                    },
+                                )
                                 // Find duplicates (Ask JotDrop v2, part E): on this phone, without AI, also when the AI is off.
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.dup_title)) },
@@ -1793,6 +1810,7 @@ private fun NotesListScreen(
                                         selectedUris = selectedNoteUris,
                                         manualMode = sortMode == NoteSortMode.MANUAL && folder != NoteFolder.TRASH,
                                         oneColumn = oneColumn,
+                                        straightCards = straightCards,
                                         onCardClick = onCardClick,
                                         onCardLongClick = onCardLongClick,
                                         onTogglePin = onTogglePin,
@@ -2280,6 +2298,7 @@ private fun NotesGrid(
     selectedUris: Set<Uri>,
     manualMode: Boolean,
     oneColumn: Boolean,
+    straightCards: Boolean,
     onCardClick: (NoteSummary) -> Unit,
     onCardLongClick: (NoteSummary) -> Unit,
     onTogglePin: (NoteSummary) -> Unit,
@@ -2501,6 +2520,7 @@ private fun NotesGrid(
                     cardActions = cardActions,
                     onCardAction = { action -> onCardAction(note, action) },
                     archived = archived,
+                    straight = straightCards,
                     droppedAt = droppedAt[noteKey(note)],
                     sealedAt = sealedAt[noteKey(note)],
                 )
@@ -2537,6 +2557,7 @@ private fun NotesGrid(
                 cardActions = cardActions,
                 onCardAction = { action -> onCardAction(note, action) },
                 archived = archived,
+                straight = straightCards,
                 droppedAt = droppedAt[noteKey(note)],
                 sealedAt = sealedAt[noteKey(note)],
             )
@@ -2554,6 +2575,7 @@ private fun NotesGrid(
             onChecklistClick = {},
             onUrlClick = {},
             archived = archived,
+            straight = straightCards,
             isDragging = true,
             dragPreview = true,
             modifier = Modifier
@@ -3400,6 +3422,7 @@ private fun NoteCard(
     cardActions: List<CardAction> = emptyList(),
     onCardAction: (CardAction) -> Unit = {},
     archived: Boolean = false,
+    straight: Boolean = false,
     isDragging: Boolean = false,
     isDragPlaceholder: Boolean = false,
     isDropTarget: Boolean = false,
@@ -3417,8 +3440,8 @@ private fun NoteCard(
     val primaryColor = MaterialTheme.colorScheme.primary
     val edgeColor = if (isSelected || isDropTarget) primaryColor else fg.copy(alpha = 0.08f)
     val edgeWidth = with(LocalDensity.current) { (if (isSelected || isDropTarget) 2.dp else 0.7.dp).toPx() }
-    // Playful details (design A): only the paper is askew, so the text on it stays sharp.
-    val tilt = remember(note.filename) { tiltFor(note.filename) }
+    // Playful details (design A): only the paper is askew, so the text on it stays sharp. Straight cards (#48) are not.
+    val tilt = remember(note.filename, straight) { if (straight) 0f else tiltFor(note.filename) }
     val fold = remember(bg, fg) { lerp(bg, fg, 0.22f) }
     // A pin pressed here wiggles, and pinning sticks the tape on.
     val pinHolder = remember { arrayOfNulls<Boolean>(1) }
@@ -3467,18 +3490,18 @@ private fun NoteCard(
         modifier = modifier
             // An archived card is paler, like on the website and in Obsidian.
             .then(if (archived) Modifier.alpha(0.7f) else Modifier)
-            .then(if (isDragging) Modifier.shadow(10.dp, PaperShape, clip = false) else Modifier)
+            .then(if (isDragging) Modifier.shadow(10.dp, if (straight) CARD_SHAPE else PaperShape, clip = false) else Modifier)
             .graphicsLayer {
                 val p = drop?.value ?: return@graphicsLayer
                 translationY = -44.dp.toPx() * (1f - p)
                 alpha = (p / 0.4f).coerceAtMost(1f)
                 rotationZ = -3f * (1f - p)
             }
-            .drawBehind { drawPaper(brush, edgeColor, edgeWidth, fold, tilt, highlight = isSelected || isDropTarget) }
-            // Tape lies on top of the card, a photo included (Eric, 27 Oct).
+            .drawBehind { drawPaper(brush, edgeColor, edgeWidth, fold, tilt, highlight = isSelected || isDropTarget, straight = straight) }
+            // Tape lies on top of the card, a photo included (Eric, 27 Oct). A straight card has none: its pin button shows it.
             .drawWithContent {
                 drawContent()
-                if (note.meta.pinned) drawTape(tilt, pinMoment?.let { (it.value * PIN_MS / 280f).coerceAtMost(1f) } ?: 1f)
+                if (note.meta.pinned && !straight) drawTape(tilt, pinMoment?.let { (it.value * PIN_MS / 280f).coerceAtMost(1f) } ?: 1f)
             }
             .clip(CARD_SHAPE)
             .then(gestureModifier)

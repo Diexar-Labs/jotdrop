@@ -55,6 +55,7 @@ object Storage {
     private const val KEY_MOVE_CHECKED = "move_checked"
     private const val KEY_SORT_MODE = "sort_mode"
     private const val KEY_ONE_COLUMN = "one_column_cards"
+    private const val KEY_STRAIGHT_CARDS = "straight_cards"
     private const val KEY_THEME = "app_theme"
     private const val KEY_TUTORIAL_PENDING = "first_run_tutorial_pending"
     private const val KEY_CLOUD_CHOICE_PENDING = "first_run_cloud_choice_pending"
@@ -236,6 +237,17 @@ object Storage {
         PreferenceManager.getDefaultSharedPreferences(context)
             .edit()
             .putBoolean(KEY_ONE_COLUMN, oneColumn)
+            .apply()
+    }
+
+    // Straight cards: no tilt, no folded corner and no tape (a choice per device, joplin-plugin-jotdrop #48). Off by default.
+    fun getStraightCards(context: Context): Boolean =
+        PreferenceManager.getDefaultSharedPreferences(context).getBoolean(KEY_STRAIGHT_CARDS, false)
+
+    fun saveStraightCards(context: Context, straight: Boolean) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit()
+            .putBoolean(KEY_STRAIGHT_CARDS, straight)
             .apply()
     }
 
