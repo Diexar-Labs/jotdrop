@@ -79,6 +79,52 @@ with sync_playwright() as p:
             results[theme] = {name: value["cut"] for name, value in (("rest", rest), ("lifted", lifted), ("leaving", leaving), ("entering", entering))}
             page.close()
 
+        # Straight cards (Diexar-Labs/joplin-plugin-jotdrop#48), in light and dark: on a board with the setting on, a pinned card
+        # with its own tilt lies straight, without the folded corner, the flap or the tape, and keeps its pushpin. Under the
+        # pointer it stays put on a soft grey shadow, not the amber one. The tilt is left on, so a missing rule shows; with the
+        # setting off again the card is playful again.
+        STYLE = """(card) => { const paper = card.querySelector('.jotdrop-card-paper'), tape = card.querySelector('.jotdrop-card-tape'), s = getComputedStyle(paper);
+          return { rotate: s.rotate, translate: s.translate, filter: s.filter, tapeRotate: getComputedStyle(tape).rotate,
+            corner: getComputedStyle(paper, '::before').clipPath, flap: getComputedStyle(paper, '::after').content,
+            tape: getComputedStyle(tape, '::before').content, pin: getComputedStyle(card.querySelector('.jotdrop-card-quick-pin')).opacity }; }"""
+        GREY = "drop-shadow(rgba(0, 0, 0, 0.3) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.15) 0px 2px 6px)"
+        for theme, variables in THEMES.items():
+            page = browser.new_page(viewport={"width": 900, "height": 600})
+            page.set_content('<style>body{margin:0;padding:40px;font:16px Arial;background:rgb(255,0,255);color:var(--text-normal);' + variables + '}.jotdrop-card{width:260px}</style><style>' + css + '</style>'
+                             '<main class="jotdrop-view"><div class="jotdrop-grid is-straight"><div class="jotdrop-card is-pinned" style="--jotdrop-tilt: 1.2deg">'
+                             '<span class="jotdrop-card-paper"></span><span class="jotdrop-card-tape"></span><button class="jotdrop-card-quick-pin is-active">P</button>'
+                             '<div class="jotdrop-card-title">Groceries</div><p>Milk and bread</p></div></div></main>')
+            card = page.locator(".jotdrop-card")
+            paper = page.locator(".jotdrop-card-paper")
+
+            def pixels():
+                left, right, bottom = paper.evaluate("(e) => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.bottom]; }")
+                shot = Image.open(io.BytesIO(page.screenshot())).convert("RGB")
+                return {"right": shot.getpixel((round(right) - 5, round(bottom) - 5)), "left": shot.getpixel((round(left) + 5, round(bottom) - 5)),
+                        "under": shot.getpixel((round((left + right) / 2), round(bottom) + 2))}
+
+            page.mouse.move(890, 590)
+            page.wait_for_timeout(400)
+            rest = card.evaluate(STYLE)
+            assert rest["rotate"] == "none" and rest["tapeRotate"] == "none" and rest["corner"] == "none", (theme, rest)
+            assert rest["flap"] == "none" and rest["tape"] == "none" and rest["pin"] == "1", (theme, rest)
+            seen = pixels()
+            assert distance(seen["right"], MAGENTA) > 60 and distance(seen["right"], seen["left"]) <= 6, (theme, "the corner is closed and round", seen)
+            card.hover()
+            page.wait_for_timeout(400)
+            lifted = card.evaluate(STYLE)
+            assert lifted["rotate"] == "none" and lifted["translate"] == "none" and lifted["filter"] == GREY, (theme, lifted)
+            seen = pixels()
+            assert distance(seen["under"], (244, 196, 88)) > 60 and distance(seen["under"], MAGENTA) > 6, (theme, "a grey shadow, not amber", seen)
+            assert distance(seen["right"], seen["left"]) <= 6, (theme, "the corner stays closed under the pointer", seen)
+            page.mouse.move(890, 590)
+            page.locator(".jotdrop-grid").evaluate("(e) => e.classList.remove('is-straight')")
+            page.wait_for_timeout(400)
+            back = card.evaluate(STYLE)
+            assert back["rotate"] == "1.2deg" and back["corner"] != "none" and back["flap"] == '""' and back["tape"] == '""', (theme, back)
+            results[theme + " straight"] = seen["under"]
+            page.close()
+
         # Less motion: the shadow comes and goes at once.
         page = browser.new_page(viewport={"width": 900, "height": 600}, reduced_motion="reduce")
         page.set_content('<style>body{' + THEMES["light"] + '}</style><style>' + css + '</style><main class="jotdrop-view"><div class="jotdrop-card"><span class="jotdrop-card-paper"></span></div></main>')
