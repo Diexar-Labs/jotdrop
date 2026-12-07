@@ -151,5 +151,13 @@
   },
   "dependencies": {
     "tesseract.js-core": "7.0.0"
+  },
+  "overrides": {
+    "@microsoft/eslint-plugin-sdl": {
+      "eslint-plugin-n": "17.24.0"
+    },
+    "obsidian": {
+      "moment": "2.31.0"
+    }
   }
 }
