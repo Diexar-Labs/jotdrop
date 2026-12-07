@@ -33,7 +33,7 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 h3 { font-size: 1.05rem; }
 .appearance { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .65rem; padding: .6rem 1rem; }
 .appearance label { margin: 0; font-size: .85rem; }
-.appearance #move-checked { padding: .45rem .8rem; font-size: .85rem; }
+.appearance :is(#move-checked, #straight-cards) { padding: .45rem .8rem; font-size: .85rem; }
 /* Account actions sit top right, like the account menu in Keep, so they are always in view. */
 .account-actions { display: flex; gap: .5rem; margin-right: 1rem; }
 .account-actions button { padding: .45rem .8rem; font-size: .85rem; }
@@ -441,6 +441,18 @@ dialog { overscroll-behavior: contain; }
 .note-card.is-pinned .card-tape::before { content: ""; position: absolute; top: -9px; left: 50%; width: 78px; height: 20px; translate: -50% 0; rotate: -4deg;
   background: color-mix(in srgb, var(--amber) 62%, transparent);
   clip-path: polygon(0 0, 100% 0, 94% 50%, 100% 100%, 0 100%, 6% 50%); }
+/* Straight cards (Diexar-Labs/joplin-plugin-jotdrop#48), per device and off by default: no tilt, no folded corner, no flap and
+   no tape. A pinned card keeps its pushpin, the colours stay. Under the pointer the card stays put and gets a soft grey shadow,
+   as in Keep; only with a mouse, so it does not stay behind after a tap on a phone. Keyboard focus shows it everywhere. */
+:root[data-cards="straight"] :is(.card-paper, .card-tape, .note-card > img.card-cover) { rotate: none; }
+:root[data-cards="straight"] .card-paper::before,
+:root[data-cards="straight"] .note-card.is-selected::before { clip-path: none; }
+:root[data-cards="straight"] .card-paper::after,
+:root[data-cards="straight"] .note-card.is-pinned .card-tape::before { content: none; }
+:root[data-cards="straight"] .note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
+:root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: none; }
+@media (hover: hover) { :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); } }
+:root[data-cards="straight"] .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); }
 .task-text { position: relative; }
 .task-row input:checked + .task-text { color: var(--muted); }
 .task-text .strike { position: absolute; left: -2px; top: 50%; width: calc(100% + 4px); height: 10px; translate: 0 -45%; overflow: visible; pointer-events: none; }

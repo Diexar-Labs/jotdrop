@@ -88,6 +88,65 @@ def corner_is_open(page, card):
     paper.evaluate("(e) => { e.style.rotate = ''; e.closest('#items').style.background = ''; }")
 
 
+GREY = "drop-shadow(rgba(0, 0, 0, 0.3) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.15) 0px 2px 6px)"
+
+
+def check_straight(page, card):
+    """Straight cards (Diexar-Labs/joplin-plugin-jotdrop#48), on a pinned card: no tilt, no folded corner, no flap, no tape,
+    the pushpin stays; under the pointer the card stays put on a soft grey shadow instead of the amber one."""
+    style = """(e) => { const s = getComputedStyle(e), t = getComputedStyle(e.closest('.note-card').querySelector('.card-tape')),
+      p = e.closest('.note-card').querySelector('.card-pin');
+      return { rotate: s.rotate, translate: s.translate, filter: s.filter, tapeRotate: t.rotate,
+        corner: getComputedStyle(e, '::before').clipPath, flap: getComputedStyle(e, '::after').content,
+        tape: getComputedStyle(e.closest('.note-card').querySelector('.card-tape'), '::before').content,
+        pin: p.getAttribute('aria-pressed'), pinShown: getComputedStyle(p).opacity }; }"""
+    paper = card.locator(".card-paper")
+    button = page.locator("#straight-cards")
+    assert button.is_visible() and button.get_attribute("aria-pressed") == "false" and button.inner_text() == "Straight cards"
+    button.click()
+    # The state is in words too, not only in a colour.
+    assert button.get_attribute("aria-pressed") == "true" and button.inner_text() == "✓ Straight cards"
+    assert page.evaluate("document.documentElement.dataset.cards") == "straight"
+    page.mouse.move(5, 5)
+    page.wait_for_timeout(300)
+    rest = paper.evaluate(style)
+    assert rest["rotate"] == "none" and rest["tapeRotate"] == "none" and rest["corner"] == "none", rest
+    assert rest["flap"] == "none" and rest["tape"] == "none" and rest["filter"] == "none", rest
+    assert rest["pin"] == "true" and rest["pinShown"] == "1", rest
+    # A chosen card's ring follows the paper, so its corner is round now too.
+    ring = card.evaluate("(e) => { e.classList.add('is-selected'); const c = getComputedStyle(e, '::before').clipPath; e.classList.remove('is-selected'); return c; }")
+    assert ring == "none", ring
+    # On the pixels: the corner is closed and round, the same as the bottom left one. Magenta under the card, as above.
+    paper.evaluate("(e) => { e.closest('#items').style.background = 'rgb(255, 0, 255)'; }")
+    left, right, bottom = paper.evaluate("(e) => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.bottom]; }")
+
+    def pixels():
+        shot = Image.open(io.BytesIO(page.screenshot())).convert("RGB")
+        return {"right": shot.getpixel((round(right) - 5, round(bottom) - 5)), "left": shot.getpixel((round(left) + 5, round(bottom) - 5)),
+                "under": shot.getpixel((round((left + right) / 2), round(bottom) + 2))}
+
+    def distance(a, b):
+        return max(abs(x - y) for x, y in zip(a, b))
+
+    seen = pixels()
+    assert distance(seen["right"], MAGENTA) > 60 and distance(seen["right"], seen["left"]) <= 6, ("the corner is closed", seen)
+    card.hover()
+    page.wait_for_timeout(400)
+    lifted = paper.evaluate(style)
+    assert lifted["rotate"] == "none" and lifted["translate"] == "none" and lifted["filter"] == GREY, lifted
+    seen = pixels()
+    assert distance(seen["under"], (244, 196, 88)) > 60 and distance(seen["under"], MAGENTA) > 6, ("a grey shadow, not amber", seen)
+    assert distance(seen["right"], seen["left"]) <= 6, ("the corner stays closed under the pointer", seen)
+    paper.evaluate("(e) => { e.closest('#items').style.background = ''; }")
+    # Off again: the playful look is back.
+    page.mouse.move(5, 5)
+    button.click()
+    page.wait_for_timeout(300)
+    back = paper.evaluate(style)
+    assert button.get_attribute("aria-pressed") == "false" and page.evaluate("document.documentElement.dataset.cards") == "", back
+    assert back["rotate"] not in ("none", "0deg") and back["flap"] == '""' and back["tape"] == '""' and back["corner"] != "none", back
+
+
 def check_playful(browser, url, token):
     context = browser.new_context(viewport={"width": 1100, "height": 1000})
     page = context.new_page()
@@ -179,6 +238,9 @@ def check_playful(browser, url, token):
         # The tape lies on top of the card's content, also over a cover photo.
         assert card("Groceries").locator(".card-tape").evaluate("(element) => getComputedStyle(element).zIndex") == "1"
 
+        # Straight cards, on and off again (Diexar-Labs/joplin-plugin-jotdrop#48).
+        check_straight(page, card("Groceries"))
+
         # With less motion nothing moves, but a new note and its stamp still show, as a fade.
         page.emulate_media(reduced_motion="reduce")
         # The shadow comes and goes at once then, it does not fade.
@@ -189,8 +251,13 @@ def check_playful(browser, url, token):
         assert cards[0]["animation"] == "fade-in", cards
         stamps = added("stamp", "notes/Quiet.md")
         assert stamps and stamps[0]["animation"] == "stamp-fade", stamps
+        # The straight cards choice is kept on this browser, also before signing in again.
+        page.locator("#straight-cards").click()
+        page.reload(wait_until="networkidle")
+        assert page.evaluate("[document.documentElement.dataset.cards, localStorage.getItem('jotdrop-straight-cards')]") == ["straight", "on"]
+        assert page.locator("#straight-cards").get_attribute("aria-pressed") == "true"
         assert not errors, errors
-        return {"empty_hint": True, "new_note_drops": True, "stamp_after_cloud": True, "fold": True, "stable_tilt": True, "pen_strike": True, "pin_wiggle_tape": True, "less_motion_fades": True}
+        return {"empty_hint": True, "new_note_drops": True, "stamp_after_cloud": True, "fold": True, "stable_tilt": True, "pen_strike": True, "pin_wiggle_tape": True, "straight_cards": True, "less_motion_fades": True}
     finally:
         context.close()
 
