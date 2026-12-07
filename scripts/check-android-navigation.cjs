@@ -335,4 +335,18 @@ assert(list.includes('modifier = Modifier.onGloballyPositioned { fabTop = it.bou
 assert(gridCode.includes('bottom = 8.dp + fabRoom'), 'The last card must scroll clear of the floating buttons (#131)');
 assert(list.includes('Storage.saveOneColumn(context, single)') && list.includes('Storage.getOneColumn(context)'), 'The one-column choice must be saved per device');
 assert(list.includes('R.string.view_one_column') && list.includes('R.string.view_two_columns'), 'The overflow menu must offer both views');
+// Straight cards (Eric, 6 Dec 2026, joplin-plugin-jotdrop #48): a choice per device under View, off by default. On, a
+// card has no tilt, no folded corner and no tape; its pin button stays. Every card on the board follows it, the dragged one too.
+assert(storage.includes('getBoolean(KEY_STRAIGHT_CARDS, false)'), 'Straight cards must be off by default');
+assert(list.includes('Storage.getStraightCards(context)') && list.includes('Storage.saveStraightCards(context, straightCards)'), 'The straight-cards choice must be saved per device');
+assert(list.includes('R.string.view_straight_cards'), 'The overflow menu must offer straight cards');
+assert.strictEqual(gridCode.split('straight = straightCards,').length - 1, 3, 'All three cards of the grid (pinned, others, dragged) must follow straight cards');
+const cardCode = list.slice(list.indexOf('private fun NoteCard('), list.indexOf('private fun NoteCard(') + 8000);
+assert(cardCode.includes('if (straight) 0f else tiltFor(note.filename)'), 'A straight card must not be tilted');
+assert(cardCode.includes('straight = straight)'), 'A straight card must be drawn without the folded corner');
+assert(cardCode.includes('if (note.meta.pinned && !straight) drawTape('), 'A straight card must not get tape');
+assert(cardCode.includes('if (straight) CARD_SHAPE else PaperShape'), 'The shadow of a dragged straight card must follow its rounded corner');
+for (const folder of ['values', 'values-nl']) {
+  assert(fs.readFileSync(path.join(root, 'res', folder, 'strings.xml'), 'utf8').includes('<string name="view_straight_cards">'), `${folder} must name straight cards`);
+}
 console.log('Android navigation and recording safety wiring checks passed');
