@@ -450,6 +450,9 @@ const EN: Record<string, string> = {
   settings_show_archived: "Show archive",
   settings_show_archived_desc:
     "Also show archived cards in the main view.",
+  settings_straight_cards: "Straight cards",
+  settings_straight_cards_desc:
+    "No tilt, no folded corner and no tape on the cards. A pinned card keeps its pushpin.",
   settings_move_checked: "Move checked items to the bottom",
   settings_move_checked_desc:
     "When you tick a task, it moves below the open tasks in its list. Unticking moves it back up. This changes the order of the lines in the note.",
@@ -945,6 +948,9 @@ const NL: Record<string, string> = {
   settings_show_archived: "Toon archief",
   settings_show_archived_desc:
     "Laat ook gearchiveerde kaartjes zien in de hoofdweergave.",
+  settings_straight_cards: "Rechte kaarten",
+  settings_straight_cards_desc:
+    "Niet scheef, zonder omgevouwen hoekje en zonder plakband. Een vastgezette kaart houdt zijn punaise.",
   settings_move_checked: "Afgevinkte items naar onderen",
   settings_move_checked_desc:
     "Als je een taak afvinkt, gaat hij onder de open taken in zijn lijst staan. Uitvinken zet hem weer terug. Dit verandert de volgorde van de regels in de notitie.",

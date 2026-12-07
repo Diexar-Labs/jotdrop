@@ -53,6 +53,20 @@ $('move-checked').addEventListener('click', () => {
   showMoveChecked();
   try { localStorage.setItem('jotdrop-move-checked', moveChecked ? 'on' : 'off'); } catch { /* Keep the choice for this page. */ }
 });
+// "Straight cards", per device and off by default (Diexar-Labs/joplin-plugin-jotdrop#48). Only the look changes, in style.css.
+let straightCards = false;
+try { straightCards = localStorage.getItem('jotdrop-straight-cards') === 'on'; } catch { /* Off by default. */ }
+const showStraightCards = () => {
+  document.documentElement.dataset.cards = straightCards ? 'straight' : '';
+  $('straight-cards').setAttribute('aria-pressed', String(straightCards));
+  $('straight-cards').textContent = straightCards ? '✓ Straight cards' : 'Straight cards';
+};
+showStraightCards();
+$('straight-cards').addEventListener('click', () => {
+  straightCards = !straightCards;
+  showStraightCards();
+  try { localStorage.setItem('jotdrop-straight-cards', straightCards ? 'on' : 'off'); } catch { /* Keep the choice for this page. */ }
+});
 // Which notes have their checked items folded away, on this browser (design checklists-77-v2, 6.1): only the notes that
 // differ from the usual, which is open, and the 300 folded last. By the note's id in the cloud, which says nothing
 // about the note. A note that was never saved has none yet and opens unfolded.
@@ -3001,6 +3015,7 @@ async function openWorkspace(connected) {
   $('account-actions').hidden = false;
   // The checklist option only does something in the notes, so it is not in the top bar while signed out (#101).
   $('move-checked').hidden = false;
+  $('straight-cards').hidden = false;
   const opened = generation;
   accountInfo(connected).then((account) => { if (generation === opened) showAccountEmail(account); }, () => { if (generation === opened) showAccountEmail(null); });
   $('access-code').value = '';
@@ -3151,6 +3166,7 @@ function lock(notice = '') {
   $('workspace').hidden = true;
   $('account-actions').hidden = true;
   $('move-checked').hidden = true;
+  $('straight-cards').hidden = true;
   showAccountEmail(null);
   $('access').hidden = false;
   void store('get', 'connection').then((saved) => (unlockable(saved) ? showUnlock() : showAccess('login-form')), () => showAccess('login-form'))

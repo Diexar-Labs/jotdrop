@@ -551,6 +551,7 @@ export class JotDropView extends ItemView {
     this.conflictBarEl = root.createDiv({ cls: "jotdrop-trash-bar jotdrop-conflict-bar is-hidden" });
     this.gridEl = root.createDiv({ cls: "jotdrop-grid" });
     this.applyCardWidth();
+    this.gridEl.toggleClass("is-straight", this.plugin.settings.straightCards);
 
     // Manual-mode drag/drop reorder. dragover/drop bubble from cards up to the
     // grid, so a single pair of handlers resolves the hovered card via closest().
@@ -1491,6 +1492,7 @@ export class JotDropView extends ItemView {
     for (const preview of this.cardPreviews) preview.destroy();
     this.cardPreviews = [];
     this.applyCardWidth();
+    this.gridEl.toggleClass("is-straight", this.plugin.settings.straightCards);
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
     this.gridEl.empty();
