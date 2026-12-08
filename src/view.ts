@@ -435,6 +435,11 @@ export class JotDropView extends ItemView {
   private cardPreviews: { fit(): void; destroy(): void }[] = [];
   private sealedAt = new Map<string, number>();
   private pinnedAt: { path: string; at: number } | null = null;
+  // The audio player on a card draws its speed menu and, on the desktop, its volume slider itself, so the board cannot
+  // see them (Diexar-Labs/joplin-plugin-jotdrop#52). A player counts as open from a press on it until that press has
+  // done its job; the next press elsewhere on the board only closes it.
+  private openPlayer: HTMLAudioElement | null = null;
+  private closingPlayer = false;
 
   constructor(leaf: WorkspaceLeaf, plugin: JotDropPlugin) {
     super(leaf);
@@ -458,6 +463,30 @@ export class JotDropView extends ItemView {
     const root = this.contentEl;
     root.empty();
     root.addClass("jotdrop-view");
+    // A press outside an open audio player only closes it: no note opens, nothing is selected or picked up.
+    this.registerDomEvent(root, "pointerdown", (e) => {
+      // A new render replaces the player and takes its focus: then nothing is open any more.
+      if (this.openPlayer && this.openPlayer.doc.activeElement !== this.openPlayer) this.openPlayer = null;
+      this.closingPlayer = !!this.openPlayer && !this.openPlayer.contains(e.target as Node);
+      if (!this.closingPlayer) return;
+      e.stopPropagation();
+      this.openPlayer?.blur();
+    }, { capture: true });
+    for (const type of ["mousedown", "dragstart"] as const) {
+      this.registerDomEvent(root, type, (e) => {
+        if (!this.closingPlayer) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, { capture: true });
+    }
+    // A drag that starts on the player (on a card you can drag, the time bar does not move) leaves nothing open.
+    this.registerDomEvent(root, "dragstart", () => { if (!this.closingPlayer) this.openPlayer?.blur(); }, { capture: true });
+    this.registerDomEvent(root, "click", (e) => {
+      if (!this.closingPlayer) return;
+      this.closingPlayer = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }, { capture: true });
 
     this.normalToolbarEl = root.createDiv({ cls: "jotdrop-toolbar" });
 
@@ -1166,6 +1195,22 @@ export class JotDropView extends ItemView {
       },
       true,
     );
+  }
+
+  /** The player keeps presses on its controls to itself: the board only sees it take the focus. Keyboard focus is left
+   * out, it opens nothing by itself. Play, pause, a new speed or a seek mean the press did its job and nothing stays
+   * open; the player lets go of the focus then, so the next press on it takes the focus again and counts. A volume
+   * change leaves the desktop slider out; without a mouse there is no slider (joplin #52). */
+  private watchPlayer(audio: HTMLAudioElement): void {
+    audio.addEventListener("focus", () => { if (!audio.matches(":focus-visible")) this.openPlayer = audio; });
+    const done = () => {
+      if (this.openPlayer !== audio) return;
+      this.openPlayer = null;
+      audio.blur();
+    };
+    for (const type of ["play", "ratechange", "seeked", "blur"]) audio.addEventListener(type, done);
+    audio.addEventListener("pause", () => { if (!audio.ended) done(); });
+    audio.addEventListener("volumechange", () => { if (!audio.win.matchMedia("(hover: hover)").matches) done(); });
   }
 
   /** Starts a manual reorder drag. Cancels when the pointer is on an interactive
@@ -2365,6 +2410,7 @@ export class JotDropView extends ItemView {
       if (sound) {
         const player = body.createEl("audio", { cls: "jotdrop-card-voice-player", attr: { controls: "", preload: "none", src: sound.resourcePath, "aria-label": t("voice_memo_card_label") } });
         for (const type of ["click", "pointerdown", "mousedown"]) player.addEventListener(type, (e) => e.stopPropagation());
+        this.watchPlayer(player);
       }
     }
 
