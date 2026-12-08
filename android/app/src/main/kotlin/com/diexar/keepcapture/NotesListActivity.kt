@@ -209,6 +209,8 @@ import com.diexar.keepcapture.ui.PlayfulInk
 import com.diexar.keepcapture.ui.SealedStamp
 import com.diexar.keepcapture.ui.PaperShape
 import com.diexar.keepcapture.ui.drawPaper
+import com.diexar.keepcapture.ui.drawPaperEdge
+import com.diexar.keepcapture.ui.tiltedPaperShape
 import com.diexar.keepcapture.ui.drawPenLines
 import com.diexar.keepcapture.ui.drawTape
 import com.diexar.keepcapture.ui.tickedTasks
@@ -234,6 +236,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.lerp
@@ -3468,6 +3473,11 @@ private fun NoteCard(
     val labelStyle = MaterialTheme.typography.labelSmall
 
     val thumbnailUri = note.thumbnailUri
+    // A playful card's paper is askew, its photo is not: the content is clipped to the askew paper then, so the photo
+    // does not stick out past the paper's edge (#174). Every other card keeps the straight card shape.
+    val contentShape = remember(tilt, thumbnailUri != null, straight) {
+        if (thumbnailUri != null && !straight) tiltedPaperShape(tilt) else CARD_SHAPE
+    }
 
     // De grid bewaakt handmatige gestures, ook wanneer deze kaart uit beeld
     // scrollt. Buiten Manual behoudt combinedClickable de bestaande ripple.
@@ -3501,9 +3511,19 @@ private fun NoteCard(
             // Tape lies on top of the card, a photo included (Eric, 27 Oct). A straight card has none: its pin button shows it.
             .drawWithContent {
                 drawContent()
+                // A photo lies over the paper's edge, so the edge goes over the photo again: a selected card keeps its
+                // whole blue frame, and the edge runs along the photo as along the text (#174). Only where the photo can
+                // be (its 16:9 band, inside the content's shape), so a card without one stays as it was.
+                if (thumbnailUri != null) {
+                    clipRect(bottom = size.width * 9f / 16f) {
+                        clipPath(Path().apply { addOutline(contentShape.createOutline(size, layoutDirection, this@drawWithContent)) }) {
+                            drawPaperEdge(edgeColor, edgeWidth, tilt, straight)
+                        }
+                    }
+                }
                 if (note.meta.pinned && !straight) drawTape(tilt, pinMoment?.let { (it.value * PIN_MS / 280f).coerceAtMost(1f) } ?: 1f)
             }
-            .clip(CARD_SHAPE)
+            .clip(contentShape)
             .then(gestureModifier)
             .zIndex(if (isDragging) 1f else 0f),
     ) {
