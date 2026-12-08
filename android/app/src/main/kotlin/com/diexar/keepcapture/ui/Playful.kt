@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -122,6 +123,18 @@ val PaperShape: Shape = object : Shape {
 }
 
 /**
+ * The paper's outline askew by [tilt] degrees, turned about the card's centre like [drawPaper]. A card with a photo clips
+ * its content to it, so the photo stays on the paper instead of sticking out past its edge (#174).
+ */
+fun tiltedPaperShape(tilt: Float): Shape = object : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val path = with(density) { paperPath(size, PAPER_CORNER.toPx(), PAPER_FOLD.toPx()) }
+        path.asAndroidPath().transform(android.graphics.Matrix().apply { setRotate(tilt, size.width / 2, size.height / 2) })
+        return Outline.Generic(path)
+    }
+}
+
+/**
  * The paper behind a card: askew by [tilt] degrees, with its edge and a folded bottom-right corner. A [highlight] edge
  * (a selected card, a drop target) is a frame around the card, not the paper's own edge: it goes on top, so the flap does
  * not cover it (#109), and it runs along the cut. A [straight] card (#48) has all four corners rounded and no flap.
@@ -132,8 +145,7 @@ fun DrawScope.drawPaper(fill: Brush, edge: Color, edgeWidth: Float, fold: Color,
         val h = size.height
         val f = if (straight) 0f else PAPER_FOLD.toPx()
         val paper = paperPath(size, PAPER_CORNER.toPx(), f)
-        // The edge lies inside the paper: the inner half of a stroke twice as wide.
-        val drawEdge = { clipPath(paper) { drawPath(paper, edge, style = Stroke(edgeWidth * 2)) } }
+        val drawEdge = { paperEdge(paper, edge, edgeWidth) }
         drawPath(paper, fill)
         if (!highlight) drawEdge()
         // The flap folded over along the cut: a darker shade of the card.
@@ -142,6 +154,18 @@ fun DrawScope.drawPaper(fill: Brush, edge: Color, edgeWidth: Float, fold: Color,
             drawPath(Path().apply { moveTo(w - f, h); lineTo(w - f, h - f); lineTo(w, h - f) }, edge, style = Stroke(1.dp.toPx()))
         }
         if (highlight) drawEdge()
+    }
+}
+
+/** The edge lies inside the paper: the inner half of a stroke twice as wide. */
+private fun DrawScope.paperEdge(paper: Path, edge: Color, edgeWidth: Float) {
+    clipPath(paper) { drawPath(paper, edge, style = Stroke(edgeWidth * 2)) }
+}
+
+/** Only the paper's edge, askew like [drawPaper]: drawn again over a photo on the card, which would hide it (#174). */
+fun DrawScope.drawPaperEdge(edge: Color, edgeWidth: Float, tilt: Float, straight: Boolean = false) {
+    rotate(tilt) {
+        paperEdge(paperPath(size, PAPER_CORNER.toPx(), if (straight) 0f else PAPER_FOLD.toPx()), edge, edgeWidth)
     }
 }
 

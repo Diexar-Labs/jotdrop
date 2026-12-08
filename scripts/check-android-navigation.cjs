@@ -349,4 +349,9 @@ assert(cardCode.includes('if (straight) CARD_SHAPE else PaperShape'), 'The shado
 for (const folder of ['values', 'values-nl']) {
   assert(fs.readFileSync(path.join(root, 'res', folder, 'strings.xml'), 'utf8').includes('<string name="view_straight_cards">'), `${folder} must name straight cards`);
 }
+// A photo on a card (#174, mrjo118): the paper's edge goes over the photo again, so a selected card keeps its whole blue
+// frame; a playful card clips its content to the askew paper, so the photo does not stick out past the paper's edge.
+const photoEdge = cardCode.slice(cardCode.indexOf('drawContent()'), cardCode.indexOf('drawTape('));
+assert(photoEdge.includes('if (thumbnailUri != null)') && photoEdge.includes('drawPaperEdge(edgeColor, edgeWidth, tilt, straight)'), 'The paper edge must be drawn again over a photo, under the tape');
+assert(cardCode.includes('if (thumbnailUri != null && !straight) tiltedPaperShape(tilt) else CARD_SHAPE') && cardCode.includes('.clip(contentShape)'), 'A playful card with a photo must clip it to its askew paper; other cards keep the card shape');
 console.log('Android navigation and recording safety wiring checks passed');
