@@ -362,11 +362,19 @@ let taskBoxes = 0;
 let openMenu;
 // The press that closes a menu does nothing else: no note opens, nothing is ticked or selected (#88).
 let closingPress = false;
+// The audio player on a card draws its speed menu and, on the desktop, its volume slider itself, so the page cannot see
+// them (joplin #52). A player counts as open from a press on it until that press has done its job; the next press
+// outside it only closes it, as for a menu.
+let openPlayer;
 document.addEventListener('pointerdown', (event) => {
-  closingPress = Boolean(openMenu) && !openMenu.menu.contains(event.target) && !openMenu.anchor.contains(event.target);
+  // A new render puts the player back on its card and takes its focus: then nothing is open any more.
+  if (openPlayer && document.activeElement !== openPlayer) openPlayer = undefined;
+  const player = Boolean(openPlayer) && !openPlayer.contains(event.target);
+  closingPress = player || (Boolean(openMenu) && !openMenu.menu.contains(event.target) && !openMenu.anchor.contains(event.target));
   if (!closingPress) return;
   event.stopPropagation();
   closeMenu();
+  if (player) openPlayer.blur();
 }, true);
 // Stopping the click is not enough: the press itself would focus a field, open a list or drag a card.
 for (const type of ['mousedown', 'dragstart']) {
@@ -376,6 +384,8 @@ for (const type of ['mousedown', 'dragstart']) {
     event.stopPropagation();
   }, true);
 }
+// A drag that starts on the player (on a card you can drag, the time bar does not move) leaves nothing open.
+document.addEventListener('dragstart', () => { if (!closingPress) openPlayer?.blur(); }, true);
 document.addEventListener('click', (event) => {
   // detail is 0 for a key or a script, which never belong to that press.
   if (!closingPress || !event.detail) return;
@@ -562,12 +572,28 @@ function appendMedia(card, entry, owner, alt = '') {
     element.src = url;
     element.dataset.id = entry.id;
     if (element.tagName === 'IMG') { element.alt = alt || entry.file.path.split('/').pop(); element.loading = 'lazy'; }
-    else { element.controls = true; element.preload = 'none'; element.setAttribute('aria-label', alt || entry.file.path.split('/').pop()); }
+    else { element.controls = true; element.preload = 'none'; element.setAttribute('aria-label', alt || entry.file.path.split('/').pop()); watchPlayer(element); }
     kept = { entry, alt, url, element };
     media.set(key, kept);
   }
   shownMedia.add(key);
   card.append(kept.element);
+}
+
+// The player keeps presses on its controls to itself: the page only sees it take the focus. Keyboard focus is left out,
+// it opens nothing by itself. Play, pause, a new speed or a seek mean the press did its job and nothing stays open; the
+// player lets go of the focus then, so the next press on it takes the focus again and counts. A volume change leaves the
+// desktop slider out; without a mouse there is no slider (joplin #52).
+function watchPlayer(audio) {
+  audio.addEventListener('focus', () => { if (!audio.matches(':focus-visible')) openPlayer = audio; });
+  const done = () => {
+    if (openPlayer !== audio) return;
+    openPlayer = undefined;
+    audio.blur();
+  };
+  for (const type of ['play', 'ratechange', 'seeked', 'blur']) audio.addEventListener(type, done);
+  audio.addEventListener('pause', () => { if (!audio.ended) done(); });
+  audio.addEventListener('volumechange', () => { if (!matchMedia('(hover: hover)').matches) done(); });
 }
 
 // Photos and recordings no card shows any more let go of their memory.
