@@ -179,13 +179,21 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 #note-properties summary { cursor: pointer; padding-top: 1rem; font-weight: 600; }
 #note-properties p, #voice-message { color: var(--muted); font-size: .9rem; }
 .note-card.is-pending { border-style: dashed; }
-/* Manual order: the dragged card fades and a bar shows where it lands; no layout shift while dragging. */
+/* Manual order (#177, as on the Joplin board): the dragged card fades, a copy of it goes with the pointer and the card it
+   would land on gets an outline all round (below, with the outline of a chosen card); nothing shifts while dragging. */
 .note-card.is-dragging { opacity: .45; }
+.is-card-dragging, .is-card-dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
+.card-drag-copy { z-index: 40; filter: drop-shadow(0 6px 10px rgb(0 0 0 / .3)); }
+.card-drag-copy .card-stamp { display: none; }
+/* A press on a card that can move picks it up: it marks no text, as when the browser itself dragged the card. A finger
+   that holds still picks a card up: on a touch screen no card's text is marked by a long press, and the long-press
+   menu of iOS stays away. */
+.note-card[data-drag] { -webkit-user-select: none; user-select: none; }
+.note-card { -webkit-touch-callout: none; }
+@media (hover: none) { .note-card { -webkit-user-select: none; user-select: none; } }
 .note-card.is-file-target, #editor.is-file-target { outline: 3px dashed var(--accent); outline-offset: 3px; }
 .note-card.is-file-target { position: relative; }
 .note-card.is-file-target::after { content: "Drop to attach"; position: absolute; inset: auto .6rem .6rem auto; padding: .2rem .6rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--accent); font-size: .8rem; font-weight: 600; pointer-events: none; }
-.note-card.drop-before { box-shadow: 0 -6px 0 var(--accent); }
-.note-card.drop-after { box-shadow: 0 6px 0 var(--accent); }
 :is(.note-card, .swatch).note-red { --note: light-dark(#fbe5e4, #432d30); }
 :is(.note-card, .swatch).note-orange { --note: light-dark(#fcebd9, #433526); }
 :is(.note-card, .swatch).note-yellow { --note: light-dark(#fff4ca, #403b25); }
@@ -210,8 +218,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .note-card .card-select[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 /* The outline of a chosen card follows the paper, cut corner included: an outline went round it as a second corner (#109).
    It lies 3px wide behind the paper; its cut runs 3px outside the paper's 16px cut (16 + 2 x 3 - 3 x sqrt 2 = 17.76). */
-.note-card.is-selected::before { content: ""; position: absolute; inset: -4px; z-index: -2; border-radius: 13px; background: var(--accent); pointer-events: none;
+.note-card:is(.is-selected, .drop-target)::before { content: ""; position: absolute; inset: -4px; z-index: -2; border-radius: 13px; background: var(--accent); pointer-events: none;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 17.76px), calc(100% - 17.76px) 100%, 0 100%); }
+/* The card a dragged card would land on (#177): the same outline, turned with its paper. */
+.note-card.drop-target::before { rotate: var(--tilt, 0deg); }
 .selecting .card-actions, .selecting .card-pin { display: none; }
 @media (hover: none) { .note-card .card-select { opacity: 1; } }
 .selection-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1rem; padding: .6rem .8rem; background: var(--surface); border: 2px solid var(--accent); border-radius: 12px; }
@@ -434,6 +444,9 @@ dialog { overscroll-behavior: contain; }
 .note-card:has(:focus-visible) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
 /* A drop shadow rather than a box shadow: it takes the paper's shape, cut corner included (#109). */
 .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
+/* While a card is dragged no card lifts under the pointer: the outline of the target lies straight behind its paper (#177). */
+.is-card-dragging .note-card :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
+.is-card-dragging .note-card .card-paper { filter: none; }
 /* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
    square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
 .card-paper::after { content: ""; position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
@@ -446,13 +459,15 @@ dialog { overscroll-behavior: contain; }
    as in Keep; only with a mouse, so it does not stay behind after a tap on a phone. Keyboard focus shows it everywhere. */
 :root[data-cards="straight"] :is(.card-paper, .card-tape, .note-card > img.card-cover) { rotate: none; }
 :root[data-cards="straight"] .card-paper::before,
-:root[data-cards="straight"] .note-card.is-selected::before { clip-path: none; }
+:root[data-cards="straight"] .note-card:is(.is-selected, .drop-target)::before { clip-path: none; }
+:root[data-cards="straight"] .note-card.drop-target::before { rotate: none; }
 :root[data-cards="straight"] .card-paper::after,
 :root[data-cards="straight"] .note-card.is-pinned .card-tape::before { content: none; }
 :root[data-cards="straight"] .note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
 :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: none; }
 @media (hover: hover) { :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); } }
 :root[data-cards="straight"] .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); }
+:root[data-cards="straight"].is-card-dragging .note-card .card-paper { filter: none; }
 .task-text { position: relative; }
 .task-row input:checked + .task-text { color: var(--muted); }
 .task-text .strike { position: absolute; left: -2px; top: 50%; width: calc(100% + 4px); height: 10px; translate: 0 -45%; overflow: visible; pointer-events: none; }

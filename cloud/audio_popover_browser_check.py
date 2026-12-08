@@ -168,8 +168,8 @@ def check(browser, url, token, phone):
         assert not opened(), f"{where}: the press that closes the player's menu opened a card"
 
         if not phone:
-            # On a card you can drag in your own order, Chromium keeps a mouse drag on the player to itself: the time bar
-            # does not move, with or without this rule (a separate matter). It must not leave the player counted as open.
+            # A short mouse drag on the player (it moves the time bar, also on a card you can drag in your own order: #177)
+            # must not leave the player counted as open.
             a = player()
             y = a["y"] + a["height"] / 2
             page.mouse.move(a["x"] + a["width"] / 2 - 20, y)
@@ -184,8 +184,8 @@ def check(browser, url, token, phone):
             stop()
 
         # Dragging along the time bar: the player lets go of the focus at each jump, which must not cut the drag short,
-        # and the next tap opens a card straight away. With a mouse the card stands still for this round (see above).
-        page.evaluate("(phone) => { const a = document.querySelector('.note-card audio'); a.style.width = '380px'; a.closest('.note-card').style.overflow = 'visible'; a.closest('.note-card').style.zIndex = '5'; if (!phone) a.closest('.note-card').draggable = false; }", phone)
+        # and the next tap opens a card straight away.
+        page.evaluate("() => { const a = document.querySelector('.note-card audio'); a.style.width = '380px'; a.closest('.note-card').style.overflow = 'visible'; a.closest('.note-card').style.zIndex = '5'; }")
         page.wait_for_timeout(300)
         a = player()
         y = a["y"] + a["height"] / 2
@@ -208,7 +208,7 @@ def check(browser, url, token, phone):
         under = page.evaluate("([a, b, y]) => [a, b].map((x) => { const e = document.elementFromPoint(x, y); return e && (e.tagName + '.' + e.className); })", [x0, x1, y])
         assert seeks >= 5, f"{where}: the drag along the time bar did not seek step by step ({seeks} seeks, under the pointer {under}, player {a}); check the player layout"
         assert page.evaluate("document.querySelector('.note-card audio').currentTime") > 20, f"{where}: the drag along the time bar stopped short"
-        page.evaluate("() => { const a = document.querySelector('.note-card audio'); a.style.width = ''; a.closest('.note-card').style.overflow = ''; a.closest('.note-card').style.zIndex = ''; a.closest('.note-card').draggable = true; }")
+        page.evaluate("() => { const a = document.querySelector('.note-card audio'); a.style.width = ''; a.closest('.note-card').style.overflow = ''; a.closest('.note-card').style.zIndex = ''; }")
         page.wait_for_timeout(300)
         x, y = card_point("Card B")
         press(x, y)

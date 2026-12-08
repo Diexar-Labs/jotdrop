@@ -1,6 +1,7 @@
 import { CloudClient, identifyClient, request } from '/shared/client.mjs';
 import { mergeNote } from '/shared/merge.mjs';
 import { cardPreview, tagOnly } from '/shared/card-preview.mjs';
+import { cardDrag } from '/shared/card-drag.mjs';
 import { activeFormats, applyFormat, blocks, checklistEdit, deleteCheckedEdit, deleteItemEdit, indentEdit, itemSpan, linePrefix, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tickEdit, uncheckAllEdit } from '/shared/format.mjs';
 import { cardTable } from '/shared/format-dom.mjs';
 import { diffLines, foldUnchanged } from '/shared/diff.mjs';
@@ -384,7 +385,7 @@ for (const type of ['mousedown', 'dragstart']) {
     event.stopPropagation();
   }, true);
 }
-// A drag that starts on the player (on a card you can drag, the time bar does not move) leaves nothing open.
+// A drag by the browser that starts on the player leaves nothing open.
 document.addEventListener('dragstart', () => { if (!closingPress) openPlayer?.blur(); }, true);
 document.addEventListener('click', (event) => {
   // detail is 0 for a key or a script, which never belong to that press.
@@ -831,7 +832,15 @@ const gridSpans = new ResizeObserver((entries) => {
   for (const { target } of entries) target.style.gridRowEnd = `span ${Math.ceil((target.offsetHeight + 16) / 8)}`;
 });
 
+// The cards of the view in manual order, with the ones a search or filter hides; undefined where cards do not move.
+let manualOrder;
+let renderLater;
+
 function render() {
+  // A press or a drag keeps the card it began on: the board is drawn again once it is over, as on the Joplin board.
+  // Never at the release itself: the click that follows must still find its card.
+  clearTimeout(renderLater);
+  if (cardDragging.busy()) { renderLater = setTimeout(render, 100); return; }
   closeMenu();
   // Another workspace or group: an Undo from before belongs to notes that are no longer shown.
   if (undoSteps && undoGeneration !== generation) hideToast();
@@ -906,7 +915,7 @@ function render() {
   }).sort(compare);
   // Dragging counts the notes a search or filter hides too, so clearing it never reshuffles them.
   const draggable = $('sort').value === 'manual' && !moment && !activeSpace && (view === 'notes' || view === 'archive');
-  const viewNotes = draggable ? [...source.values()].filter((entry) => inView(entry) && isMarkdown(entry.file.path)).sort(compare) : [];
+  manualOrder = draggable ? () => [...source.values()].filter((entry) => inView(entry) && isMarkdown(entry.file.path)).sort(compare) : undefined;
   renderPaperTip(view === 'notes' && !activeSpace && isPaperDrawer(labelFilter) && matching.length > 0);
   if (!matching.length && view === 'notes' && isPaperDrawer(labelFilter) && !query && !selectedTags.size) $('items').append(paperIntro());
   else if (!matching.length) {
@@ -1082,6 +1091,11 @@ function render() {
         row.append(input, label, tick);
         return row;
       };
+      // The board waits while a card is pressed, so a card can be older than its note: the note opens as it is now.
+      const openNote = () => {
+        const now = files.get(entry.id);
+        openEditor(now && !now.deleted ? now : entry);
+      };
       const previewControl = cardPreview(preview, previewRows, {
         isTask, isMeta, render: renderRow, atomic: (row) => Boolean(row.table),
         isChecked: (row) => row.task[1] !== ' ', level: (row) => row.level,
@@ -1092,7 +1106,7 @@ function render() {
         checkedLabel: (n) => `+ ${n} checked ${n === 1 ? 'item' : 'items'}`,
         open: !entry.deleted && !moment ? () => {
           if (selectedIds.size && selectableIds.has(entry.id)) toggleSelected(entry.id);
-          else openEditor(entry);
+          else openNote();
         } : undefined,
         changed: () => {
           const openAction = card.querySelector('.card-actions [aria-label="Open note"]');
@@ -1103,47 +1117,27 @@ function render() {
       cardPreviews.push(previewControl);
       card._fitPreview = previewControl.fit;
       if (!entry.deleted && !moment) card.classList.add('opens');
+      // Like the plugin: in manual order a card moves by dragging (cardDrag, below), within its own group (pinned or not).
+      if (draggable && !entry.deleted && !entry.conflict) card.dataset.drag = parts.pinned ? 'pinned' : 'others';
       // Like the plugin and Android: pressing a card for half a second selects it.
-      let press, pressed = false;
+      let pressed = false;
       card.addEventListener('pointerdown', (event) => {
         pressed = false;
         if (!selectableIds.has(entry.id) || event.button || event.target.closest('button, input, label, audio, a')) return;
-        press = setTimeout(() => { pressed = true; toggleSelected(entry.id); }, 500);
+        // Like Android: on a card that can move, a finger that holds still picks it up, and letting go without moving
+        // selects it (cardDrag). Only once a note is selected does a long press select straight away.
+        if (event.pointerType !== 'mouse' && card.dataset.drag && !selectedIds.size) return;
+        clearTimeout(pressClock);
+        pressClock = setTimeout(() => { pressed = true; toggleSelected(entry.id); }, 500);
       });
-      for (const end of ['pointerup', 'pointerleave', 'pointercancel', 'dragstart']) card.addEventListener(end, () => clearTimeout(press));
+      for (const end of ['pointerup', 'pointerleave', 'pointercancel', 'dragstart']) card.addEventListener(end, () => clearTimeout(pressClock));
       card.addEventListener('contextmenu', (event) => { if (pressed) event.preventDefault(); });
       card.addEventListener('click', (event) => {
         if (pressed) { pressed = false; return; }
         if (event.target.closest('button, input, label, audio')) return;
         if (selectedIds.size && selectableIds.has(entry.id)) toggleSelected(entry.id);
-        else if (!entry.deleted && !moment) openEditor(entry);
+        else if (!entry.deleted && !moment) openNote();
       });
-      // Like the plugin: in manual order a card moves by dragging, within its own group (pinned or not).
-      if (draggable && !entry.deleted && !entry.conflict) {
-        card.draggable = true;
-        card.addEventListener('dragstart', (event) => {
-          if (selectedIds.size || dragFromControl) { event.preventDefault(); return; }
-          dragging = { entry, pinned: Boolean(parts.pinned) };
-          card.classList.add('is-dragging');
-          event.dataTransfer.effectAllowed = 'move';
-          event.dataTransfer.setData('text/plain', entry.file.path);
-        });
-        card.addEventListener('dragend', () => { card.classList.remove('is-dragging'); showDrop(null); dragging = null; });
-        const before = (event) => event.clientY - card.getBoundingClientRect().top < card.offsetHeight / 2;
-        card.addEventListener('dragover', (event) => {
-          if (!dragging || dragging.entry === entry || dragging.pinned !== Boolean(parts.pinned)) return showDrop(null);
-          event.preventDefault();
-          showDrop(card, before(event));
-        });
-        card.addEventListener('drop', (event) => {
-          if (!dragging || dragging.entry === entry || dragging.pinned !== Boolean(parts.pinned)) return;
-          event.preventDefault();
-          const moved = dragging.entry;
-          showDrop(null);
-          dragging = null;
-          moveCard(moved, entry, before(event), viewNotes).catch((error) => message(errorText(error)));
-        });
-      }
       if (!entry.deleted && !moment && !readOnlyHere() && view !== 'trash') fileDropTarget(card, (picked) => attachToCard(entry, picked).catch((error) => message(errorText(error))));
       if (selectableIds.has(entry.id)) {
         card.dataset.id = entry.id;
@@ -1296,15 +1290,34 @@ $('items').addEventListener('click', (event) => {
   showPhoto(attachment, isMarkdown(path) ? [...source.values()].find((entry) => entry.file.path === path) : undefined);
 }, true);
 
-// Manual order: the card being dragged, and whether the press began on a button or checkbox (that is no drag).
-let dragging = null, dragFromControl = false, dropCard = null;
-$('items').addEventListener('pointerdown', (event) => { dragFromControl = Boolean(event.target.closest('button, input, label, audio, video, a')); }, true);
+// The half second after which a press selects its card. One clock for the board: picking a card up stops it.
+let pressClock;
 
-function showDrop(card, before) {
-  dropCard?.classList.remove('drop-before', 'drop-after');
-  dropCard = card;
-  card?.classList.add(before ? 'drop-before' : 'drop-after');
-}
+// Manual order (#177): a card is dragged onto another card and takes its place, with a mouse or a finger. The drag code
+// is the Joplin board's, shared with the plugin.
+const cardDragging = cardDrag({
+  board: $('items'),
+  card: (part) => {
+    const card = part.closest('.note-card[data-drag]');
+    return card && $('items').contains(card) ? card : null;
+  },
+  id: (card) => card.dataset.id,
+  group: (card) => card.dataset.drag,
+  // Not while notes are selected, and not with the press that only closes a menu or the player's own menu (#88,
+  // joplin #52): that press does not reach the board as a pointer event, but it does as a touch.
+  allowed: () => !selectedIds.size && !openMenu && !openPlayer && !closingPress,
+  // As on the Joplin board: not by a tick box, the buttons under the card, the pin, the select button or the player.
+  skip: (part) => Boolean(part.closest('input, label, audio, .card-actions, .card-pin, .card-select')),
+  view: () => ({ scroller: document.scrollingElement, top: 0, bottom: window.innerHeight }),
+  lifted: () => clearTimeout(pressClock),
+  drop: (id, targetId) => {
+    const moved = files.get(id), target = files.get(targetId), order = manualOrder?.();
+    if (!moved || !target || !order) return;
+    // The card takes the target's place: after it when it came from above, before it when it came from below.
+    moveCard(moved, target, order.indexOf(moved) > order.indexOf(target), order).catch((error) => message(errorText(error)));
+  },
+  held: (id) => toggleSelected(id),
+});
 
 // Like the plugin: only the moved card gets a new `order`, unless no number fits between its neighbours; then its group is renumbered.
 async function moveCard(moved, target, before, viewNotes) {
@@ -3143,6 +3156,8 @@ window.addEventListener('pageshow', (event) => {
 
 function lock(notice = '') {
   if (voiceJob && !confirm('Discard the current recording and lock?')) return;
+  // A drag ends here: its copy of the card shows the note too, and nothing may be drawn after the lock.
+  cardDragging.cancel();
   if (!pageSession) void store('delete', 'session');
   releaseDevice();
   discardVoice();

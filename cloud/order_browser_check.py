@@ -29,9 +29,17 @@ def check_order(browser, url, token):
         page.locator("#editor:not([open])").wait_for(state="attached")
         return value
 
-    def drag(text, onto, before):
-        box = card(onto).bounding_box()
-        card(text).drag_to(card(onto), source_position={"x": 20, "y": 10}, target_position={"x": box["width"] / 2, "y": 5 if before else box["height"] - 5})
+    def drag(text, onto, then):
+        # Dropped anywhere on a card, the dragged card takes that card's place (#177; cloud/drag_browser_check.py has the rest).
+        card(text).drag_to(card(onto), source_position={"x": 20, "y": 10}, target_position={"x": 40, "y": 20})
+        # The board follows a moment after the mouse lets go, and the save after that: until then the moved card has no
+        # confirmed version.
+        for _ in range(50):
+            if titles() == then:
+                break
+            page.wait_for_timeout(100)
+        assert titles() == then, titles()
+        page.locator(".note-card:not([data-revision])").first.wait_for(state="detached")
         synced()
 
     try:
@@ -63,28 +71,29 @@ def check_order(browser, url, token):
         assert raw("Card B") == "# Card B\n\nBefore:\n- [ ] Other\n- [x] Task", raw("Card B")
         page.locator("#move-checked").click()
 
-        # Dragging writes `order` to the moved card only, as the plugin and Android read it.
-        drag("Card A", "Card C", before=True)
-        assert titles() == ["Card A", "Card C", "Card B"], titles()
+        # Dragging writes `order` to the moved card only, as the plugin and Android read it. Up the order the card lands
+        # before the card it is dropped on, down the order after it: either way in that card's place.
+        drag("Card A", "Card C", ["Card A", "Card C", "Card B"])
         assert "order: -20261027080004" in raw("Card A")
-        drag("Card B", "Card A", before=False)
-        assert titles() == ["Card A", "Card B", "Card C"], titles()
-        assert "order: -20261027080003.5" in raw("Card B")
-        assert "order:" not in raw("Card C")
+        drag("Card A", "Card C", ["Card C", "Card A", "Card B"])
+        assert "order: -20261027080002.5" in raw("Card A")
+        assert "order:" not in raw("Card C") and "order:" not in raw("Card B")
 
         # A pinned card and the others keep their own groups.
         card("Card C").hover()
         card("Card C").get_by_role("button", name="Pin", exact=True).click()
         synced()
-        drag("Card A", "Card C", before=True)
-        assert titles() == ["Card C", "Card A", "Card B"], titles()
-        assert "order: -20261027080004" in raw("Card A")
+        drag("Card A", "Card C", ["Card C", "Card A", "Card B"])
+        assert "order: -20261027080002.5" in raw("Card A")
+        drag("Card B", "Card A", ["Card C", "Card B", "Card A"])
+        assert "order: -20261027080003.5" in raw("Card B")
 
-        # Another sort shows no drag handles; manual comes back as it was.
+        # Under another sort no card can be dragged; manual comes back as it was.
         page.locator("#sort").select_option("title")
-        assert page.locator('.note-card[draggable="true"]').count() == 0
+        assert page.locator(".note-card[data-drag]").count() == 0
         page.locator("#sort").select_option("manual")
-        assert page.locator('.note-card[draggable="true"]').count() == 3
+        assert page.locator(".note-card[data-drag]").count() == 3
+        assert titles() == ["Card C", "Card B", "Card A"], titles()
         assert not errors, errors
         return {"manual_default": True, "tick_stays_put": True, "drag_writes_order": True, "pinned_groups_kept": True, "drag_only_in_manual": True}
     finally:
