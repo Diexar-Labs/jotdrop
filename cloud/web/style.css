@@ -226,6 +226,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 @media (hover: none) { .note-card .card-select { opacity: 1; } }
 .selection-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1rem; padding: .6rem .8rem; background: var(--surface); border: 2px solid var(--accent); border-radius: 12px; }
 .selection-count { margin: 0 auto 0 0; font-weight: 700; }
+/* The ⋮ with the actions by name is for a phone only (#177); see the narrow screen below. */
+.selection-bar .selection-more { display: none; }
 /* Like Keep: a short line at the bottom after archive, trash, restore or pin. Undo is a bold underlined word, never only a colour. */
 .toast { position: fixed; left: 50%; bottom: 1.2rem; z-index: 30; display: flex; align-items: center; gap: .4rem; box-sizing: border-box; min-height: 48px; width: max-content; max-width: min(92vw, 520px); padding: .2rem 1rem; translate: -50% 0; border-radius: 10px; background: var(--ink); color: var(--page); box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
 .toast .toast-undo { min-width: 44px; min-height: 44px; margin: 0 -.5rem 0 0; padding: .4rem .7rem; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
@@ -355,6 +357,12 @@ dialog { overscroll-behavior: contain; }
   .workspace-heading { display: block; margin-top: 1.5rem; }
   #sync-status { text-align: left; max-width: none; }
   dialog { padding: 1rem; }
+  /* One row on a phone: Done, the count, Select all and the ⋮ (#177). Every button stays a finger wide and high. */
+  .selection-bar { gap: .4rem; padding: .4rem .5rem; }
+  .selection-bar .selection-action { display: none; }
+  .selection-bar .selection-more { display: inline-flex; }
+  .selection-bar button { min-width: 44px; min-height: 44px; padding: .4rem .6rem; font-size: .9rem; }
+  .selection-count { font-size: .9rem; }
 }
 @media (prefers-reduced-motion: no-preference) { .note-card:not(.is-kept) { animation: appear .16s ease-out; } @keyframes appear { from { opacity: .7; transform: translateY(3px); } to { opacity: 1; transform: none; } } }
 .checking::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .45em; vertical-align: -.1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
