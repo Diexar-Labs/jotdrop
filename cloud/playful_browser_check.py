@@ -88,7 +88,7 @@ def corner_is_open(page, card):
     paper.evaluate("(e) => { e.style.rotate = ''; e.closest('#items').style.background = ''; }")
 
 
-GREY = "drop-shadow(rgba(0, 0, 0, 0.3) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.15) 0px 2px 6px)"
+GREY = "drop-shadow(rgba(0, 0, 0, 0.16) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.07) 0px 1px 3px)"
 
 
 def check_straight(page, card):
