@@ -2325,9 +2325,9 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
 }
 .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.05)); }
 @media (hover: hover) {
-  .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.15)); }
+  .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
 }
-.jotdrop-grid.is-straight .jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.15)); }
+.jotdrop-grid.is-straight .jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
 .jotdrop-task-text { position: relative; }
 .jotdrop-checklist-toggle[aria-checked="true"] + .jotdrop-task-text { opacity: 0.7; }
 .jotdrop-strike {

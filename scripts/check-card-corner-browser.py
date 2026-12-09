@@ -87,7 +87,7 @@ with sync_playwright() as p:
           return { rotate: s.rotate, translate: s.translate, filter: s.filter, tapeRotate: getComputedStyle(tape).rotate,
             corner: getComputedStyle(paper, '::before').clipPath, flap: getComputedStyle(paper, '::after').content,
             tape: getComputedStyle(tape, '::before').content, pin: getComputedStyle(card.querySelector('.jotdrop-card-quick-pin')).opacity }; }"""
-        GREY = "drop-shadow(rgba(0, 0, 0, 0.3) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.15) 0px 2px 6px)"
+        GREY = "drop-shadow(rgba(0, 0, 0, 0.16) 0px 1px 2px) drop-shadow(rgba(0, 0, 0, 0.07) 0px 1px 3px)"
         for theme, variables in THEMES.items():
             page = browser.new_page(viewport={"width": 900, "height": 600})
             page.set_content('<style>body{margin:0;padding:40px;font:16px Arial;background:rgb(255,0,255);color:var(--text-normal);' + variables + '}.jotdrop-card{width:260px}</style><style>' + css + '</style>'

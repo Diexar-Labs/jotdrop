@@ -473,8 +473,8 @@ dialog { overscroll-behavior: contain; }
 :root[data-cards="straight"] .note-card.is-pinned .card-tape::before { content: none; }
 :root[data-cards="straight"] .note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
 :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: none; }
-@media (hover: hover) { :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); } }
-:root[data-cards="straight"] .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3)) drop-shadow(0 2px 6px rgb(0 0 0 / .15)); }
+@media (hover: hover) { :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .16)) drop-shadow(0 1px 3px rgb(0 0 0 / .07)); } }
+:root[data-cards="straight"] .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .16)) drop-shadow(0 1px 3px rgb(0 0 0 / .07)); }
 :root[data-cards="straight"].is-card-dragging .note-card .card-paper { filter: none; }
 .task-text { position: relative; }
 .task-row input:checked + .task-text { color: var(--muted); }
