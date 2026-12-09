@@ -1393,14 +1393,22 @@ function renderSelectionBar() {
     ? button('Deselect all', () => { selectedIds.clear(); render(); })
     : button('Select all', () => { for (const id of selectableIds) selectedIds.add(id); render(); });
   bar.replaceChildren(done, paragraph(`${count} selected`, 'selection-count'), all);
+  // On a phone the actions wait behind one ⋮, by name, so the bar stays one row (#177, Eric 9 Dec, like the Android
+  // app). The buttons stay for a wide screen; the style sheet shows one or the other. Each action gets its anchor.
+  const withMore = (actions) => {
+    const more = iconButton('more', 'More', () => showMenu(more, actions.map(([label, run]) => ({ label, action: () => run(more) }))), 'selection-more');
+    bar.append(more);
+  };
   if (view === 'trash') {
     // One note asks nothing first, it has Undo; several still ask (Eric, 19 Nov).
-    bar.append(button('Restore', () => (count === 1 || confirm(`Restore ${notes}?`))
-      && runBulk((entry) => (entry.deleted ? restoreEntry(entry, entry.revision, false) : moveArchive(entry, false)), false, (n) => (n === 1 ? 'Note restored' : `${n} notes restored`))));
+    const restore = () => (count === 1 || confirm(`Restore ${notes}?`))
+      && runBulk((entry) => (entry.deleted ? restoreEntry(entry, entry.revision, false) : moveArchive(entry, false)), false, (n) => (n === 1 ? 'Note restored' : `${n} notes restored`));
     // There is no undo, so this one asks first, and says so (Eric, 3 Nov).
-    if (!activeSpace) bar.append(button('Delete forever', () => confirm(`Delete ${notes} forever? ${count === 1 ? 'It is' : 'They are'} removed from your cloud and its history. This cannot be undone.`)
-      && runBulk((entry) => purgeEntry(entry, false)), 'danger'));
-    return;
+    const purge = () => confirm(`Delete ${notes} forever? ${count === 1 ? 'It is' : 'They are'} removed from your cloud and its history. This cannot be undone.`)
+      && runBulk((entry) => purgeEntry(entry, false));
+    bar.append(button('Restore', restore, 'selection-action'));
+    if (!activeSpace) bar.append(button('Delete forever', purge, 'selection-action danger'));
+    return withMore([['Restore', restore], ...(activeSpace ? [] : [['Delete forever', purge]])]);
   }
   const labelSets = chosen.map((entry) => noteParts(noteText(entry.file), entry.file.path).labels);
   const everyHas = (label) => labelSets.every((labels) => labels.some((own) => own.toLowerCase() === label.toLowerCase()));
@@ -1411,18 +1419,21 @@ function renderSelectionBar() {
     return changeNote(entry, { jotdrop_labels: labels.length ? labels : null });
   }, true);
   const colors = new Set(chosen.map((entry) => noteParts(noteText(entry.file), entry.file.path).color));
-  const color = button('Color', () => showMenu(color, colorNames.map(([value, label]) => ({
+  const colorMenu = (anchor) => showMenu(anchor, colorNames.map(([value, label]) => ({
     label, swatch: value, radio: true, checked: colors.size === 1 && colors.has(value), action: () => runBulk((entry) => changeNote(entry, { color: value === 'default' ? null : value }), true),
-  }))));
-  const labels = button('Labels', () => showMenu(labels, [
+  })));
+  const labelMenu = (anchor) => showMenu(anchor, [
     ...allLabels().map((label) => ({ label, checked: everyHas(label), action: () => setLabel(label, !everyHas(label)) })),
     { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) return setLabel(label, true); } },
-  ]));
+  ]);
   const archive = view === 'archive' ? 'Unarchive' : 'Archive';
-  bar.append(color, labels,
-    // Archiving can always be undone, so it asks nothing first (Eric, 3 Nov).
-    button(archive, () => runBulk((entry) => moveArchive(entry, false), false, (n) => movedText(view === 'archive' ? 'notes/Archive/' : 'notes/', n))),
-    button('Move to trash', () => (count === 1 || confirm(`Move ${notes} to trash?`)) && runBulk((entry) => deleteEntry(entry, false), false, (n) => (n === 1 ? 'Note moved to trash' : `${n} notes moved to trash`)), 'danger'));
+  // Archiving can always be undone, so it asks nothing first (Eric, 3 Nov).
+  const archiveAll = () => runBulk((entry) => moveArchive(entry, false), false, (n) => movedText(view === 'archive' ? 'notes/Archive/' : 'notes/', n));
+  const trash = () => (count === 1 || confirm(`Move ${notes} to trash?`)) && runBulk((entry) => deleteEntry(entry, false), false, (n) => (n === 1 ? 'Note moved to trash' : `${n} notes moved to trash`));
+  const color = button('Color', () => colorMenu(color), 'selection-action');
+  const labels = button('Labels', () => labelMenu(labels), 'selection-action');
+  bar.append(color, labels, button(archive, archiveAll, 'selection-action'), button('Move to trash', trash, 'selection-action danger'));
+  withMore([['Color…', colorMenu], ['Labels…', labelMenu], [archive, archiveAll], ['Move to trash', trash]]);
 }
 
 // The Paper drawer opens every paper, a small drawer only its own; any other label matches itself.

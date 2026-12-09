@@ -185,8 +185,93 @@ def check_selection(browser, url, token):
         page.wait_for_function("() => innerWidth === 390")
         card("Charlie").get_by_role("button", name="Select note").click()
         assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+
+        # On a phone the bar is one row: Done, the count, Select all and a ⋮ with the rest by name, like the Android app
+        # (#177, mrjo118 9 Dec: three rows covered a quarter of the screen; Eric chose this 9 Dec).
+        def menu_items():
+            return page.get_by_role("menu").get_by_role("menuitem").all_inner_texts()
+
+        def one_row(width, state):
+            shape = page.locator("#selection-bar").evaluate("""bar => {
+                const shown = [...bar.children].filter((child) => child.getClientRects().length);
+                const middles = shown.map((child) => { const box = child.getBoundingClientRect(); return box.top + box.height / 2; });
+                return { height: bar.getBoundingClientRect().height, spread: Math.max(...middles) - Math.min(...middles),
+                    shown: shown.map((child) => child.getAttribute('aria-label') || child.textContent),
+                    small: shown.filter((child) => child.tagName === 'BUTTON').map((child) => child.getBoundingClientRect()).filter((box) => box.height < 44 || box.width < 44).length,
+                    overflow: document.documentElement.scrollWidth > innerWidth };
+            }""")
+            assert shape["spread"] < 2 and shape["height"] < 80 and not shape["small"] and not shape["overflow"], (width, state, shape)
+            return shape
+
+        for width in [360, 375, 384, 393, 412]:
+            page.set_viewport_size({"width": width, "height": 780})
+            page.wait_for_function(f"() => innerWidth === {width}")
+            shape = one_row(width, "one")
+            assert shape["shown"] == ["Done", "1 selected", "Select all", "More"], shape
+            bar("Select all").click()
+            one_row(width, "all")
+            assert count() == "3 selected" and bar("Deselect all").is_visible()
+            bar("Deselect all").click()
+            assert page.locator("#selection-bar").is_hidden()
+            card("Charlie").get_by_role("button", name="Select note").click()
+        for name in ["Color", "Labels", "Archive", "Move to trash"]:
+            assert bar(name).count() == 0, name
+        bar("More").click()
+        assert menu_items() == ["Color…", "Labels…", "Archive", "Move to trash"], menu_items()
+        # Color goes on through a second menu, under the same ⋮.
+        page.get_by_role("menu").get_by_role("menuitem", name="Color…").click()
+        page.get_by_role("menu").get_by_role("menuitemradio", name="Red", exact=True).click()
+        page.locator(".note-card.note-red").filter(has_text="Charlie").wait_for()
+        synced()
+        assert count() == "1 selected"
+        bar("More").click()
+        page.get_by_role("menu").get_by_role("menuitem", name="Labels…").click()
+        assert "New label…" in menu_items(), menu_items()
+        page.keyboard.press("Escape")
+        assert page.get_by_role("menu").count() == 0 and count() == "1 selected"
+        bar("More").click()
+        page.get_by_role("menu").get_by_role("menuitem", name="Archive", exact=True).click()
+        card("Charlie").wait_for(state="detached")
+        assert page.locator("#selection-bar").is_hidden()
+        synced()
+        page.locator('[data-view="archive"]').click()
+        card("Charlie").get_by_role("button", name="Select note").click()
+        bar("More").click()
+        assert "Unarchive" in menu_items(), menu_items()
+        page.get_by_role("menu").get_by_role("menuitem", name="Unarchive", exact=True).click()
+        card("Charlie").wait_for(state="detached")
+        synced()
+        page.locator('[data-view="notes"]').click()
+        card("Charlie").get_by_role("button", name="Select note").click()
+        bar("More").click()
+        page.get_by_role("menu").get_by_role("menuitem", name="Move to trash", exact=True).click()
+        card("Charlie").wait_for(state="detached")
+        synced()
+        # In the trash: Restore and Delete forever wait behind the ⋮ too. The archive moves above left copies of Charlie
+        # there as well, so the first one is taken.
+        page.locator('[data-view="trash"]').click()
+        card("Charlie").first.wait_for()
+        in_trash = page.locator(".note-card").count()
+        card("Charlie").first.get_by_role("button", name="Select note").click()
+        one_row(412, "trash")
+        bar("More").click()
+        assert menu_items() == ["Restore", "Delete forever"], menu_items()
+        page.get_by_role("menu").get_by_role("menuitem", name="Restore", exact=True).click()
+        page.wait_for_function(f"() => document.querySelectorAll('.note-card').length === {in_trash - 1}")
+        synced()
+        page.locator('[data-view="notes"]').click()
+        card("Charlie").first.wait_for()
+        # A wide screen keeps every button in the bar and no ⋮.
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.wait_for_function("() => innerWidth === 1280")
+        card("Charlie").first.hover()
+        card("Charlie").first.get_by_role("button", name="Select note").click()
+        for name in ["Color", "Labels", "Archive", "Move to trash"]:
+            assert bar(name).is_visible(), name
+        assert bar("More").count() == 0
+        page.keyboard.press("Escape")
         assert not errors, errors
-        return {"corner_check_and_card_click": True, "bulk_color": True, "bulk_labels_add_remove": True, "bulk_archive_unarchive": True, "select_all": True, "bulk_trash_restore": True, "delete_forever_card_and_bulk": True, "gone_after_cloud_reload": True, "escape_ends": True, "mobile_overflow": False}
+        return {"corner_check_and_card_click": True, "bulk_color": True, "bulk_labels_add_remove": True, "bulk_archive_unarchive": True, "select_all": True, "bulk_trash_restore": True, "delete_forever_card_and_bulk": True, "gone_after_cloud_reload": True, "escape_ends": True, "mobile_overflow": False, "phone_one_row_with_more_menu": True}
     finally:
         if sys.exc_info()[0]:
             print({"sync": page.locator("#sync-status").text_content(), "message": page.locator("#workspace-message").text_content(), "errors": errors})
