@@ -13,6 +13,7 @@ import { LOGO_ICON } from "./logo";
 import { FolderPickerModal } from "./folderPicker";
 import { TagPickerModal, TagItem } from "./tagPicker";
 import { ConfirmModal } from "./confirmModal";
+import { attachLongPress } from "./longPress";
 import { VoiceMemoRecorder, RecordResult } from "./recorder";
 import { LocalOcr } from "./ocr";
 import {
@@ -62,7 +63,6 @@ const STRIKE_MS = 350;
 // A paper tray for the Paper drawer label; "archive" already means the Archive here.
 const PAPER_DRAWER_ICON = "inbox";
 const TAG_CHIPS_TOP_N = 8;
-const LONG_PRESS_MS = 500;
 // Cards are rendered in windows of this size; an IntersectionObserver sentinel
 // appends the next window when the user scrolls near the bottom. Keeps the DOM
 // small on large vaults — full up-front rendering made mobile scrolling stutter.
@@ -123,7 +123,6 @@ function formatStamp(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
     `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
-const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 
 interface CardData {
   file: TFile;
@@ -1134,67 +1133,6 @@ export class JotDropView extends ItemView {
         // try next candidate
       }
     }
-  }
-
-  /**
-   * Long-press detection via pointer events (works for mouse and touch).
-   * Timer starts on pointerdown, cancels on movement > threshold or pointerup.
-   * On fire: enter selection mode (or toggle if already active). The subsequent
-   * click event is consumed in the capture phase so normal click handlers do not also fire.
-   */
-  private attachLongPress(cardEl: HTMLElement, path: string): void {
-    let timer: number | null = null;
-    let startX = 0;
-    let startY = 0;
-    let fired = false;
-
-    const cancel = () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    cardEl.addEventListener("pointerdown", (e: PointerEvent) => {
-      // Primary button / touch / pen only — leave right-click alone.
-      if (e.button !== 0 && e.pointerType === "mouse") return;
-      startX = e.clientX;
-      startY = e.clientY;
-      fired = false;
-      cancel();
-      timer = window.setTimeout(() => {
-        timer = null;
-        fired = true;
-        if (this.selectionMode) this.toggleSelect(path);
-        else this.enterSelection(path);
-      }, LONG_PRESS_MS);
-    });
-
-    cardEl.addEventListener("pointermove", (e: PointerEvent) => {
-      if (timer === null) return;
-      if (
-        Math.abs(e.clientX - startX) > LONG_PRESS_MOVE_THRESHOLD_PX ||
-        Math.abs(e.clientY - startY) > LONG_PRESS_MOVE_THRESHOLD_PX
-      ) {
-        cancel();
-      }
-    });
-    cardEl.addEventListener("pointerup", cancel);
-    cardEl.addEventListener("pointercancel", cancel);
-    cardEl.addEventListener("pointerleave", cancel);
-
-    cardEl.addEventListener(
-      "click",
-      (e) => {
-        if (fired) {
-          // Long-press already acted; consume the subsequent click.
-          fired = false;
-          e.stopPropagation();
-          e.preventDefault();
-        }
-      },
-      true,
-    );
   }
 
   /** The player keeps presses on its controls to itself: the board only sees it take the focus. Keyboard focus is left
@@ -2303,7 +2241,7 @@ export class JotDropView extends ItemView {
       this.attachDragHandlers(cardEl, card);
     }
 
-    this.attachLongPress(cardEl, file.path);
+    attachLongPress(cardEl, () => (this.selectionMode ? this.toggleSelect(file.path) : this.enterSelection(file.path)));
 
     // A file can be attached where the note can change: not in Trash, a read-only group, a conflict copy or a drawing file.
     const groupNote = this.plugin.cloud?.spaceOf(file.path);

@@ -17,6 +17,7 @@
     "check:list-editor": "node scripts/check-list-editor.cjs",
     "check:list-editor-browser": "python scripts/check-list-editor-browser.py",
     "check:format-bar-browser": "python scripts/check-format-bar-browser.py",
+    "check:long-press-browser": "python scripts/check-long-press-browser.py",
     "check:manual-order": "node scripts/check-manual-order.cjs",
     "check:statusbar-contrast": "node scripts/check-statusbar-contrast.cjs",
     "check:android-navigation": "node scripts/check-android-navigation.cjs",
