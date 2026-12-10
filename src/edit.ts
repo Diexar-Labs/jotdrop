@@ -8,8 +8,11 @@ import { DEFAULT_WARN, WARN_OPTIONS, warnReminder, withPaperDrawer } from "../cl
 import { MarkdownHelpModal } from "./markdownHelp";
 import { t } from "./i18n";
 import { keepModalAboveKeyboard } from "./mobileKeyboard";
-import { enhanceListEditing, toggleChecklistOnTextArea } from "./listEditor";
-import { createFormatBar, FormatBar } from "./formatBar";
+import { createFormatBar, deletedWithSubs, FormatBar } from "./formatBar";
+import { createBodyEditor } from "../cloud/web/editor-src/md-editor.mjs";
+import type { BodyEditor, BodyEditorLabels } from "../cloud/web/editor-src/md-editor.mjs";
+import editorCss from "../cloud/web/editor.css";
+import editorObsidianCss from "./editor-obsidian.css";
 import { AskJotDropModal } from "./askJotDrop";
 import { draftAnswer } from "./ai";
 import { fileKind, isFileEmbed, renderFileChip } from "./fileKinds";
@@ -79,16 +82,19 @@ export class EditNoteModal extends Modal {
   // written back on save so the level survives the round-trip.
   private titleLevel = 1;
   private titleInputEl!: HTMLInputElement;
-  private bodyEl!: HTMLTextAreaElement;
   private chipsEl!: HTMLElement;
   private tagInputEl: HTMLInputElement | null = null;
   private touchStartX: number | null = null;
   private touchStartY: number | null = null;
   private touchOnTextField = false;
   private cleanupKeyboard: (() => void) | null = null;
-  private cleanupListEditor: (() => void) | null = null;
   private formatBar: FormatBar | null = null;
+  // The note's text: the editor of the web app (cloud/web/editor-src), with the checklist grips (design checklists-77-v2).
+  private editor: BodyEditor | null = null;
+  // The Markdown switch: the codes show in the text. Kept per device, as on the web.
+  private markdownMode = false;
   private dropReady = false;
+  private footerEl: HTMLElement | null = null;
   private escapeScope: Scope | null = null;
   // The warning picked in this modal; it is not stored, the reminder it made is.
   private warnChoice = "";
@@ -111,7 +117,8 @@ export class EditNoteModal extends Modal {
 
   async onOpen(): Promise<void> {
     this.contentEl.addClass("jotdrop-edit-modal");
-    this.cleanupKeyboard = keepModalAboveKeyboard(this);
+    this.markdownMode = this.app.loadLocalStorage(EDITOR_MODE) === "markdown";
+    this.cleanupKeyboard = keepModalAboveKeyboard(this, () => { if (this.editor?.hasFocus()) this.editor.revealCaret(); });
     this.registerNavHandlers();
     this.registerEscapeSaves();
     await this.loadNote(this.file);
@@ -129,6 +136,9 @@ export class EditNoteModal extends Modal {
     // so ours sits in a child scope pushed on top of it. Nested dialogs push theirs above, so Esc there is theirs.
     const scope = new Scope(this.scope);
     scope.register([], "Escape", () => {
+      // Obsidian hears the key before the editor does. An item that is being dragged goes back and an open table cell
+      // closes without its change: then the key is the editor's, and the window stays as it is.
+      if (this.editor?.usesEscape()) return true;
       void this.saveAndClose();
       return false;
     });
@@ -137,6 +147,7 @@ export class EditNoteModal extends Modal {
   }
 
   private async saveAndClose(): Promise<void> {
+    this.editor?.flush();
     if (this.isDirty() && !(await this.persist())) return;
     this.close();
   }
@@ -172,7 +183,9 @@ export class EditNoteModal extends Modal {
     this.titleEl.setText(this.file.basename);
 
     const raw = await this.app.vault.read(this.file);
-    const rawBody = stripFrontmatter(raw).replace(/^\n+/, "");
+    // Windows line ends are read as plain ones, as the text box did that stood here: the editor keeps a \r as a sign at
+    // the end of its line, and typing would land behind it. A note that is changed is written with plain line ends.
+    const rawBody = stripFrontmatter(raw).replace(/\r\n?/g, "\n").replace(/^\n+/, "");
     const { textPart, embeds } = splitBodyAndEmbeds(rawBody);
     // Split off the explicit title (first `# heading`). No heading → empty
     // title and the card keeps deriving one from the first words of the body.
@@ -202,6 +215,9 @@ export class EditNoteModal extends Modal {
     this.originalTags = [...meta.tags];
     this.removedFiles = [];
 
+    // Another note starts with an editor of its own: nothing of the note before can come back with Undo.
+    this.editor?.destroy();
+    this.editor = null;
     this.buildLayout();
   }
 
@@ -241,7 +257,7 @@ export class EditNoteModal extends Modal {
         // bar or emoji panel scrolls them sideways — never treat either as navigation.
         this.touchOnTextField =
           isTextFieldElement(e.target) ||
-          (e.targetNode !== null && e.targetNode.instanceOf(Element) && e.targetNode.closest(".jotdrop-format-bar, .jotdrop-emoji-panel") !== null);
+          (e.targetNode !== null && e.targetNode.instanceOf(Element) && e.targetNode.closest(".jotdrop-format-bar, .jotdrop-emoji-panel, .jd-editor-host") !== null);
       },
       { passive: true },
     );
@@ -284,6 +300,7 @@ export class EditNoteModal extends Modal {
       target += delta;
     }
     if (target < 0 || target >= this.nav.files.length) return;
+    this.editor?.flush();
     if (this.isDirty() && !(await this.persist())) return;
     this.nav.index = target;
     await this.loadNote(this.nav.files[target]);
@@ -308,8 +325,12 @@ export class EditNoteModal extends Modal {
     const root = this.contentEl;
     this.formatBar?.destroy();
     this.formatBar = null;
-    this.cleanupListEditor?.();
+    // The editor outlives a rebuild of this window (an attachment added or taken off): its text, caret and Undo stay,
+    // and the focus comes back to it when it had it (a screenshot pasted while typing).
+    const typing = this.editor?.hasFocus() ?? false;
+    this.editor?.element.parentElement?.detach();
     root.empty();
+    this.footerEl?.remove();
 
     this.renderNavHeader(root);
 
@@ -327,40 +348,38 @@ export class EditNoteModal extends Modal {
       this.state.title = this.titleInputEl.value;
     });
 
-    this.bodyEl = root.createEl("textarea", {
-      cls: "jotdrop-edit-body",
-    });
-    this.bodyEl.rows = 12;
-    this.bodyEl.value = this.state.body;
-    this.cleanupListEditor = enhanceListEditing(this.bodyEl);
-    this.bodyEl.addEventListener("input", () => {
-      this.state.body = this.bodyEl.value;
-    });
-    // The formatting bar right above the text (design opmaak-editor, part 8); the codes stay visible in the text.
-    this.formatBar = createFormatBar(this.app, this.bodyEl, {
-      moveChecked: () => this.plugin.settings.moveChecked,
-      parentScope: () => this.escapeScope,
-    });
-    this.bodyEl.parentElement?.before(this.formatBar.element);
+    // The editor stands in a box of its own, exactly as high as itself. When the keyboard opens, Obsidian Mobile brings
+    // the place of the page's selection above it. A caret inside the editor's shadow root shows to the page as an empty
+    // range on the editor's parent, and Obsidian then takes that parent's whole box. With the window's scrolling content
+    // as the parent, that box ends at the bottom of the window, and the scroll pushed the line with the caret out of
+    // view. With this box as the parent, Obsidian brings the editor above the keyboard.
+    const box = this.editor?.element.parentElement ?? root.createDiv({ cls: "jotdrop-edit-editor-box" });
+    root.append(box);
+    const editor = this.editor ?? this.createEditor(box);
+    this.editor = editor;
+    // The formatting bar right above the text (design opmaak-editor, part 8).
+    this.formatBar = createFormatBar(this.app, editor, { parentScope: () => this.escapeScope });
+    box.before(this.formatBar.element);
+    if (typing) editor.focus();
 
-    const footer = root.createDiv({ cls: "jotdrop-edit-footer" });
+    // On a phone the note itself comes first (Eric, 10 dec 2026): the title and the text, and under them the colour,
+    // the buttons, the reminder and the tags. Save and Cancel stand there under what scrolls, so they are always in
+    // reach, above the keyboard and above Android's navigation buttons.
+    if (Platform.isMobile) root.append(controls);
+    const footer = (Platform.isMobile ? this.modalEl : root).createDiv({ cls: "jotdrop-edit-footer" });
+    this.footerEl = footer;
     const cancel = footer.createEl("button", { text: t("action_cancel") });
     cancel.addEventListener("click", () => this.close());
     const save = footer.createEl("button", { text: t("action_save"), cls: "mod-cta" });
     save.addEventListener("click", () => void this.save());
 
     // Desktop: files dragged onto the editor, or pasted (a screenshot), are attached like "Attach file".
-    // A paste with text (from Word or a web page) stays a text paste.
-    const pastedFiles = (e: ClipboardEvent): File[] =>
-      e.clipboardData && !Array.from(e.clipboardData.types).includes("text/plain") ? Array.from(e.clipboardData.files) : [];
-    for (const field of [this.titleInputEl, this.bodyEl]) {
-      field.addEventListener("paste", (e) => {
-        const files = pastedFiles(e as ClipboardEvent);
-        if (!files.length) return;
-        e.preventDefault();
-        void this.addFiles(files);
-      });
-    }
+    this.titleInputEl.addEventListener("paste", (e) => {
+      const files = pastedFiles(e);
+      if (!files.length) return;
+      e.preventDefault();
+      void this.addFiles(files);
+    });
     if (!this.dropReady) {
       this.dropReady = true;
       const carriesFiles = (e: DragEvent): boolean => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
@@ -383,13 +402,55 @@ export class EditNoteModal extends Modal {
         if (files.length) void this.addFiles(files);
       });
     }
+  }
 
-    this.bodyEl.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        void this.save();
-      }
+  /**
+   * The editor of the note's text: the one of the web app (cloud/web/editor-src), so a task has a box to tick, a handle
+   * to drag it with and a cross, and the checked items stand in a part of their own that folds. The Markdown codes are
+   * out of sight unless the Markdown switch is on. It draws in a shadow root: its own sheet goes in as a constructed
+   * style sheet, and Obsidian's colours and this window's sizes through the custom properties in styles.css.
+   */
+  private createEditor(parent: HTMLElement): BodyEditor {
+    const sheet = new (parent.win as Window & { CSSStyleSheet: typeof CSSStyleSheet }).CSSStyleSheet();
+    sheet.replaceSync(editorCss + editorObsidianCss);
+    const editor = createBodyEditor({
+      parent,
+      value: this.state.body,
+      formatted: !this.markdownMode,
+      stylesheet: sheet,
+      labels: editorLabels(),
+      moveChecked: () => this.plugin.settings.moveChecked,
+      checkedFolded: () => foldedNotes(this.app).includes(this.file.path),
+      onCheckedFold: (folded) => keepFolded(this.app, this.file.path, folded),
+      onChange: (text) => { this.state.body = text; },
+      onState: (state) => this.formatBar?.show(state),
+      // One item gone shows; sub-items that went along with it are told (design checklists-77-v2, 24.4).
+      onItemDeleted: (count) => { if (count) new Notice(deletedWithSubs(count)); },
+      isTableTool: (element) => this.formatBar?.owns(element) ?? false,
     });
+    editor.element.addClass("jotdrop-edit-editor");
+    // Before the editor's own keys and paste: Ctrl+Enter saves, and a pasted file (a screenshot) is attached.
+    editor.element.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+      e.preventDefault();
+      e.stopPropagation();
+      void this.save();
+    }, true);
+    editor.element.addEventListener("paste", (e) => {
+      const files = pastedFiles(e);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void this.addFiles(files);
+    }, true);
+    return editor;
+  }
+
+  /** The Markdown switch: the codes in the text, or the text as it reads. The choice stays on this device. */
+  private setMarkdownMode(on: boolean): void {
+    this.markdownMode = on;
+    this.app.saveLocalStorage(EDITOR_MODE, on ? "markdown" : "simple");
+    this.editor?.setFormatted(!on);
   }
 
   /**
@@ -485,10 +546,8 @@ export class EditNoteModal extends Modal {
       cls: "jotdrop-edit-linkbtn",
       text: t("action_checklist"),
     });
-    checkBtn.addEventListener("click", () => {
-      toggleChecklistOnTextArea(this.bodyEl, this.plugin.settings.moveChecked);
-      this.state.body = this.bodyEl.value;
-    });
+    // The Checklist button of the editor, with "Move checked items to the bottom".
+    checkBtn.addEventListener("click", () => this.editor?.apply("checklist"));
 
     // Like "Drawing" in the photo menu of the Android editor: a new drawing goes into this note.
     const drawBtn = pinWrap.createEl("button", {
@@ -511,6 +570,18 @@ export class EditNoteModal extends Modal {
       const aiBtn = pinWrap.createEl("button", { cls: "jotdrop-edit-linkbtn jotdrop-edit-aibtn", text: label });
       aiBtn.addEventListener("click", () => this.askAi(kind));
     }
+
+    // In words and with a tick, not only pressed: "Markdown" or "✓ Markdown".
+    const markdownBtn = pinWrap.createEl("button", {
+      cls: "jotdrop-edit-linkbtn jotdrop-edit-markdownbtn",
+      text: t(this.markdownMode ? "editor_markdown_on" : "editor_markdown"),
+      attr: { "aria-pressed": String(this.markdownMode), title: t("editor_markdown_hint") },
+    });
+    markdownBtn.addEventListener("click", () => {
+      this.setMarkdownMode(!this.markdownMode);
+      markdownBtn.setText(t(this.markdownMode ? "editor_markdown_on" : "editor_markdown"));
+      markdownBtn.setAttribute("aria-pressed", String(this.markdownMode));
+    });
 
     const helpBtn = pinWrap.createEl("button", {
       cls: "jotdrop-edit-linkbtn",
@@ -722,18 +793,9 @@ export class EditNoteModal extends Modal {
     if (this.tagInputEl) this.chipsEl.appendChild(this.tagInputEl);
   }
 
+  /** A link to another note at the caret (in a table, in the open cell): one step for Undo. */
   private insertLinkAtCursor(linkPath: string): void {
-    const ta = this.bodyEl;
-    const insert = `[[${linkPath}]]`;
-    const start = ta.selectionStart ?? ta.value.length;
-    const end = ta.selectionEnd ?? ta.value.length;
-    const before = ta.value.slice(0, start);
-    const after = ta.value.slice(end);
-    ta.value = `${before}${insert}${after}`;
-    const caret = start + insert.length;
-    ta.selectionStart = ta.selectionEnd = caret;
-    ta.focus();
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    this.editor?.insertText(`[[${linkPath}]]`);
   }
 
   /**
@@ -883,16 +945,20 @@ export class EditNoteModal extends Modal {
   }
 
   private askAi(kind: "rewrite" | "checklist"): void {
+    // A table cell that is still open goes into the text first.
+    this.editor?.flush();
     if (!this.state.body.trim()) { new Notice(t("notice_ai_write_first")); return; }
     const title = this.state.title;
     new AskJotDropModal(this.app, this.plugin, {
       editor: {
         title, text: this.state.body, kind,
         use: (answer, replace) => {
-          this.state.body = draftAnswer(title, this.state.body, answer, replace);
-          this.bodyEl.value = this.state.body;
-          // The list editor's preview follows the text area's input event.
-          this.bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+          const editor = this.editor;
+          if (!editor) return;
+          // One replacement in the editor, so Undo brings the text from before the answer back. The focus stays in
+          // the Ask JotDrop window, which closes itself.
+          const draft = draftAnswer(title, editor.getValue(), answer, replace);
+          editor.replace({ from: 0, to: editor.getValue().length, insert: draft, selFrom: draft.length }, false);
           new Notice(t("notice_ai_save_to_keep"));
         },
       },
@@ -906,6 +972,8 @@ export class EditNoteModal extends Modal {
 
   /** Writes the current state to the file without closing (also used by [navigate]). */
   private async persist(): Promise<boolean> {
+    // A table cell that is still open goes into the text first.
+    this.editor?.flush();
     try {
       const embedsChanged =
         this.state.embedLines.length !== this.originalEmbeds.length ||
@@ -960,12 +1028,58 @@ export class EditNoteModal extends Modal {
     this.plugin.cloud?.endEdit(this.file.path);
     this.formatBar?.destroy();
     this.formatBar = null;
-    this.cleanupListEditor?.();
-    this.cleanupListEditor = null;
+    this.editor?.destroy();
+    this.editor = null;
+    this.footerEl = null;
     this.cleanupKeyboard?.();
     this.cleanupKeyboard = null;
     this.contentEl.empty();
   }
+}
+
+// The Markdown switch of the edit window, kept on this device (the web app keeps it per browser).
+const EDITOR_MODE = "jotdrop-editor-mode";
+// Whether the checked items of a note are folded is kept on this device, by the note's path: only notes that differ
+// from the usual, which is open, and the 300 folded last (as the web app, design checklists-77-v2, part 25).
+const FOLDED_NOTES = "jotdrop-checked-folded";
+const FOLDED_MAX = 300;
+
+function foldedNotes(app: App): string[] {
+  const kept: unknown = app.loadLocalStorage(FOLDED_NOTES);
+  return Array.isArray(kept) ? (kept as unknown[]).filter((path): path is string => typeof path === "string") : [];
+}
+
+function keepFolded(app: App, path: string, folded: boolean): void {
+  const others = foldedNotes(app).filter((own) => own !== path);
+  app.saveLocalStorage(FOLDED_NOTES, folded ? [...others, path].slice(-FOLDED_MAX) : others);
+}
+
+/** Files that were pasted without text (a screenshot); a paste with text (from Word or a web page) stays a text paste. */
+function pastedFiles(e: ClipboardEvent): File[] {
+  return e.clipboardData && !Array.from(e.clipboardData.types).includes("text/plain") ? Array.from(e.clipboardData.files) : [];
+}
+
+/** What the editor calls its parts, in the language of Obsidian. */
+function editorLabels(): BodyEditorLabels {
+  return {
+    note: t("editor_note"),
+    placeholder: t("editor_placeholder"),
+    done: t("editor_task_done"),
+    table: t("table_title"),
+    keys: t("editor_keys"),
+    drag: t("list_drag"),
+    deleteItem: t("list_delete_item"),
+    addItem: t("list_add_item"),
+    checkedItems: (count) => t(count === 1 ? "list_checked_item" : "list_checked_items", String(count)),
+    showChecked: t("list_show_checked"),
+    hideChecked: t("list_hide_checked"),
+    grid: {
+      table: t("table_title"),
+      cell: (row: number, column: number) => (row === 0 ? t("table_cell_header", String(column + 1)) : t("table_cell", String(row), String(column + 1))),
+      typeAbove: t("table_type_above"),
+      typeBelow: t("table_type_below"),
+    },
+  };
 }
 
 /**
@@ -1006,7 +1120,8 @@ export class InsertLinkModal extends SuggestModal<TFile> {
 /** True when the event target is a text-editing element (input/textarea/contenteditable). */
 function isTextFieldElement(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return true;
-  return target instanceof HTMLElement && target.isContentEditable;
+  // An event from inside the note editor arrives with the editor's own element as its target (a shadow root).
+  return target instanceof HTMLElement && (target.isContentEditable || target.classList.contains("jd-editor-host"));
 }
 
 /**

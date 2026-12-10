@@ -46,13 +46,24 @@ const fs = require("node:fs");
   ]) assert.equal(listEnterEdit(text, caret, end), null, `Unexpected list edit for ${JSON.stringify(text)}`);
   // A formatted line that is no list keeps an ordinary Enter in the raw text box (no signs carried on).
   assert.equal(listEnterEdit("**bold**", 6), null);
-  for (const source of ["src/capture.ts", "src/edit.ts"]) {
-    const editor = fs.readFileSync(source, "utf8");
-    assert.match(editor, /this\.cleanupListEditor = enhanceListEditing\(/, `${source} must enable list editing`);
-    assert.match(editor, /this\.cleanupListEditor\?\.\(\)/, `${source} must clean up its list editor`);
-    // The Checklist button goes through the shared core, with the setting "Move checked items to the bottom".
-    assert.match(editor, /toggleChecklistOnTextArea\(this\.\w+, this\.plugin\.settings\.moveChecked\)/, `${source} must use the shared Checklist button`);
-  }
+  // The quick-capture box is a text box with the list editor.
+  const capture = fs.readFileSync("src/capture.ts", "utf8");
+  assert.match(capture, /this\.cleanupListEditor = enhanceListEditing\(/, "src/capture.ts must enable list editing");
+  assert.match(capture, /this\.cleanupListEditor\?\.\(\)/, "src/capture.ts must clean up its list editor");
+  // The Checklist button goes through the shared core, with the setting "Move checked items to the bottom".
+  assert.match(capture, /toggleChecklistOnTextArea\(this\.\w+, this\.plugin\.settings\.moveChecked\)/, "src/capture.ts must use the shared Checklist button");
+  // The edit window has the note editor of the web app instead (cloud/web/editor-src/md-editor.mjs): Enter, Tab and the
+  // Checklist button are the editor's (checked in the browser by scripts/check-format-bar-browser.py).
+  const edit = fs.readFileSync("src/edit.ts", "utf8");
+  assert.doesNotMatch(edit, /enhanceListEditing|toggleChecklistOnTextArea/, "src/edit.ts must not put the text box's list editor on top of the note editor");
+  assert.match(edit, /import \{ createBodyEditor \} from "\.\.\/cloud\/web\/editor-src\/md-editor\.mjs"/, "src/edit.ts must use the web app's note editor");
+  const made = edit.indexOf("createBodyEditor({");
+  assert.ok(made > 0, "src/edit.ts must build its text with createBodyEditor");
+  const options = edit.slice(made, edit.indexOf("});", made));
+  assert.match(options, /moveChecked: \(\) => this\.plugin\.settings\.moveChecked,/, "the note editor must follow \"Move checked items to the bottom\"");
+  assert.match(options, /onChange: \(text\) => \{ this\.state\.body = text; \}/, "the window's draft must follow the note editor");
+  assert.match(edit, /addEventListener\("click", \(\) => this\.editor\?\.apply\("checklist"\)\)/, "the window's Checklist button must go through the note editor");
+  assert.equal(edit.match(/this\.editor\?\.destroy\(\);\s*this\.editor = null;/g)?.length, 2, "src/edit.ts must clean up its note editor for another note and on close");
   // Tab and Shift+Tab, and the Checklist button, in a real text box (jsdom-free: a small stand-in with the same calls).
   const { toggleChecklistOnTextArea, enhanceListEditing } = loaded.exports;
   const fakeArea = (value, start, end = start) => {

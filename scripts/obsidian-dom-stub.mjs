@@ -25,11 +25,19 @@ globalThis.createDiv = (options) => make("div", options);
 globalThis.createSpan = (options) => make("span", options);
 // Obsidian's `win`: the window an element or document belongs to.
 Object.defineProperty(Node.prototype, "win", { configurable: true, get() { return (this.ownerDocument ?? this).defaultView; } });
+// Obsidian's `detach`: the node out of its parent, kept for later.
+Node.prototype.detach = function () { this.parentNode?.removeChild(this); };
 
 export const Platform = { isMacOS: false, isMobile: false };
 export const getLanguage = () => "en";
 export const getIcon = () => null;
 export const setIcon = () => {};
+
+// A notice is kept in `window.notices`, for the check to read.
+export class Notice {
+  constructor(message) { (globalThis.notices ??= []).push(String(message)); }
+  hide() {}
+}
 
 export class Scope {
   constructor(parent) { this.parent = parent; this.keys = []; }
@@ -44,9 +52,16 @@ export class Menu {
     this.items.push(item);
     return this;
   }
+  addSeparator() {
+    this.items.push({ separator: true });
+    return this;
+  }
   showAtPosition() {
+    // As Obsidian does: one menu at a time.
+    for (const open of document.querySelectorAll(".menu")) open.remove();
     const box = document.body.createDiv({ cls: "menu" });
     for (const item of this.items) {
+      if (item.separator) { box.createDiv({ cls: "menu-separator" }); continue; }
       const button = box.createEl("button", { cls: "menu-item", text: item.title });
       button.addEventListener("click", () => { box.remove(); item.handler?.(); });
     }

@@ -298,6 +298,19 @@ def check_cross_and_keys(page):
     page.keyboard.press("End")
     page.evaluate(PASTE, "a\nb")
     assert body_text(page).endswith("\n\ntwoa\nb\none"), body_text(page)
+    # Text from a Windows program comes with \r\n: no \r stays in the note, off a list and in a task, and Undo takes
+    # the paste back as one step.
+    pasted = body_text(page)
+    page.evaluate(PASTE, "c\r\nd")
+    assert body_text(page).endswith("\n\ntwoa\nbc\nd\none") and "\r" not in body_text(page), repr(body_text(page))
+    page.keyboard.press("ControlOrMeta+z")
+    assert body_text(page) == pasted, repr(body_text(page))
+    page.locator(LINES, has_text="olives").first.click()
+    page.keyboard.press("End")
+    page.evaluate(PASTE, "black\r\nfigs")
+    assert "- [ ] olivesblack\n- [ ] figs\n- [x] wine" in body_text(page) and "\r" not in body_text(page), repr(body_text(page))
+    page.keyboard.press("ControlOrMeta+z")
+    assert body_text(page) == pasted, repr(body_text(page))
     close_note(page)
     return {"cross": True}
 

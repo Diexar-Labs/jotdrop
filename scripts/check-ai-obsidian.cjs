@@ -744,7 +744,12 @@ function fakeVault(TFile, initial) {
   assert.match(view, /t\("action_ai_summarize"\)[\s\S]*openAsk\(\{ file, summarize: true \}\)/);
   assert.match(edit, /\["rewrite", t\("action_ai_rewrite"\)\], \["checklist", t\("action_ai_checklist"\)\]/);
   assert.match(settings, /renderAiSettings\(containerEl\.createDiv/);
-  assert.match(edit, /this\.bodyEl\.value = this\.state\.body;\s*\/\/[^\n]*\n\s*this\.bodyEl\.dispatchEvent\(new Event\("input"/, "the list editor's preview follows an AI answer in the draft");
+  // An answer goes into the note editor as one replacement (one step for Undo) without taking the focus; the window's
+  // draft follows the editor, and nothing is saved before Save.
+  const useAnswer = edit.slice(edit.indexOf("use: (answer, replace) => {"), edit.indexOf("openNote: () => {}", edit.indexOf("use: (answer, replace) => {")));
+  assert.match(useAnswer, /const draft = draftAnswer\(title, editor\.getValue\(\), answer, replace\);\s*editor\.replace\(\{ from: 0, to: editor\.getValue\(\)\.length, insert: draft, selFrom: draft\.length \}, false\);\s*new Notice\(t\("notice_ai_save_to_keep"\)\);/, "an AI answer goes into the editor's draft as one replacement");
+  assert.doesNotMatch(useAnswer, /persist\(|save\(|modify\(|process\(/, "an AI answer is never saved before Save");
+  assert.match(edit, /onChange: \(text\) => \{ this\.state\.body = text; \}/, "the window's draft follows the note editor");
   for (const key of ["action_ask_jotdrop", "action_ask_about_note", "action_ai_summarize", "action_ai_rewrite", "action_ai_checklist", "cmd_ask_jotdrop", "notice_ai_write_first", "notice_ai_save_to_keep"]) {
     assert.equal(i18n.split(`  ${key}: `).length, 3, `${key} in English and Dutch`);
   }

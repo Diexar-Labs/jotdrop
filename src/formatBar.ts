@@ -1,20 +1,20 @@
-import { App, Menu, Modal, Platform, Scope, getIcon, setIcon } from "obsidian";
-import { activeFormats, applyFormat, blocks, indentEdit, parseTable, tableEdit } from "../cloud/shared/format.mjs";
-import { createTableGrid } from "../cloud/shared/table-grid.mjs";
+import { App, Menu, Notice, Platform, Scope, getIcon, setIcon } from "obsidian";
+import { deleteCheckedEdit, deleteItemEdit, uncheckAllEdit } from "../cloud/shared/format.mjs";
+import type { BodyEditor, BodyEditorState, TextEdit } from "../cloud/web/editor-src/md-editor.mjs";
 import { ConfirmModal } from "./confirmModal";
 import { t } from "./i18n";
-import { applyTextEdit, toggleChecklistOnTextArea } from "./listEditor";
-
-interface TextEdit { from: number; to: number; insert: string; selFrom?: number; selTo?: number }
-interface TableRun { kind: string; fromLine: number; toLine: number; from: number; to: number }
-type TableGrid = ReturnType<typeof createTableGrid>;
 
 /**
  * The formatting bar of the edit window (design opmaak-editor, part 5.3 and 8; kaarten-en-lijsten, part 7), in the
- * order of the web app. Every button is one replacement from the shared core (cloud/shared/format.mjs) in the text
- * box, so the Markdown codes stay visible and Ctrl+Z undoes it. A button that is "on" is pressed: a thicker edge and a
- * line under it, never only a color.
+ * order of the web app. Every button is one command of the note editor (cloud/web/editor-src/md-editor.mjs): one
+ * replacement from the shared core (cloud/shared/format.mjs), which Undo takes back as one step. A button that is "on"
+ * is pressed: a thicker edge and a line under it, never only a color. While a table cell has the focus, the table bar
+ * stands in its place. Undo and Redo come first in both, and are switched off when they have nothing to do.
  */
+const HISTORY: { step: "undo" | "redo"; icons: string[]; text: string; label: string; key: string; macKey: string }[] = [
+  { step: "undo", icons: ["undo-2", "undo"], text: "↶", label: "format_undo", key: "Ctrl+Z", macKey: "Cmd+Z" },
+  { step: "redo", icons: ["redo-2", "redo"], text: "↷", label: "format_redo", key: "Ctrl+Y", macKey: "Cmd+Shift+Z" },
+];
 const BUTTONS: { command: string; icons: string[]; text: string; label: string; key?: string; pressable?: boolean }[] = [
   { command: "bold", icons: ["bold"], text: "B", label: "format_bold", key: "B", pressable: true },
   { command: "italic", icons: ["italic"], text: "I", label: "format_italic", key: "I", pressable: true },
@@ -56,95 +56,152 @@ function drawIcon(button: HTMLElement, icons: string[], text: string): void {
 
 const shortcut = (key: string): string => (key.length === 1 ? `${Platform.isMacOS ? "Cmd" : "Ctrl"}+${key}` : key);
 
-/** The table that holds this position in the text, as a run from `blocks`. */
-function tableAt(text: string, pos: number): TableRun | undefined {
-  const line = text.slice(0, pos).split("\n").length - 1;
-  return (blocks(text) as TableRun[]).find((run) => run.kind === "table" && line >= run.fromLine && line <= run.toLine);
-}
+const TABLE_BUTTONS: [command: string, text: string, label: string][] = [
+  ["addRow", "table_add_row", "table_add_row_label"],
+  ["addColumn", "table_add_column", "table_add_column_label"],
+  ["deleteRow", "table_delete_row", "table_delete_row_label"],
+  ["deleteColumn", "table_delete_column", "table_delete_column_label"],
+  ["alignLeft", "table_align_left", "table_align_left_label"],
+  ["alignCenter", "table_align_center", "table_align_center_label"],
+  ["alignRight", "table_align_right", "table_align_right_label"],
+  ["bold", "", "format_bold"],
+  ["italic", "", "format_italic"],
+  ["highlight", "", "format_highlight"],
+  ["deleteTable", "table_delete", "table_delete"],
+];
+const CELL_COMMANDS = new Set(["bold", "italic", "highlight"]);
+
+/** What a list action took along that was not in view: the sub-items of a deleted item. */
+export const deletedWithSubs = (count: number): string => t(count === 1 ? "list_deleted_sub" : "list_deleted_subs", String(count));
 
 let panelCount = 0;
 
 export interface FormatBar {
   element: HTMLElement;
+  /** Shows what the editor says: the text bar or the table bar, which buttons are on, and what Undo and Redo can do. */
+  show(state?: BodyEditorState): void;
+  /** Whether the focus in this element still belongs to a table: a table button, the emoji panel, the question before a table goes. */
+  owns(element: Element | null): boolean;
   destroy(): void;
 }
 
 /**
- * The bar for `ta`. `parentScope` is the window's own key scope, so Esc closes the emoji panel first and the next Esc
- * does what it does in the window (save and close).
+ * The bar for `editor`. `parentScope` is the window's own key scope, so Esc closes the emoji panel first and the next
+ * Esc does what it does in the window (save and close).
  */
-export function createFormatBar(
-  app: App,
-  ta: HTMLTextAreaElement,
-  options: { moveChecked: () => boolean; parentScope: () => Scope | null },
-): FormatBar {
+export function createFormatBar(app: App, editor: BodyEditor, options: { parentScope: () => Scope | null }): FormatBar {
   const element = createDiv({ cls: "jotdrop-format" });
   const bar = element.createDiv({ cls: "jotdrop-format-bar", attr: { role: "toolbar", "aria-label": t("format_bar") } });
+  const tableBar = element.createDiv({ cls: "jotdrop-format-bar jotdrop-table-bar", attr: { role: "toolbar", "aria-label": t("table_bar") } });
+  tableBar.hide();
   const panelId = `jotdrop-emoji-panel-${++panelCount}`;
   const panel = element.createDiv({ cls: "jotdrop-emoji-panel", attr: { id: panelId, role: "group", "aria-label": t("format_emoji") } });
   panel.hide();
 
+  const history: HTMLButtonElement[] = [];
+  const pressable: [command: string, button: HTMLButtonElement][] = [];
   const buttons = new Map<string, HTMLButtonElement>();
+  for (const row of [bar, tableBar]) {
+    for (const spec of HISTORY) {
+      const button = row.createEl("button", { cls: "jotdrop-format-btn", attr: { type: "button", "data-history": spec.step } });
+      drawIcon(button, spec.icons, spec.text);
+      button.setAttribute("aria-label", t(spec.label));
+      button.setAttribute("title", `${t(spec.label)} (${Platform.isMacOS ? spec.macKey : spec.key})`);
+      button.disabled = true;
+      history.push(button);
+    }
+  }
   for (const spec of BUTTONS) {
     const button = bar.createEl("button", { cls: "jotdrop-format-btn", attr: { type: "button", "data-format": spec.command } });
     drawIcon(button, spec.icons, spec.text);
     const name = t(spec.label);
     button.setAttribute("aria-label", name);
     button.setAttribute("title", spec.key ? `${name} (${shortcut(spec.key)})` : name);
-    if (spec.pressable) button.setAttribute("aria-pressed", "false");
+    if (spec.pressable) { button.setAttribute("aria-pressed", "false"); pressable.push([spec.command, button]); }
     if (spec.command === "emoji") { button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", panelId); }
     if (spec.command === "more") button.setAttribute("aria-haspopup", "menu");
     buttons.set(spec.command, button);
   }
+  for (const [command, text, label] of TABLE_BUTTONS) {
+    const button = tableBar.createEl("button", { cls: "jotdrop-format-btn", attr: { type: "button", "data-table": command, "aria-label": t(label), title: t(label) } });
+    if (CELL_COMMANDS.has(command)) {
+      drawIcon(button, [command === "highlight" ? "highlighter" : command], command === "bold" ? "B" : command === "italic" ? "I" : "A");
+      button.setAttribute("aria-pressed", "false");
+      pressable.push([command, button]);
+    } else button.setText(t(text));
+    if (command === "deleteTable") button.addClass("mod-warning");
+  }
 
-  function refresh(): void {
-    const active: string[] = activeFormats(ta.value, ta.selectionStart, ta.selectionEnd);
-    for (const [command, button] of buttons) {
-      if (button.hasAttribute("aria-pressed")) button.setAttribute("aria-pressed", String(active.includes(command)));
-    }
-    // In a table the button opens the grid of that table.
-    const name = t(active.includes("table") ? "format_table_edit" : "format_table");
-    buttons.get("table")?.setAttribute("aria-label", name);
-    buttons.get("table")?.setAttribute("title", name);
+  // The question "Delete this table?" takes the focus out of the cell; the table is still the one that is meant.
+  let asking = false;
+
+  function show(state?: BodyEditorState): void {
+    const table = (state?.context ?? editor.context()) === "table";
+    const active = state?.active ?? editor.activeFormats();
+    if (table) { bar.hide(); tableBar.show(); } else { tableBar.hide(); bar.show(); }
+    const canUndo = state?.canUndo ?? editor.canUndo(), canRedo = state?.canRedo ?? editor.canRedo();
+    for (const button of history) button.disabled = !(button.dataset.history === "undo" ? canUndo : canRedo);
+    for (const [command, button] of pressable) button.setAttribute("aria-pressed", String(active.includes(command)));
   }
 
   function run(command: string, button?: HTMLElement): void {
     if (command === "emoji") { togglePanel(); return; }
     if (command === "more" && button) { showMore(button); return; }
-    if (command === "table") { openTable(); return; }
-    if (command === "checklist") {
-      // The Checklist button of the window, with "Move checked items to the bottom".
-      toggleChecklistOnTextArea(ta, options.moveChecked());
-      refresh();
-      return;
-    }
-    const from = ta.selectionStart, to = ta.selectionEnd;
-    const edit = command === "indent" || command === "outdent"
-      ? indentEdit(ta.value, from, to, command === "indent" ? "in" : "out")
-      : applyFormat(ta.value, from, to, command);
-    ta.focus();
-    if (edit) applyTextEdit(ta, edit);
-    refresh();
+    editor.apply(command);
+    show();
+  }
+
+  /**
+   * The checklist actions under More (design checklists-77, 6.4): "Move up", "Move down" and "Delete item" for the
+   * item with the caret, "Uncheck all items" and "Delete checked items" for the whole note. Each is one replacement
+   * from the shared core and is only offered when it would change something: the way to move an item without dragging.
+   */
+  function listActions(): { label: string; act: () => void }[] {
+    const text = editor.getValue(), { from, to } = editor.getSelection();
+    const line = text.slice(0, from).split("\n").length - 1;
+    const actions: { label: string; act: () => void }[] = [];
+    const offer = (label: string, edit: TextEdit | null, notice = ""): void => {
+      if (edit) actions.push({ label: t(label), act: () => { editor.replace(edit); if (notice) new Notice(notice); show(); } });
+    };
+    // The editor knows where a header of checked items stands in the way: nothing moves past one.
+    offer("list_move_up", editor.itemMove("up"));
+    offer("list_move_down", editor.itemMove("down"));
+    const gone = deleteItemEdit(text, line, from, to) as (TextEdit & { count: number }) | null;
+    offer("list_delete_item", gone, gone?.count ? deletedWithSubs(gone.count) : "");
+    offer("list_uncheck_all", uncheckAllEdit(text, from, to) as TextEdit | null, t("list_unchecked_all"));
+    const checked = deleteCheckedEdit(text, from, to) as (TextEdit & { count: number }) | null;
+    offer("list_delete_checked", checked, checked ? t(checked.count === 1 ? "list_deleted_checked_one" : "list_deleted_checked", String(checked.count)) : "");
+    return actions;
   }
 
   function showMore(button: HTMLElement): void {
     const menu = new Menu();
     for (const [command, label] of MORE) menu.addItem((item) => item.setTitle(t(label)).onClick(() => run(command)));
+    const actions = listActions();
+    if (actions.length) menu.addSeparator();
+    for (const action of actions) menu.addItem((item) => item.setTitle(action.label).onClick(action.act));
     const box = button.getBoundingClientRect();
     menu.showAtPosition({ x: box.left, y: box.bottom }, button.ownerDocument);
   }
 
-  function openTable(): void {
-    let table = tableAt(ta.value, ta.selectionStart);
-    if (!table) {
-      // A new table of 3 columns, with an empty line before and after it; then its grid opens.
-      const edit = applyFormat(ta.value, ta.selectionStart, ta.selectionEnd, "table") as TextEdit | null;
-      ta.focus();
-      if (!edit) return;
-      applyTextEdit(ta, edit);
-      table = tableAt(ta.value, edit.selFrom ?? edit.from);
-    }
-    if (table) new TableGridModal(app, ta, table.fromLine, refresh).open();
+  function runTable(command: string): void {
+    if (command !== "deleteTable") { editor.apply(command); show(); return; }
+    // The open cell goes into the text first; then the question, and only "Delete table" there takes the table away.
+    editor.flush();
+    let gone = false;
+    asking = true;
+    const ask = new ConfirmModal(app, { title: t("table_delete"), message: t("table_delete_confirm"), confirmLabel: t("table_delete"), destructive: true }, () => {
+      gone = true;
+      editor.apply("deleteTable");
+      show();
+    });
+    const closed = ask.onClose.bind(ask);
+    ask.onClose = () => {
+      closed();
+      // After the answer has been handled: without it the editor gets the focus back and the text bar returns.
+      window.setTimeout(() => { asking = false; if (!gone) editor.focus(); }, 0);
+    };
+    ask.open();
   }
 
   // Emoji: about 60 common ones and the last 8 used on this device.
@@ -173,7 +230,7 @@ export function createFormatBar(
     panel.show();
     buttons.get("emoji")?.setAttribute("aria-expanded", "true");
     panelScope = new Scope(options.parentScope() ?? undefined);
-    panelScope.register([], "Escape", () => { closePanel(); ta.focus(); return false; });
+    panelScope.register([], "Escape", () => { closePanel(); editor.focus(); return false; });
     app.keymap.pushScope(panelScope);
   }
   function closePanel(): void {
@@ -187,236 +244,44 @@ export function createFormatBar(
     else openPanel();
   }
 
-  // Pressing a button keeps the caret and the selection in the text.
+  // Pressing a button keeps the caret, the selection and an open table cell where they are.
   const keepCaret = (event: MouseEvent): void => { if ((event.target as HTMLElement).closest("button")) event.preventDefault(); };
-  bar.addEventListener("mousedown", keepCaret);
-  panel.addEventListener("mousedown", keepCaret);
+  for (const row of [bar, tableBar, panel]) row.addEventListener("mousedown", keepCaret);
+  for (const row of [bar, tableBar]) {
+    row.addEventListener("click", (event) => {
+      const step = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-history]")?.dataset.history;
+      if (!step) return;
+      if (step === "undo") editor.undo();
+      else editor.redo();
+      show();
+    });
+  }
   bar.addEventListener("click", (event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-format]");
     if (button?.dataset.format) run(button.dataset.format, button);
   });
+  tableBar.addEventListener("click", (event) => {
+    const command = (event.target as HTMLElement).closest<HTMLElement>("button[data-table]")?.dataset.table;
+    if (command) runTable(command);
+  });
   panel.addEventListener("click", (event) => {
     const emoji = (event.target as HTMLElement).closest<HTMLElement>("button[data-emoji]")?.dataset.emoji;
     if (!emoji) return;
-    // An emoji is plain text in the note: one insertion at the caret, as any other button.
-    ta.focus();
-    const from = ta.selectionStart, to = ta.selectionEnd;
-    applyTextEdit(ta, { from, to, insert: emoji, selFrom: from + emoji.length });
+    // An emoji is plain text in the note: one insertion at the caret (in a table, in the open cell), as any other button.
+    editor.insertText(emoji);
     app.saveLocalStorage(RECENT_EMOJI, [emoji, ...recentEmoji().filter((own) => own !== emoji)].slice(0, 8));
     closePanel();
-    refresh();
+    show();
   });
-
-  // Ctrl+B and Ctrl+I (Cmd on a Mac), as on the web.
-  const keydown = (event: KeyboardEvent): void => {
-    if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
-    const key = event.key.toLowerCase();
-    if (key !== "b" && key !== "i") return;
-    event.preventDefault();
-    event.stopPropagation();
-    run(key === "b" ? "bold" : "italic");
-  };
-  const events = ["keyup", "mouseup", "input", "focus", "select"];
-  ta.addEventListener("keydown", keydown);
-  for (const type of events) ta.addEventListener(type, refresh);
-  refresh();
+  show();
 
   return {
     element,
+    show,
+    owns: (target) => asking || (target !== null && (tableBar.contains(target) || panel.contains(target))),
     destroy() {
       closePanel();
-      ta.removeEventListener("keydown", keydown);
-      for (const type of events) ta.removeEventListener(type, refresh);
       element.remove();
     },
   };
-}
-
-const TABLE_BUTTONS: [command: string, text: string, label: string][] = [
-  ["addRow", "table_add_row", "table_add_row_label"],
-  ["addColumn", "table_add_column", "table_add_column_label"],
-  ["deleteRow", "table_delete_row", "table_delete_row_label"],
-  ["deleteColumn", "table_delete_column", "table_delete_column_label"],
-  ["alignLeft", "table_align_left", "table_align_left_label"],
-  ["alignCenter", "table_align_center", "table_align_center_label"],
-  ["alignRight", "table_align_right", "table_align_right_label"],
-  ["bold", "", "format_bold"],
-  ["italic", "", "format_italic"],
-  ["highlight", "", "format_highlight"],
-  ["deleteTable", "table_delete", "table_delete"],
-];
-const CELL_COMMANDS = new Set(["bold", "italic", "highlight"]);
-
-/**
- * The table grid (cloud/shared/table-grid.mjs) in a small window of its own, with the table bar above it (design
- * part 5.4 and 8). Every change goes into the note's text box at once as one tableEdit, rewriting as few lines as
- * possible; the text box stays the only source. Those changes are not in the text box's Ctrl+Z, because the focus is
- * in the grid while they happen.
- */
-class TableGridModal extends Modal {
-  private grid: TableGrid | null = null;
-  private pressable = new Map<string, HTMLButtonElement>();
-  private caret: number | null = null;
-  private outside: TextEdit | null = null;
-  private escapeScope: Scope | null = null;
-  private discard = false;
-
-  constructor(app: App, private ta: HTMLTextAreaElement, private fromLine: number, private done: () => void) {
-    super(app);
-  }
-
-  private run(): TableRun | undefined {
-    return (blocks(this.ta.value) as TableRun[]).find((run) => run.kind === "table" && run.fromLine === this.fromLine);
-  }
-
-  private table(): ReturnType<typeof parseTable> | null {
-    const run = this.run();
-    return run ? parseTable(this.ta.value.slice(run.from, run.to).split("\n")) : null;
-  }
-
-  /** A strip to type above or below the table only where it is at the very start or end of the text. */
-  private edges(): { top: boolean; bottom: boolean } {
-    const run = this.run();
-    return { top: run?.from === 0, bottom: run !== undefined && run.to >= this.ta.value.length };
-  }
-
-  private write(op: Record<string, unknown>): TextEdit | null {
-    const edit = tableEdit(this.ta.value, this.fromLine, op) as TextEdit | null;
-    if (!edit) return null;
-    this.ta.setRangeText(edit.insert, edit.from, edit.to);
-    this.ta.dispatchEvent(new Event("input", { bubbles: true }));
-    return edit;
-  }
-
-  private redraw(): void {
-    const table = this.table();
-    if (!table) { this.close(); return; }
-    this.grid?.update(table, this.edges());
-  }
-
-  onOpen(): void {
-    const table = this.table();
-    if (!table) { this.close(); return; }
-    this.titleEl.setText(t("table_title"));
-    this.modalEl.addClass("jotdrop-table-modal");
-    // On phones the keyboard does not shrink the screen, so the window must stay above it (styles.css).
-    this.containerEl.addClass("jotdrop-table-modal-container");
-    // Esc closes this window and throws away what was typed in the open cell (design part 5.4); the cells left
-    // before stay in the text. A child scope, because the window's own Escape is registered first and would win.
-    this.escapeScope = new Scope(this.scope);
-    this.escapeScope.register([], "Escape", () => { this.discard = true; this.close(); return false; });
-    this.app.keymap.pushScope(this.escapeScope);
-    const bar = this.contentEl.createDiv({ cls: "jotdrop-format-bar jotdrop-table-bar", attr: { role: "toolbar", "aria-label": t("table_bar") } });
-    for (const [command, text, label] of TABLE_BUTTONS) {
-      const button = bar.createEl("button", { cls: "jotdrop-format-btn", attr: { type: "button", "data-table": command, "aria-label": t(label), title: t(label) } });
-      if (CELL_COMMANDS.has(command)) {
-        drawIcon(button, [command === "highlight" ? "highlighter" : command], command === "bold" ? "B" : command === "italic" ? "I" : "A");
-        button.setAttribute("aria-pressed", "false");
-        this.pressable.set(command, button);
-      } else button.setText(t(text));
-      if (command === "deleteTable") button.addClass("mod-warning");
-    }
-    // Pressing a button keeps the open cell and its selection.
-    bar.addEventListener("mousedown", (event) => { if ((event.target as HTMLElement).closest("button")) event.preventDefault(); });
-    bar.addEventListener("click", (event) => {
-      const command = (event.target as HTMLElement).closest<HTMLElement>("button[data-table]")?.dataset.table;
-      if (command) this.command(command);
-    });
-
-    this.grid = createTableGrid(this.contentEl.ownerDocument, {
-      table,
-      edges: this.edges(),
-      labels: {
-        table: t("table_title"),
-        cell: (row: number, column: number) => (row === 0 ? t("table_cell_header", String(column + 1)) : t("table_cell", String(row), String(column + 1))),
-        typeAbove: t("table_type_above"),
-        typeBelow: t("table_type_below"),
-      },
-      // After Esc nothing goes in any more: Obsidian gives the focus back before onClose, and the open cell would
-      // then save itself on losing the focus.
-      onEdit: (op: Record<string, unknown>) => { if (!this.discard && this.write(op)) this.redraw(); },
-      onFocusCell: () => this.showPressed(),
-      onBlurCell: () => this.showPressed(),
-      onLeave: (where: "before" | "after") => this.leave(where),
-      onTypeOutside: (where: "before" | "after") => this.typeOutside(where),
-    });
-    this.contentEl.append(this.grid.element);
-    for (const type of ["keyup", "mouseup", "input"]) this.grid.element.addEventListener(type, () => this.showPressed());
-
-    const footer = this.contentEl.createDiv({ cls: "jotdrop-edit-footer" });
-    footer.createEl("button", { text: t("table_done"), cls: "mod-cta" }).addEventListener("click", () => this.close());
-    // After Obsidian has put the focus in the window: the first cell is ready for typing.
-    window.setTimeout(() => this.grid?.focusCell(0, 0), 0);
-  }
-
-  private showPressed(): void {
-    const active: string[] = this.grid?.activeFormats() ?? [];
-    for (const [command, button] of this.pressable) button.setAttribute("aria-pressed", String(active.includes(command)));
-  }
-
-  private command(command: string): void {
-    const grid = this.grid;
-    if (!grid) return;
-    if (CELL_COMMANDS.has(command)) { grid.applyToCell(command); this.showPressed(); return; }
-    if (command === "deleteTable") {
-      grid.flush();
-      new ConfirmModal(this.app, { title: t("table_delete"), message: t("table_delete_confirm"), confirmLabel: t("table_delete"), destructive: true }, () => {
-        const edit = this.write({ type: "deleteTable" });
-        if (edit) this.caret = edit.selFrom ?? edit.from;
-        this.close();
-      }).open();
-      return;
-    }
-    const cell = grid.activeCell() || grid.lastCell() || { row: 0, column: 0 };
-    grid.flush();
-    const current = this.table();
-    if (!current) return;
-    const align = ({ alignLeft: "left", alignCenter: "center", alignRight: "right" } as Record<string, string>)[command];
-    const op = ({
-      addRow: { type: "addRow", after: cell.row },
-      addColumn: { type: "addColumn", at: cell.column + 1 },
-      deleteRow: { type: "deleteRow", row: cell.row },
-      deleteColumn: { type: "deleteColumn", column: cell.column },
-    } as Record<string, Record<string, unknown>>)[command]
-      || (align ? { type: "setAlign", column: cell.column, align: current.align[cell.column] === align ? "" : align } : null);
-    if (op && this.write(op)) this.redraw();
-    const next = ({
-      addRow: [cell.row + 1, cell.column],
-      addColumn: [cell.row, cell.column + 1],
-      deleteRow: [Math.min(cell.row, current.rows.length - 1), cell.column],
-      deleteColumn: [cell.row, Math.max(0, Math.min(cell.column, current.header.length - 2))],
-    } as Record<string, number[]>)[command] || [cell.row, cell.column];
-    grid.focusCell(next[0], next[1]);
-  }
-
-  /** Out of the grid: back in the text box, on the line right before or after the table. */
-  private leave(where: "before" | "after"): void {
-    const run = this.run();
-    if (run) this.caret = where === "before" ? Math.max(0, run.from - 1) : Math.min(this.ta.value.length, run.to + 1);
-    this.close();
-  }
-
-  /** The strip above or below a table at the edge of the text: a new line, with one empty line next to the table. */
-  private typeOutside(where: "before" | "after"): void {
-    const end = this.ta.value.length;
-    this.outside = where === "before" ? { from: 0, to: 0, insert: "\n\n", selFrom: 0 } : { from: end, to: end, insert: "\n\n", selFrom: end + 2 };
-    this.close();
-  }
-
-  onClose(): void {
-    if (this.escapeScope) this.app.keymap.popScope(this.escapeScope);
-    this.escapeScope = null;
-    // An open cell goes into the text first, as on Save; after Esc it does not.
-    if (!this.discard) this.grid?.flush();
-    this.grid?.destroy();
-    this.grid = null;
-    this.contentEl.empty();
-    this.ta.focus();
-    if (this.outside) applyTextEdit(this.ta, this.outside);
-    else {
-      const at = this.caret ?? this.run()?.from;
-      if (at !== undefined) this.ta.setSelectionRange(at, at);
-    }
-    this.done();
-  }
 }

@@ -1490,18 +1490,23 @@
   outline-offset: 1px;
 }
 
-.jotdrop-edit-body {
-  width: 100%;
-  min-height: 220px;
-  resize: vertical;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-normal);
-  font-family: inherit;
+/* The note editor of the edit window (the web app's editor, cloud/web/editor-src). It draws in a shadow root with its
+   own sheet (cloud/web/editor.css); Obsidian's colours and the sizes of this window reach it through these properties. */
+.jotdrop-edit-editor {
   font-size: 0.95em;
-  line-height: 1.5;
+  --ink: var(--text-normal);
+  --muted: var(--text-muted);
+  --field: var(--background-primary);
+  --field-line: var(--background-modifier-border);
+  --line: var(--background-modifier-border);
+  --edge: var(--background-modifier-border-hover);
+  --focus: var(--interactive-accent);
+  --accent: var(--text-accent);
+  --selected: var(--text-selection);
+  --heading: inherit;
+  --jd-editor-min: 220px;
+  --jd-editor-max: 60vh;
+  --jd-content-min: 0px;
 }
 
 .jotdrop-edit-footer {
@@ -1767,16 +1772,19 @@
   overflow-y: auto;
 }
 
-.modal.jotdrop-edit-fullscreen .jotdrop-list-editor {
+/* Full window: the note editor takes the room that is left, through the box it stands in (src/edit.ts, buildLayout). */
+.modal.jotdrop-edit-fullscreen .jotdrop-edit-editor-box {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 220px;
 }
 
-.modal.jotdrop-edit-fullscreen .jotdrop-edit-body {
+.modal.jotdrop-edit-fullscreen .jotdrop-edit-editor {
   flex: 1 1 auto;
-  resize: none;
+  min-height: 220px;
+  --jd-editor-height: 100%;
+  --jd-editor-max: none;
 }
 
 .jotdrop-capture-textarea {
@@ -1795,13 +1803,11 @@
 
 /* A tab in a list is one level (design kaarten-en-lijsten, part 7): 4 columns, in the text and its bullet layer. */
 .jotdrop-capture-textarea,
-.jotdrop-edit-body,
 .jotdrop-list-editor-preview {
   tab-size: 4;
 }
 
 .jotdrop-capture-textarea:focus,
-.jotdrop-edit-body:focus,
 .jotdrop-edit-taginput:focus {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 1px;
@@ -1990,6 +1996,38 @@
   min-height: 0;
   height: min(260px, max(48px, calc(var(--jotdrop-viewport-height, 100dvh) - 160px)));
   max-height: max(48px, calc(var(--jotdrop-viewport-height, 100dvh) - 160px));
+}
+
+/* The note editor is as high as the text box it replaces and scrolls inside itself, so it stays above the keyboard.
+   Its box is exactly as high: that is what Obsidian Mobile brings above the keyboard (src/edit.ts, buildLayout). */
+.is-mobile .jotdrop-keyboard-modal .jotdrop-edit-editor-box {
+  flex-shrink: 0;
+}
+
+.is-mobile .jotdrop-keyboard-modal .jotdrop-edit-editor {
+  flex-shrink: 0;
+  --jd-editor-min: 0px;
+  --jd-editor-height: min(260px, max(48px, calc(var(--jotdrop-viewport-height, 100dvh) - 160px)));
+  --jd-editor-max: max(48px, calc(var(--jotdrop-viewport-height, 100dvh) - 160px));
+  --jd-content-min: 0px;
+}
+
+/* On a phone the note comes first and its settings stand under it (src/edit.ts): the line that parted them is above
+   them there. Save and Cancel stand under what scrolls and keep their own height. */
+.is-mobile .jotdrop-edit-modal .jotdrop-edit-controls {
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-bottom: 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.is-mobile .jotdrop-keyboard-modal > .jotdrop-edit-footer {
+  flex-shrink: 0;
+}
+
+/* A phone's window has no padding of its own (its content has): Save and Cancel get the same room at the sides. */
+.is-phone .jotdrop-keyboard-modal > .jotdrop-edit-footer {
+  padding: 0 var(--size-4-4) var(--size-4-2);
 }
 
 /* Obsidian Mobile can report a CSS viewport wider than the physical phone,
