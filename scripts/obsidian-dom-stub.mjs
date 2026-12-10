@@ -22,6 +22,9 @@ proto.addClass = function (...names) { this.classList.add(...names); };
 proto.removeClass = function (...names) { this.classList.remove(...names); };
 proto.hasClass = function (name) { return this.classList.contains(name); };
 globalThis.createDiv = (options) => make("div", options);
+globalThis.createSpan = (options) => make("span", options);
+// Obsidian's `win`: the window an element or document belongs to.
+Object.defineProperty(Node.prototype, "win", { configurable: true, get() { return (this.ownerDocument ?? this).defaultView; } });
 
 export const Platform = { isMacOS: false, isMobile: false };
 export const getLanguage = () => "en";

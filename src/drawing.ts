@@ -19,7 +19,7 @@ function ask(app: App, title: string, confirmLabel: string): Promise<boolean> {
   return new Promise((resolve) => {
     let yes = false;
     const modal = new ConfirmModal(app, { title, message: "", confirmLabel, destructive: true }, () => { yes = true; });
-    const close = modal.onClose.bind(modal) as () => void;
+    const close = modal.onClose.bind(modal);
     // The confirm modal closes itself before it calls back, so the answer is read a tick later.
     modal.onClose = () => { close(); window.setTimeout(() => resolve(yes), 0); };
     modal.open();

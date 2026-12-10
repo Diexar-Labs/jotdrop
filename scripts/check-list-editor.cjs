@@ -67,6 +67,11 @@ const fs = require("node:fs");
         },
         createElement: () => ({ className: "", style: {}, setAttribute() {}, append() {}, replaceChildren() {}, after() {}, before() {}, replaceWith() {} }),
         createTextNode: () => ({}),
+        // Obsidian's DOM helpers of the textarea's window.
+        win: {
+          createDiv: () => area.ownerDocument.createElement("div"),
+          createSpan: () => area.ownerDocument.createElement("span"),
+        },
       },
       setSelectionRange(from, to) { area.selectionStart = from; area.selectionEnd = to; },
       focus() {},

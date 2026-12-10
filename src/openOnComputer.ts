@@ -8,7 +8,9 @@ import { t } from "./i18n";
  */
 export async function openOnComputer(fullPath: string): Promise<string> {
   // Electron's shell — desktop only; not part of Obsidian's plugin TS types.
-  const { shell } = require("electron") as { shell: { openPath(path: string): Promise<string>; showItemInFolder(path: string): void } };
+  const { shell } = (window as unknown as {
+    require: (name: "electron") => { shell: { openPath(path: string): Promise<string>; showItemInFolder(path: string): void } };
+  }).require("electron");
   if (opensDirectly(fullPath)) return shell.openPath(fullPath);
   shell.showItemInFolder(fullPath);
   new Notice(t("attach_blocked", visibleName(fullPath.split(/[\\/]/).pop() ?? "")));

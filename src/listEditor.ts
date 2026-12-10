@@ -56,12 +56,11 @@ export function listEnterEdit(value: string, start: number, end = start): TextEd
 /** Keep native textarea selection/IME, with a visual-only bullet layer underneath. */
 export function enhanceListEditing(ta: HTMLTextAreaElement): () => void {
   const doc = ta.ownerDocument;
-  const wrapper = doc.createElement("div");
-  wrapper.className = "jotdrop-list-editor";
+  // Obsidian's DOM helpers of the textarea's own window (a popout has its own); its typings leave them off `Window`.
+  const win = doc.win as Window & typeof globalThis;
+  const wrapper = win.createDiv({ cls: "jotdrop-list-editor" });
   ta.before(wrapper);
-  const preview = doc.createElement("div");
-  preview.className = "jotdrop-list-editor-preview";
-  preview.setAttribute("aria-hidden", "true");
+  const preview = win.createDiv({ cls: "jotdrop-list-editor-preview", attr: { "aria-hidden": "true" } });
   wrapper.append(preview, ta);
   const syncScroll = () => {
     preview.scrollTop = ta.scrollTop;
@@ -76,10 +75,8 @@ export function enhanceListEditing(ta: HTMLTextAreaElement): () => void {
       const marker = !fence ? line.match(LIST_MARKER) : null;
       if (marker && marker[3] === undefined) {
         preview.append(doc.createTextNode(marker[1]));
-        const bullet = doc.createElement("span");
-        bullet.className = "jotdrop-list-bullet";
         // Preserve the source marker's width, keeping wrapping and caret positions exact.
-        bullet.textContent = marker[2];
+        const bullet = win.createSpan({ cls: "jotdrop-list-bullet", text: marker[2] });
         preview.append(bullet, doc.createTextNode(line.slice(marker[1].length + 1)));
       } else {
         preview.append(doc.createTextNode(line));
