@@ -25,11 +25,12 @@ with sync_playwright() as playwright:
                     --background-modifier-border: #888; --text-selection: #aad5ff; }
                 * { box-sizing: border-box; } body { font: 16px Arial; margin: 20px; }
                 </style>""" + "<style>" + css + "</style>" + """
-                <textarea aria-label="Capture" class="jotdrop-capture-textarea"></textarea>
-                <textarea aria-label="Edit" class="jotdrop-edit-body"></textarea>""")
+                <textarea aria-label="Capture" class="jotdrop-capture-textarea"></textarea>""")
             page.add_script_tag(content=bundle)
             page.evaluate("window.cleanups = [...document.querySelectorAll('textarea')].map(ListEditor.enhanceListEditing)")
-            for label in ("Capture", "Edit"):
+            # Only the quick-capture box is a text box with the list editor; the edit window has the note editor of the
+            # web app (scripts/check-format-bar-browser.py).
+            for label in ("Capture",):
                 field = page.get_by_role("textbox", name=label, exact=True)
                 field.fill("- alpha")
                 field.press("End")
@@ -94,7 +95,7 @@ with sync_playwright() as playwright:
             assert page.get_by_role("textbox").first.evaluate("el => getComputedStyle(el).color") != "rgba(0, 0, 0, 0)"
             page.evaluate("window.cleanups.forEach(cleanup => cleanup())")
             assert page.locator(".jotdrop-list-editor").count() == 0
-            assert page.get_by_role("textbox").count() == 2
+            assert page.get_by_role("textbox").count() == 1
             page.close()
         print("Desktop/mobile browser list, undo, IME, safe rendering, wrapping and cleanup checks passed")
     finally:

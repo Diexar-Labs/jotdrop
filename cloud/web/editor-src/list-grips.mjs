@@ -102,6 +102,11 @@ const dragField = StateField.define({
   },
 });
 
+// The editors in which an item is on its way under a pointer. Escape puts it back, so a host that closes on Escape
+// asks `carrying` first and leaves the key to the editor.
+const carried = new WeakSet();
+export const carrying = (view) => carried.has(view);
+
 /** The class of line `index` while an item is dragged, with a space in front; empty for a line that stays. */
 function dragClass(drag, index) {
   if (index >= drag.line && index <= drag.end) return ' cm-jd-away';
@@ -452,6 +457,9 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
       grip.setAttribute('aria-hidden', 'true');
       grip.title = labels.drag;
       grip.addEventListener('pointerdown', (event) => view.plugin(plugin)?.press(grip, event));
+      // A finger that rests on the handle is no long press. On a phone the browser would take one for the text next to
+      // the handle: it puts the caret in that line and opens the keyboard, under an item that is on its way.
+      grip.addEventListener('touchstart', (event) => { if (event.cancelable) event.preventDefault(); }, { passive: false });
       grip.addEventListener('mousedown', (event) => event.preventDefault());
       grip.addEventListener('contextmenu', (event) => event.preventDefault());
       return grip;
@@ -643,6 +651,7 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
         motion: !page.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches,
       });
       scroller.addEventListener('scroll', this.onScroll);
+      carried.add(view);
       return true;
     }
 
@@ -698,6 +707,7 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
     letGo() {
       const { view, held } = this;
       this.held = null;
+      carried.delete(view);
       if (this.wait) cancelAnimationFrame(this.wait);
       this.wait = 0;
       const page = view.dom.ownerDocument;

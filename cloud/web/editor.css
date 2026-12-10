@@ -2,13 +2,13 @@
    style.css does not reach in here; the house colors come through the custom properties, which do. */
 :host { display: block; }
 [hidden] { display: none !important; }
-.jd-editor { color: var(--ink); }
+.jd-editor { color: var(--ink); height: var(--jd-editor-height, auto); }
 /* Like the plain text box it replaces: same field, line and corners. */
-.jd-editor .cm-editor { border: 1.5px solid var(--field-line); border-radius: 10px; background: var(--field); min-height: calc(12 * 1.55em + 1.4rem); max-height: 62vh; }
+.jd-editor .cm-editor { border: 1.5px solid var(--field-line); border-radius: 10px; background: var(--field); height: var(--jd-editor-height, auto); min-height: var(--jd-editor-min, calc(12 * 1.55em + 1.4rem)); max-height: var(--jd-editor-max, 62vh); }
 .jd-editor .cm-editor.cm-focused { outline: 3px solid var(--focus); outline-offset: 3px; }
 .jd-editor .cm-editor .cm-scroller { font-family: inherit; line-height: 1.55; overflow: auto; }
 /* min-width 0: a wide table must not stretch the editor; it scrolls inside its own frame instead. */
-.jd-editor .cm-editor .cm-content { padding: .7rem; caret-color: var(--accent); min-height: calc(12 * 1.55em); min-width: 0; max-width: 100%; }
+.jd-editor .cm-editor .cm-content { padding: .7rem; caret-color: var(--accent); min-height: var(--jd-content-min, calc(12 * 1.55em)); min-width: 0; max-width: 100%; }
 .jd-editor .cm-editor .cm-line { padding: 0; }
 .jd-editor .cm-editor .cm-placeholder { color: var(--muted); }
 .jd-editor .cm-editor ::selection, .jd-editor .cm-editor .cm-content ::selection { background: var(--selected); }

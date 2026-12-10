@@ -13,7 +13,7 @@ import { Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemi
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo, redoDepth, toggleTabFocusMode, undo, undoDepth } from '@codemirror/commands';
 import { activeFormats, applyFormat, backspaceEdit, blocks, checklistEdit, emptyPair, indentEdit, inlineSpans, itemBackspaceEdit, linePrefix, listEnterEdit, listLevels, parseTable, tableEdit, tickEdit } from '/shared/format.mjs';
 import { createTableGrid } from '/shared/table-grid.mjs';
-import { checkedPartChanged, itemMoveEdit, listGrips } from './list-grips.mjs';
+import { carrying, checkedPartChanged, itemMoveEdit, listGrips } from './list-grips.mjs';
 
 // Above this many characters the note shows raw, for speed.
 export const RAW_ABOVE = 50000;
@@ -204,9 +204,9 @@ function decorate(state, formatted, host) {
 /**
  * createBodyEditor({ parent, value, formatted, labels, onChange, onState, onItemDeleted, isTableTool, moveChecked,
  *                     checkedFolded, onCheckedFold, stylesheet })
- *   → { element, getValue, setValue, focus, getSelection, setSelection, replace(edit), insertText(text),
- *       apply(command), activeFormats(), context(), setFormatted(bool), undo(), redo(), canUndo(), canRedo(),
- *       itemMove(direction), refreshChecked(), flush(), destroy() }
+ *   → { element, getValue, setValue, focus, hasFocus(), revealCaret(), getSelection, setSelection,
+ *       replace(edit, focus), insertText(text), apply(command), activeFormats(), context(), setFormatted(bool),
+ *       undo(), redo(), canUndo(), canRedo(), itemMove(direction), usesEscape(), refreshChecked(), flush(), destroy() }
  * onChange(text) runs on every change the user makes (not for setValue); onState({ context, active, canUndo, canRedo })
  * whenever the selection, the text or the focus changes, so the host can show which buttons are on and which bar to
  * show. onItemDeleted(count) runs after the cross on a task deleted it, with the number of sub-items that went along.
@@ -214,7 +214,10 @@ function decorate(state, formatted, host) {
  * that folds (design checklists-77-v2, part 25): checkedFolded() says whether the note that opens has it folded,
  * onCheckedFold(folded) runs when someone folds or unfolds it, and refreshChecked() reads both again after the host's
  * setting changed. itemMove('up' | 'down') gives the replacement that moves the item with the caret, or null when it
- * stays (a header in the way counts).
+ * stays (a header in the way counts). usesEscape() is true while Escape has work inside the editor (an item that is
+ * dragged goes back, an open table cell closes without its change): a host that closes on Escape leaves the key alone
+ * then. `stylesheet` is the address of the editor's style sheet, or the sheet itself for
+ * a host that has no address for it.
  */
 export function createBodyEditor({ parent, value = '', formatted = true, labels: given = {}, onChange, onState, onItemDeleted, isTableTool, moveChecked = () => false, checkedFolded = () => false, onCheckedFold, stylesheet = '/editor.css' }) {
   const doc = parent.ownerDocument;
@@ -226,12 +229,18 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
   element.className = 'jd-editor-host';
   parent.append(element);
   const root = element.attachShadow({ mode: 'open' });
-  const link = doc.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = stylesheet;
   const mount = doc.createElement('div');
   mount.className = 'jd-editor';
-  root.append(link, mount);
+  if (typeof stylesheet === 'string') {
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = stylesheet;
+    root.append(link);
+  } else {
+    // A host without an address for the sheet (Obsidian) hands over the sheet itself.
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, stylesheet];
+  }
+  root.append(mount);
 
   // A table cell that is being written in holds text the editor does not have yet: that can be undone too.
   const canUndo = () => undoDepth(view.state) > 0 || Boolean(context === 'table' && activeGrid?.activeCell());
@@ -411,6 +420,15 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
         target.dispatch(target.state.replaceSelection(event.data), { userEvent: 'input.type', scrollIntoView: true });
         return true;
       },
+      // Text from a Windows program comes with \r\n. Only \n splits lines here, so the \r would stay in the note as a
+      // sign at the end of every pasted line. (Lines pasted in a list item were already split by the list layer.)
+      paste(event, target) {
+        const pasted = event.clipboardData?.getData('text/plain');
+        if (!pasted || !pasted.includes('\r') || target.state.readOnly) return false;
+        event.preventDefault();
+        target.dispatch(target.state.replaceSelection(pasted.replace(/\r\n?/g, '\n')), { userEvent: 'input.paste', scrollIntoView: true });
+        return true;
+      },
       // An input method (IME) starting over a selection: Firefox does not replace a selection with hidden signs in
       // it, so the selection goes first and the composition starts at a plain caret.
       compositionstart(event, target) {
@@ -442,11 +460,12 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     if (pair) view.dispatch({ changes: { from: pair.from, to: pair.to }, selection: { anchor: pair.from }, userEvent: 'delete' });
   }
 
-  function replace(edit) {
+  function replace(edit, focus = true) {
     if (!edit) return false;
     // What the host puts in (a link, a menu action) is one step for Undo, apart from the typing around it.
     view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: EditorSelection.single(edit.selFrom ?? edit.from + edit.insert.length, edit.selTo ?? edit.selFrom ?? edit.from + edit.insert.length), annotations: isolateHistory.of('full'), userEvent: 'input', scrollIntoView: true });
-    view.focus();
+    // Without `focus` the editor stays as it is: the host puts text in while another window of its own is open.
+    if (focus) view.focus();
     return true;
   }
 
@@ -553,6 +572,9 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
       notify();
     },
     focus: () => view.focus(),
+    hasFocus: () => view.hasFocus,
+    // The line with the caret back in view, in the editor and in what the editor stands in (a keyboard came up).
+    revealCaret: () => view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'nearest' }) }),
     getSelection: () => ({ from: view.state.selection.main.from, to: view.state.selection.main.to }),
     setSelection: (from, to = from) => view.dispatch({ selection: EditorSelection.single(from, to), scrollIntoView: true }),
     replace,
@@ -566,6 +588,7 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     canUndo,
     canRedo,
     itemMove: (direction) => itemMoveEdit(view.state, direction),
+    usesEscape: () => carrying(view) || Boolean(context === 'table' && activeGrid?.activeCell()),
     refreshChecked: () => view.dispatch({ effects: checkedPartChanged.of(null) }),
     flush,
     destroy() { view.destroy(); element.remove(); },
