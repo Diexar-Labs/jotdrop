@@ -411,7 +411,7 @@ export class EditNoteModal extends Modal {
    * style sheet, and Obsidian's colours and this window's sizes through the custom properties in styles.css.
    */
   private createEditor(parent: HTMLElement): BodyEditor {
-    const sheet = new (parent.win as Window & typeof globalThis).CSSStyleSheet();
+    const sheet = new (parent.win as Window & { CSSStyleSheet: typeof CSSStyleSheet }).CSSStyleSheet();
     sheet.replaceSync(editorCss + editorObsidianCss);
     const editor = createBodyEditor({
       parent,
