@@ -503,4 +503,14 @@ document.addEventListener("keydown", (e) => {
   if (!els.saveBtn.disabled) void save();
 });
 
+// A row of buttons with none showing takes no room (a class of its own, not :has, which the Obsidian review counts as slow).
+for (const row of document.querySelectorAll(".cloud-actions")) {
+  const fit = () => {
+    const empty = ![...row.querySelectorAll("button")].some((button) => !button.hidden);
+    if (row.hidden !== empty) row.hidden = empty;
+  };
+  new MutationObserver(fit).observe(row, { subtree: true, attributeFilter: ["hidden"] });
+  fit();
+}
+
 void init();

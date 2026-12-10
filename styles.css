@@ -553,9 +553,11 @@
   display: none;
 }
 
-.is-card-dragging,
-.is-card-dragging * {
-  cursor: grabbing !important;
+/* Heavier than every other cursor here (a label chip is 0,2,0), without !important. */
+:root.is-card-dragging,
+:root.is-card-dragging body,
+:root.is-card-dragging body * {
+  cursor: grabbing;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -2282,10 +2284,10 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   }
   .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
 }
-.jotdrop-card:has(:focus-visible) :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
+.jotdrop-card.has-focus-ring :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
   translate: -2px -2px;
 }
-.jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
+.jotdrop-card.has-focus-ring .jotdrop-card-paper { filter: drop-shadow(5px 5px 0 #f4c458); }
 /* The flap lies along the cut, with short curves only where its diagonal meets the top and left edges; its top-left stays
    square. Past it the corner is open. The same flap as the Joplin board (mrjo118, Diexar-Labs/joplin-plugin-jotdrop#36). */
 .jotdrop-card-paper::after {
@@ -2317,14 +2319,14 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
 .jotdrop-grid.is-straight .jotdrop-card-paper::before { clip-path: none; }
 .jotdrop-grid.is-straight .jotdrop-card-paper::after,
 .jotdrop-grid.is-straight .jotdrop-card.is-pinned .jotdrop-card-tape::before { content: none; }
-.jotdrop-grid.is-straight .jotdrop-card:is(:hover, :has(:focus-visible)) :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
+.jotdrop-grid.is-straight .jotdrop-card:is(:hover, .has-focus-ring) :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
   translate: none;
 }
 .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.05)); }
 @media (hover: hover) {
   .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
 }
-.jotdrop-grid.is-straight .jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
+.jotdrop-grid.is-straight .jotdrop-card.has-focus-ring .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
 /* While a card is carried (#177) the cards under the pointer stay as at rest, playful and straight: the outline shows where it lands. */
 .is-card-dragging .jotdrop-card :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) { translate: none; }
 .is-card-dragging .jotdrop-card .jotdrop-card-paper,

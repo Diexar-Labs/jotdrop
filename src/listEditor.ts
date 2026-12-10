@@ -57,7 +57,7 @@ export function listEnterEdit(value: string, start: number, end = start): TextEd
 export function enhanceListEditing(ta: HTMLTextAreaElement): () => void {
   const doc = ta.ownerDocument;
   // Obsidian's DOM helpers of the textarea's own window (a popout has its own); its typings leave them off `Window`.
-  const win = doc.win as Window & typeof globalThis;
+  const win = doc.win as Window & { createDiv: typeof createDiv; createSpan: typeof createSpan };
   const wrapper = win.createDiv({ cls: "jotdrop-list-editor" });
   ta.before(wrapper);
   const preview = win.createDiv({ cls: "jotdrop-list-editor-preview", attr: { "aria-hidden": "true" } });

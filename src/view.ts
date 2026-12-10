@@ -3,6 +3,7 @@ import { PAPER_DRAWER, drawerLabel, drawerName, inDrawer, isPaperDrawer } from "
 import { cardPreview, tagOnly } from "../cloud/shared/card-preview.mjs";
 import { cardTable } from "../cloud/shared/format-dom.mjs";
 import { cardDrag } from "../cloud/shared/card-drag.mjs";
+import { watchFocusRing } from "./focusRing";
 import { type PreviewRow, checklistPreviewRows, previewPlain, wrapTaskText } from "./metadata";
 import type JotDropPlugin from "./main";
 import { QuickCaptureModal } from "./capture";
@@ -486,6 +487,8 @@ export class JotDropView extends ItemView {
       e.preventDefault();
       e.stopPropagation();
     }, { capture: true });
+    // A card with keyboard focus inside lifts (styles.css).
+    this.register(watchFocusRing(root));
 
     this.normalToolbarEl = root.createDiv({ cls: "jotdrop-toolbar" });
 

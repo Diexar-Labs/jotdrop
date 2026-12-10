@@ -172,7 +172,7 @@ textarea { resize: vertical; }
   border: 1px solid var(--border);
   background: transparent;
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: SFMono-Regular, Menlo, Consolas, monospace;
   line-height: 1.4;
 }
 
@@ -293,7 +293,6 @@ textarea { resize: vertical; }
 .ai-box textarea { width: 100%; box-sizing: border-box; }
 .cloud-note { margin: 0 0 8px; font-size: 12px; }
 .cloud-actions { display: flex; gap: 8px; margin-bottom: 8px; }
-.cloud-actions:not(:has(button:not([hidden]))) { display: none; }
 .btn-link {
   border: none;
   background: none;
