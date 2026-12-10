@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 sys.dont_write_bytecode = True
-from browser_check import fill_body  # noqa: E402
+from browser_check import body_editor, body_text, fill_body  # noqa: E402
 
 PASSWORD = "synthetic list link passphrase"
 
@@ -119,10 +119,12 @@ def check_list_link(browser, url, codes):
 
         # --- The owner's sync carries the guests' ticks and the new item into the note.
         synced(owner)
-        card_item(card, "milk").wait_for(timeout=45000)
-        owner.locator(".note-card").filter(has_text="butter").wait_for(timeout=45000)
+        # A checklist card shows its open tasks and folds the ticked ones into "+ N checked items".
+        card_item(card, "butter").wait_for(timeout=45000)
+        folded = card.get_by_role("button", name="+ 3 checked items")
+        folded.wait_for(timeout=45000)
         owner.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for(timeout=45000)
-        assert card_item(card, "milk").is_checked() and card_item(card, "eggs").is_checked() and card_item(card, "bread").is_checked()
+        assert card.locator(".task-row").count() == 1 and not card_item(card, "butter").is_checked()
         card.hover()
         card.get_by_role("button", name="More").click()
         owner.get_by_role("menuitem", name="Share list by link…").click()
@@ -131,8 +133,15 @@ def check_list_link(browser, url, codes):
         owner.locator("#link-close").click()
         dialog.wait_for(state="hidden")
 
-        # --- The owner unticks milk on the card; the next sync writes it to the link, and the guest's page follows.
-        card_item(card, "milk").uncheck()
+        # --- The owner unticks milk in the note; the next sync writes it to the link, and the guest's page follows.
+        folded.click()
+        body_editor(owner)
+        text = body_text(owner)
+        assert all(f"- [x] {item}" in text for item in ("milk", "eggs", "bread")) and "- [ ] butter" in text, text
+        fill_body(owner, text.replace("- [x] milk", "- [ ] milk"))
+        owner.locator('#editor-form button[type="submit"]').click()
+        owner.locator("#editor").wait_for(state="hidden")
+        assert not card_item(card, "milk").is_checked()
         owner.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for(timeout=45000)
         synced(owner)
         anna.wait_for_function("() => { const row = [...document.querySelectorAll('.list-link-task')].find((r) => r.textContent.includes('milk')); return row && !row.querySelector('input').checked; }", timeout=40000)
