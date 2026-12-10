@@ -533,43 +533,40 @@
   opacity: 0.7;
 }
 
-/* Manual reorder drag/drop: the dragged card dims, the drop target shows an
-   accent bar on the edge being inserted at, and shifts to open the slot. */
+/* Manual order (#177), as in the web app: the card being carried fades, a copy of it follows the pointer, and the card it
+   would land on gets the outline of a selected card. Nothing shifts until the drop. */
 .jotdrop-card.is-dragging {
   opacity: 0.45;
 }
 
-.jotdrop-card.is-drop-before,
-.jotdrop-card.is-drop-after {
-  position: relative;
+.jotdrop-card.drop-target {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
 }
 
-.jotdrop-card.is-drop-before::before,
-.jotdrop-card.is-drop-after::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--interactive-accent);
-  z-index: 3;
+.jotdrop-card.card-drag-copy {
+  z-index: 40;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.3));
 }
 
-.jotdrop-card.is-drop-before::before {
-  top: -8px;
+.card-drag-copy .jotdrop-card-stamp {
+  display: none;
 }
 
-.jotdrop-card.is-drop-after::after {
-  bottom: -8px;
+.is-card-dragging,
+.is-card-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.jotdrop-card.is-drop-before {
-  margin-block-start: 12px;
-}
-
-.jotdrop-card.is-drop-after {
-  margin-block-end: 12px;
+/* On a touch screen holding a card picks it up: it must not select the card's text or open the phone's own menu. */
+@media (hover: none) {
+  .jotdrop-card {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 .jotdrop-card-quick-pin {
@@ -2328,6 +2325,10 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   .jotdrop-grid.is-straight .jotdrop-card:hover .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
 }
 .jotdrop-grid.is-straight .jotdrop-card:has(:focus-visible) .jotdrop-card-paper { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.07)); }
+/* While a card is carried (#177) the cards under the pointer stay as at rest, playful and straight: the outline shows where it lands. */
+.is-card-dragging .jotdrop-card :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) { translate: none; }
+.is-card-dragging .jotdrop-card .jotdrop-card-paper,
+.is-card-dragging .jotdrop-grid.is-straight .jotdrop-card .jotdrop-card-paper { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.05)); }
 .jotdrop-task-text { position: relative; }
 .jotdrop-checklist-toggle[aria-checked="true"] + .jotdrop-task-text { opacity: 0.7; }
 .jotdrop-strike {
