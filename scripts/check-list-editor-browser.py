@@ -10,6 +10,8 @@ root = Path(__file__).resolve().parent.parent
 bundle = subprocess.check_output([
     "node", "node_modules/esbuild/bin/esbuild", "src/listEditor.ts", "--bundle",
     "--format=iife", "--global-name=ListEditor",
+    # Obsidian's DOM helpers (createDiv, createSpan, win), as in check-format-bar-browser.py.
+    "--inject:scripts/obsidian-dom-stub.mjs",
 ], cwd=root, text=True, encoding="utf-8")
 css = (root / "styles.css").read_text(encoding="utf-8")
 with sync_playwright() as playwright:

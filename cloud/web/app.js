@@ -1041,7 +1041,12 @@ function render() {
       const renderRow = (rowData) => {
         if (rowData.table) return cardTable(document, rowData.table, { plain: cardText });
         if (rowData.item) {
-          const node = paragraph(`${rowData.item} ${rowData.text}`, 'note-preview list-row');
+          const node = paragraph(rowData.text, 'note-preview list-row');
+          // The sign in a part of its own, so it can hang in front of the words (style.css).
+          const mark = document.createElement('span');
+          mark.className = 'list-mark';
+          mark.textContent = `${rowData.item} `;
+          node.prepend(mark);
           node.dataset.level = String(rowData.level);
           return node;
         }
@@ -1225,6 +1230,7 @@ function render() {
           justPinned = undefined;
         }
         card.append(pin);
+        card.classList.add('has-pin');
       }
       const color = iconButton('palette', 'Color', () => showMenu(color, colorNames.map(([value, label]) => ({
         label, swatch: value, radio: true, checked: parts.color === value, action: () => changeNote(entry, { color: value === 'default' ? null : value }),
@@ -1278,6 +1284,22 @@ function render() {
 }
 
 document.addEventListener('pointermove', () => { for (const card of $('items').querySelectorAll('.is-hovered')) card.classList.remove('is-hovered'); }, { passive: true });
+
+// Classes in place of :has, which the Obsidian review counts as slow. A card with keyboard focus inside lifts.
+let focusRingCard = null;
+const markFocusRing = () => {
+  const active = document.activeElement;
+  const card = active?.matches(':focus-visible') ? active.parentElement?.closest('.note-card') ?? null : null;
+  if (card === focusRingCard) return;
+  focusRingCard?.classList.remove('has-focus-ring');
+  card?.classList.add('has-focus-ring');
+  focusRingCard = card;
+};
+for (const type of ['focusin', 'focusout', 'keydown']) document.addEventListener(type, () => queueMicrotask(markFocusRing), true);
+// While a card or another window is open, the page behind it holds still (style.css).
+const markOpenDialog = () => document.documentElement.classList.toggle('has-open-dialog', Boolean(document.querySelector('dialog[open]')));
+new MutationObserver(markOpenDialog).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ['open'] });
+markOpenDialog();
 
 $('items').addEventListener('click', (event) => {
   const image = event.target.closest('.note-card img');

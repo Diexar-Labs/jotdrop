@@ -204,7 +204,7 @@
         <label class="search-label" for="search">Search your notes and filenames</label>
         <input id="search" type="search" placeholder="Search your notes and files" autocomplete="off">
         <label class="search-label" for="sort">Sort files</label><select id="sort"><option value="modified">Last edited: newest</option><option value="oldest">Last edited: oldest</option><option value="title">Title: A-Z</option><option value="manual" selected>Manual order</option></select>
-        <span class="sync-slot"><button id="sync" type="button">Sync now</button><button id="pause-sync" type="button" hidden>Pause sync</button></span>
+        <span class="sync-slot"><button id="pause-sync" type="button" hidden>Pause sync</button><button id="sync" type="button">Sync now</button></span>
         <button id="time-machine" type="button" aria-expanded="false" aria-controls="timeline">Time machine</button>
         <button id="new-note" class="primary" type="button">New note</button>
         <button id="ask-jotdrop" type="button">Ask JotDrop</button>
@@ -434,7 +434,7 @@
       </section>
       <div class="ai-editor-row" role="group" aria-labelledby="ai-editor-label"><span id="ai-editor-label">Ask JotDrop</span><button id="ai-rewrite" type="button">Rewrite</button><button id="ai-checklist" type="button">Make a checklist</button><button id="ai-summarize" type="button">Summarize</button></div>
       <div class="editor-colors"><span>Color</span><div id="note-colors" class="swatches" role="radiogroup" aria-label="Color"></div><span id="color-name" aria-hidden="true"></span></div>
-      <div class="chip-field"><label for="label-input">Labels</label><div class="chips" id="label-chips"></div><input id="label-input" list="label-options" placeholder="Add label" autocomplete="off" maxlength="80"><datalist id="label-options"></datalist></div>
+      <div class="chip-field" id="label-field"><label for="label-input">Labels</label><div class="chips" id="label-chips"></div><input id="label-input" list="label-options" placeholder="Add label" autocomplete="off" maxlength="80"><datalist id="label-options"></datalist></div>
       <div class="chip-field"><label for="tag-input">Tags</label><div class="chips" id="tag-chips"></div><input id="tag-input" list="tag-options" placeholder="Add tag" autocomplete="off" maxlength="80"><datalist id="tag-options"></datalist></div>
       <div class="reminder-row"><label for="note-reminder">Reminder</label><input id="note-reminder" type="datetime-local"><button id="clear-reminder" type="button">Clear</button></div>
       <div id="repeat-editor" class="repeat-editor"></div>

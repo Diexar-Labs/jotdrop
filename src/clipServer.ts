@@ -57,9 +57,9 @@ export class ClipServer {
     const port = this.plugin.settings.clipServerPort;
     // Node's http module is desktop-only and must not be evaluated while the
     // plugin is loading in Obsidian Mobile.
-    const http = require("http") as {
+    const http = (window as unknown as { require: (name: "http") => {
       createServer(handler: (req: IncomingMessageLike, res: ServerResponseLike) => void): ServerLike;
-    };
+    } }).require("http");
     const srv: ServerLike = http.createServer(
       (req: IncomingMessageLike, res: ServerResponseLike) => this.handle(req, res),
     );

@@ -45,7 +45,9 @@ const source = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
     showItemInFolder: (p) => { shellCalls.push(["folder", p]); },
   } };
   const openerModule = { exports: {} };
-  new Function("module", "exports", "require", opener.outputFiles[0].text)(openerModule, openerModule.exports, (id) => id === "electron" ? electron : id === "obsidian" ? mock : require(id));
+  // Electron comes through Obsidian's `window.require`; the module's own require only loads obsidian.
+  const desktopWindow = { require: (id) => (id === "electron" ? electron : require(id)) };
+  new Function("module", "exports", "require", "window", opener.outputFiles[0].text)(openerModule, openerModule.exports, (id) => id === "obsidian" ? mock : require(id), desktopWindow);
   mock.notices.length = 0;
   assert.equal(await openerModule.exports.openOnComputer("C:\\vault\\Notes\\a.pdf"), "");
   assert.equal(await openerModule.exports.openOnComputer(`C:\\vault\\Notes\\rapport\u202efdp.exe`), "");

@@ -100,10 +100,10 @@ main { min-width: 0; padding: 0 2rem 3rem; }
 .sync-slot { display: inline-grid; }
 .sync-slot > button { grid-area: 1 / 1; }
 .sync-slot > #pause-sync[hidden] { display: block !important; visibility: hidden; }
-.sync-slot:has(> #pause-sync:not([hidden])) > #sync { visibility: hidden; }
-.search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sync-slot > #pause-sync:not([hidden]) + #sync { visibility: hidden; }
+.search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .upload-button { margin: 0; font-size: .9rem; }
-.upload-button input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.upload-button input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .upload-button:focus-within { outline: 3px solid var(--focus); outline-offset: 3px; }
 .workspace-heading { display: flex; gap: 1rem; align-items: start; justify-content: space-between; margin: 2.5rem 0 1rem; }
 .workspace-heading p { color: var(--muted); margin: .5rem 0; font-size: .9rem; }
@@ -130,7 +130,8 @@ main { min-width: 0; padding: 0 2rem 3rem; }
 .note-card .compact-card-preview > .task-row { margin: 0; flex: none; }
 .compact-card-preview .task-text { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* Lists in levels on the cards (design kaarten-en-lijsten, part 7): 3 levels; a bullet or number hangs in front of its words. */
-.note-card .compact-card-preview > .list-row { padding-left: 1.1em; text-indent: -1.1em; }
+.note-card .compact-card-preview > .list-row { padding-left: 1.1em; }
+.note-card .compact-card-preview > .list-row > .list-mark { margin-left: -1.1em; }
 .note-card .compact-card-preview > .list-row + .list-row { margin-top: -.3rem; }
 .note-card .compact-card-preview > [data-level="1"] { margin-left: 1.25em; }
 .note-card .compact-card-preview > [data-level="2"] { margin-left: 2.5em; }
@@ -182,7 +183,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* Manual order (#177, as on the Joplin board): the dragged card fades, a copy of it goes with the pointer and the card it
    would land on gets an outline all round (below, with the outline of a chosen card); nothing shifts while dragging. */
 .note-card.is-dragging { opacity: .45; }
-.is-card-dragging, .is-card-dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
+:root.is-card-dragging, :root.is-card-dragging * { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 .card-drag-copy { z-index: 40; filter: drop-shadow(0 6px 10px rgb(0 0 0 / .3)); }
 .card-drag-copy .card-stamp { display: none; }
 /* A press on a card that can move picks it up: it marks no text, as when the browser itself dragged the card. A finger
@@ -232,7 +233,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .toast { position: fixed; left: 50%; bottom: 1.2rem; z-index: 30; display: flex; align-items: center; gap: .4rem; box-sizing: border-box; min-height: 48px; width: max-content; max-width: min(92vw, 520px); padding: .2rem 1rem; translate: -50% 0; border-radius: 10px; background: var(--ink); color: var(--page); box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
 .toast .toast-undo { min-width: 44px; min-height: 44px; margin: 0 -.5rem 0 0; padding: .4rem .7rem; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .toast .toast-undo:focus-visible { outline: 2px solid var(--page); outline-offset: 1px; }
-.note-card:has(.card-pin) h3 { padding-right: 2rem; }
+.note-card.has-pin h3 { padding-right: 2rem; }
 .note-card .card-pin { position: absolute; top: .5rem; right: .5rem; margin: 0; padding: .3rem; border-color: transparent; opacity: 0; transition: opacity .15s ease; }
 .note-card:is(:hover, .is-hovered) .card-pin, .note-card:focus-within .card-pin, .note-card .card-pin[aria-pressed="true"] { opacity: 1; }
 .note-card .card-pin[aria-pressed="true"] svg { fill: currentColor; }
@@ -289,7 +290,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .history-row.locked { color: var(--muted); }
 .history-diff { flex-basis: 100%; font-size: .9rem; }
 .history-diff p { margin: 0 0 .5rem; color: var(--muted); }
-.diff-line { white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; padding: .1rem .4rem; }
+.diff-line { white-space: pre-wrap; overflow-wrap: anywhere; font-family: SFMono-Regular, Menlo, Consolas, monospace; padding: .1rem .4rem; }
 .diff-line.added { background: color-mix(in srgb, var(--amber, #f4c458) 25%, transparent); font-weight: 600; }
 .diff-line.removed { text-decoration: line-through; color: var(--muted); }
 .diff-line.gap { color: var(--muted); font-family: inherit; font-style: italic; }
@@ -314,7 +315,7 @@ dialog::backdrop { background: rgb(15 23 36 / .4); }
 /* While a card or another window is open, the page behind it holds still: scrolling past the end of the window, or on the
    dimmed page around it, no longer scrolls the cards (Eric, 27 Oct). The scrollbar keeps its room, so nothing shifts sideways. */
 html { scrollbar-gutter: stable; }
-html:has(dialog[open]) { overflow: hidden; }
+html.has-open-dialog { overflow: hidden; }
 dialog { overscroll-behavior: contain; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .dialog-heading h2 { margin: 0; }
@@ -393,7 +394,7 @@ dialog { overscroll-behavior: contain; }
 .markdown-help p { margin: 0 0 .5rem; color: var(--muted); font-size: .85rem; }
 .markdown-help table { border-collapse: collapse; width: 100%; font-size: .9rem; }
 .markdown-help th, .markdown-help td { text-align: left; padding: .3rem .6rem .3rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-.markdown-help code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.markdown-help code { font-family: SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .markdown-help .help-heading { font-size: 1.2rem; }
 .markdown-help .help-quote { border-left: 3px solid var(--line); padding-left: .5rem; color: var(--muted); }
 .editor-tools button[aria-expanded="true"] { background: var(--selected); border-color: var(--accent); }
@@ -449,9 +450,9 @@ dialog { overscroll-behavior: contain; }
   .note-card:is(:hover, .is-hovered) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
   .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
 }
-.note-card:has(:focus-visible) :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
+.note-card.has-focus-ring :is(.card-paper, .card-tape, img.card-cover) { translate: -2px -2px; }
 /* A drop shadow rather than a box shadow: it takes the paper's shape, cut corner included (#109). */
-.note-card:has(:focus-visible) .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
+.note-card.has-focus-ring .card-paper { filter: drop-shadow(5px 5px 0 var(--amber)); }
 /* While a card is dragged no card lifts under the pointer: the outline of the target lies straight behind its paper (#177). */
 .is-card-dragging .note-card :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
 .is-card-dragging .note-card .card-paper { filter: none; }
@@ -471,10 +472,10 @@ dialog { overscroll-behavior: contain; }
 :root[data-cards="straight"] .note-card.drop-target::before { rotate: none; }
 :root[data-cards="straight"] .card-paper::after,
 :root[data-cards="straight"] .note-card.is-pinned .card-tape::before { content: none; }
-:root[data-cards="straight"] .note-card:is(:hover, .is-hovered, :has(:focus-visible)) :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
+:root[data-cards="straight"] .note-card:is(:hover, .is-hovered, .has-focus-ring) :is(.card-paper, .card-tape, img.card-cover) { translate: none; }
 :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: none; }
 @media (hover: hover) { :root[data-cards="straight"] .note-card:is(:hover, .is-hovered) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .16)) drop-shadow(0 1px 3px rgb(0 0 0 / .07)); } }
-:root[data-cards="straight"] .note-card:has(:focus-visible) .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .16)) drop-shadow(0 1px 3px rgb(0 0 0 / .07)); }
+:root[data-cards="straight"] .note-card.has-focus-ring .card-paper { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .16)) drop-shadow(0 1px 3px rgb(0 0 0 / .07)); }
 :root[data-cards="straight"].is-card-dragging .note-card .card-paper { filter: none; }
 .task-text { position: relative; }
 .task-row input:checked + .task-text { color: var(--muted); }
@@ -527,7 +528,7 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transpar
 .space-notice { border-inline-start: 4px solid var(--edge); padding: .4rem .8rem; }
 .note-card .card-shared { color: var(--muted); font-size: .75rem; margin: .5rem 0 0; }
 .note-card .card-shared::before { content: "👥 " / ""; }
-#editor.in-space :is(#note-pinned, .reminder-row, #repeat-editor, #note-order, label[for="note-order"], .chip-field:has(#label-input)) { display: none; }
+#editor.in-space :is(#note-pinned, .reminder-row, #repeat-editor, #note-order, label[for="note-order"], #label-field) { display: none; }
 
 .note-link { max-width: 42rem; margin: 0 auto; padding: 2rem 1rem; display: grid; gap: 1.2rem; }
 .note-link h1 { margin: 0 0 1rem; overflow-wrap: anywhere; }
@@ -571,14 +572,14 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transpar
 
 /* Mail to JotDrop: the address with its copy button on one line. */
 .mail-address-row { display: flex; gap: 0.5rem; align-items: center; }
-.mail-address-row input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; }
+.mail-address-row input { flex: 1; min-width: 0; font-family: SFMono-Regular, Menlo, monospace; }
 
 
 /* Ask JotDrop: settings, the dialog, the confirmation and the answer. Meaning is in words and signs, never only in color. */
 .ai-said { min-height: 1.5em; margin: 0 0 1rem; }
 .ai-note { color: var(--muted); font-size: .9rem; margin: .4rem 0 .8rem; }
 .ai-model-row, .ai-ask-row, .ai-form-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
-.ai-model-row input { flex: 1; min-width: 12rem; font-family: ui-monospace, monospace; }
+.ai-model-row input { flex: 1; min-width: 12rem; font-family: SFMono-Regular, Menlo, monospace; }
 .ai-dialog textarea { width: 100%; box-sizing: border-box; }
 .ai-goes { margin: .5rem 0 1rem; }
 .ai-goes summary { cursor: pointer; font-weight: 600; }
@@ -607,7 +608,7 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transpar
 .ai-answer .ai-h1 { font-size: 1.25em; }
 .ai-answer .ai-h2 { font-size: 1.15em; }
 .ai-answer .ai-h3 { font-size: 1.05em; }
-.ai-answer code { font-family: ui-monospace, monospace; font-size: .92em; }
+.ai-answer code { font-family: SFMono-Regular, Menlo, monospace; font-size: .92em; }
 .ai-answer .ai-code { white-space: pre-wrap; overflow-wrap: anywhere; border: 1.5px solid var(--line); border-radius: 8px; padding: .5rem .7rem; background: var(--field); }
 .ai-sources { display: flex; flex-wrap: wrap; gap: .4rem; }
 .ai-actions { padding-left: 1.2rem; }

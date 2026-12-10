@@ -1765,7 +1765,7 @@ export class CloudController {
           message: `${found}. Notes and attachments sync with your JotDrop Cloud, end-to-end encrypted. Changes from your other devices can update and remove notes here; removed notes go to the trash. Do not use Syncthing or Obsidian Sync on these folders at the same time.`,
           confirmLabel: "Turn on cloud sync",
         }, () => { void this.setEnabled(true).catch(fail); });
-      const close = modal.onClose.bind(modal) as () => void;
+      const close = modal.onClose.bind(modal);
       modal.onClose = () => { close(); onDone(); };
       modal.open();
     }).catch(fail);

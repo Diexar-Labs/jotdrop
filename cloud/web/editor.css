@@ -19,14 +19,16 @@
 .cm-jd-strike { text-decoration: line-through; }
 /* The marker pen: yellow in light, a darker amber in dark, with the text color kept readable. */
 .cm-jd-mark { background: light-dark(#fde68a, #6b5413); border-radius: 3px; }
-.cm-jd-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 4px; padding: 0 .15em; }
+.cm-jd-code { font-family: SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 4px; padding: 0 .15em; }
 .cm-jd-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .cm-jd-h { font-family: var(--heading); font-weight: 700; }
 .cm-jd-h1 { font-size: 1.45em; }
 .cm-jd-h2 { font-size: 1.3em; }
 .cm-jd-h3 { font-size: 1.15em; }
 .cm-jd-h4, .cm-jd-h5, .cm-jd-h6 { font-size: 1.05em; }
-.cm-jd-quote { border-left: 3px solid var(--line); padding-left: .7rem !important; font-style: italic; color: color-mix(in srgb, var(--ink) 85%, var(--muted)); }
+.cm-jd-quote { border-left: 3px solid var(--line); font-style: italic; color: color-mix(in srgb, var(--ink) 85%, var(--muted)); }
+/* Heavier than every other padding on a line (lists, grips), so a quote keeps its own. */
+.jd-editor .cm-editor .cm-scroller .cm-content .cm-line.cm-jd-quote { padding-left: .7rem; }
 .cm-jd-bullet { display: inline-block; min-width: .6em; font-size: 1.2em; line-height: 1; font-weight: 700; color: var(--ink); text-indent: 0; }
 .cm-jd-number { font-variant-numeric: tabular-nums; }
 /* The box is 1.5 em, as on Android (design kaarten-en-lijsten, part 7). */
@@ -57,7 +59,7 @@
 .jd-editor .cm-editor .cm-line.cm-jd-shift.cm-jd-li, .jd-editor .cm-editor .cm-line.cm-jd-shift.cm-jd-more { padding-left: calc(var(--jd-grip-room) + var(--jd-level) * 1.5em + var(--jd-hang)); }
 .jd-editor .cm-editor .cm-line.cm-jd-task { padding-right: var(--jd-cross-room); }
 .cm-jd-rule .cm-jd-hr { display: inline-block; width: 100%; vertical-align: middle; border-top: 2px solid var(--line); }
-.cm-jd-codeblock { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.cm-jd-codeblock { font-family: SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .cm-jd-fence { color: var(--muted); }
 
 /* The table grid (table-grid.mjs), as the read-only table in style.css: bold header with a line under it, light
@@ -81,7 +83,7 @@
 .jd-italic { font-style: italic; }
 .jd-strike { text-decoration: line-through; }
 .jd-mark { background: light-dark(#fde68a, #6b5413); border-radius: 3px; }
-.jd-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
+.jd-code { font-family: SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
 .jd-link { color: var(--accent); text-decoration: underline; }
 /* A tap strip above or below a table at the very start or end of the note, to write text there. */
 .jd-grid-strip { display: block; width: 100%; margin: .2rem 0; padding: .3rem .5rem; border: 1px dashed var(--field-line); border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: .85em; text-align: left; cursor: text; }

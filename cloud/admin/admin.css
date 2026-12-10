@@ -39,7 +39,7 @@ main { max-width: 1200px; margin: 0 auto; }
 .sort { display: flex; align-items: center; gap: .5rem; }
 .toolbar select { width: auto; }
 .inline-label { margin: 0; }
-.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 table { border-collapse: collapse; width: 100%; font-size: .9rem; }
 th, td { padding: .55rem .7rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); white-space: nowrap; }

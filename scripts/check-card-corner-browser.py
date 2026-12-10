@@ -6,12 +6,17 @@ magenta for the measurement, a colour the plugin never uses; the cut-off bit sho
 through the shadow fading in and out, while the flap and the shadow are still there. On the pixels, in light and dark."""
 import io
 from pathlib import Path
+import subprocess
 
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 css = (ROOT / "styles.css").read_text(encoding="utf-8")
+# The view's own code that marks the card with keyboard focus inside (src/focusRing.ts).
+focus_ring = subprocess.check_output([
+    "node", "node_modules/esbuild/bin/esbuild", "src/focusRing.ts", "--bundle", "--format=iife", "--global-name=FocusRing",
+], cwd=ROOT, text=True, encoding="utf-8")
 THEMES = {
     "light": "--background-primary:#fbf8f1;--background-secondary:#ffffff;--background-modifier-border:#e2d9c3;--text-normal:#14213d;--text-muted:#56607a",
     "dark": "--background-primary:#0e1626;--background-secondary:#16213a;--background-modifier-border:#2b3a5c;--text-normal:#fbf8f1;--text-muted:#b7bfd0",
@@ -136,6 +141,8 @@ with sync_playwright() as p:
                              '<main class="jotdrop-view"><div class="jotdrop-grid' + (' is-straight' if look == "straight" else '') + '"><div class="jotdrop-card is-pinned" style="--jotdrop-tilt: 1.2deg">'
                              '<span class="jotdrop-card-paper"></span><span class="jotdrop-card-tape"></span><button class="jotdrop-card-quick-pin is-active">P</button>'
                              '<div class="jotdrop-card-title">Groceries</div><p>Milk and bread</p></div></div></main>')
+            page.add_script_tag(content=focus_ring)
+            page.evaluate("() => { window.stopFocusRing = FocusRing.watchFocusRing(document.querySelector('.jotdrop-view')); }")
             assert page.evaluate("matchMedia('(hover: none)').matches"), "the test screen has no hover, like a phone"
             card = page.locator(".jotdrop-card")
             rest = card.evaluate(STYLE)
