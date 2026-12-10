@@ -2,6 +2,7 @@ import { App, ItemView, Menu, Modal, Notice, Scope, TFile, WorkspaceLeaf, normal
 import { PAPER_DRAWER, drawerLabel, drawerName, inDrawer, isPaperDrawer } from "../cloud/shared/paper.mjs";
 import { cardPreview, tagOnly } from "../cloud/shared/card-preview.mjs";
 import { cardTable } from "../cloud/shared/format-dom.mjs";
+import { cardDrag } from "../cloud/shared/card-drag.mjs";
 import { type PreviewRow, checklistPreviewRows, previewPlain, wrapTaskText } from "./metadata";
 import type JotDropPlugin from "./main";
 import { QuickCaptureModal } from "./capture";
@@ -13,7 +14,7 @@ import { LOGO_ICON } from "./logo";
 import { FolderPickerModal } from "./folderPicker";
 import { TagPickerModal, TagItem } from "./tagPicker";
 import { ConfirmModal } from "./confirmModal";
-import { attachLongPress } from "./longPress";
+import { attachLongPress, cancelLongPress } from "./longPress";
 import { VoiceMemoRecorder, RecordResult } from "./recorder";
 import { LocalOcr } from "./ocr";
 import {
@@ -422,10 +423,9 @@ export class JotDropView extends ItemView {
   private lastColumnCount = 0;
   private resizeTimer: number | null = null;
   private searchTimer: number | null = null;
-  // Manual drag/drop reorder state. `dragInfo` identifies the card being
-  // dragged; `dropIndicatorCard` is the card showing the insertion indicator.
-  private dragInfo: { path: string; pinned: boolean } | null = null;
-  private dropIndicatorCard: HTMLElement | null = null;
+  // Manual order (#177): dragging a card onto another card, and the board drawn again once a press or drag is over.
+  private cardDragging: ReturnType<typeof cardDrag> | null = null;
+  private renderLater: number | null = null;
   // Playful moments: every path shown so far, notes that just dropped in (until the cloud
   // seals them), notes the cloud just sealed, and the pin pressed last.
   private seenPaths = new Set<string>();
@@ -581,10 +581,11 @@ export class JotDropView extends ItemView {
     this.applyCardWidth();
     this.gridEl.toggleClass("is-straight", this.plugin.settings.straightCards);
 
-    // Manual-mode drag/drop reorder. dragover/drop bubble from cards up to the
-    // grid, so a single pair of handlers resolves the hovered card via closest().
-    this.gridEl.addEventListener("dragover", (e) => this.handleGridDragOver(e));
-    this.gridEl.addEventListener("drop", (e) => this.handleGridDrop(e));
+    // Manual order (#177): a card is dragged onto another card and takes its place, with a mouse or a finger. The drag
+    // code is the Joplin board's, shared with the web app. It listens in the board's window; Obsidian moves a pane into
+    // a window of its own without opening the view again, so it starts over in the window the board moved to.
+    this.listenForDrag();
+    this.register(this.gridEl.onWindowMigrated(() => this.listenForDrag()));
 
     // Re-render only when the computed column count actually changes —
     // resizing within the same count needs no DOM work (flex handles it).
@@ -1151,89 +1152,41 @@ export class JotDropView extends ItemView {
     audio.addEventListener("volumechange", () => { if (!audio.win.matchMedia("(hover: hover)").matches) done(); });
   }
 
-  /** Starts a manual reorder drag. Cancels when the pointer is on an interactive
-   * control so buttons, links and checklist toggles keep their click behavior. */
-  private attachDragHandlers(cardEl: HTMLElement, card: CardData): void {
-    let startedOnControl = false;
-    cardEl.addEventListener("pointerdown", (e: PointerEvent) => {
-      startedOnControl = !!(e.target as HTMLElement | null)?.closest(
-        "button, a, input, textarea, select, .jotdrop-checklist-toggle",
-      );
-    }, true);
-    cardEl.addEventListener("pointerup", () => { startedOnControl = false; });
-    cardEl.addEventListener("pointercancel", () => { startedOnControl = false; });
-    cardEl.addEventListener("dragstart", (e: DragEvent) => {
-      // dragstart targets the draggable card, not the child where the pointer
-      // went down, so remember whether that child was an interactive control.
-      if (this.selectionMode || startedOnControl) {
-        e.preventDefault();
-        return;
-      }
-      this.dragInfo = { path: card.file.path, pinned: card.meta.pinned };
-      cardEl.addClass("is-dragging");
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", card.file.path);
-      }
+  /** While a card is pressed or dragged (#177) the board is drawn 100 ms later instead; true when it waits. */
+  private laterIfPressed(): boolean {
+    if (this.renderLater != null) window.clearTimeout(this.renderLater);
+    this.renderLater = null;
+    if (!this.cardDragging?.busy()) return false;
+    this.renderLater = window.setTimeout(() => { this.renderLater = null; void this.render(); }, 100);
+    return true;
+  }
+
+  /** Manual order (#177): the drag code, listening in the window the board is in now. */
+  private listenForDrag(): void {
+    this.cardDragging?.destroy();
+    this.cardDragging = cardDrag({
+      board: this.gridEl,
+      // The copy that follows the pointer goes in the board, so it keeps the board's look (straight cards, card width).
+      layer: this.gridEl,
+      card: (part) => {
+        const cardEl = part.closest<HTMLElement>(".jotdrop-card[data-drag]");
+        return cardEl && this.gridEl.contains(cardEl) ? cardEl : null;
+      },
+      id: (cardEl) => cardEl.dataset.path ?? "",
+      group: (cardEl) => cardEl.dataset.drag ?? "",
+      // Not while selecting, and not with the press that only closes the audio player (joplin #52): that press does not
+      // reach the board as a pointer event, but it does as a touch.
+      allowed: () => !this.selectionMode && !this.closingPlayer,
+      // As on the Joplin board and in the web app: not by a tick box, the buttons under the card, the pin or the player.
+      skip: (part) => !!part.closest("input, textarea, select, label, audio, .jotdrop-checklist-toggle, .jotdrop-card-actions, .jotdrop-card-quick-pin"),
+      view: () => {
+        const box = this.contentEl.getBoundingClientRect();
+        return { scroller: this.contentEl, top: box.top, bottom: box.bottom };
+      },
+      lifted: () => cancelLongPress(),
+      drop: (path, targetPath) => void this.performDrop(path, targetPath),
+      held: (path) => this.enterSelection(path),
     });
-    cardEl.addEventListener("dragend", () => {
-      cardEl.removeClass("is-dragging");
-      this.clearDropIndicator();
-      this.dragInfo = null;
-    });
-  }
-
-  private handleGridDragOver(e: DragEvent): void {
-    if (!this.dragInfo) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(".jotdrop-card");
-    if (!target || target.dataset.path === this.dragInfo.path) {
-      this.clearDropIndicator();
-      return;
-    }
-    const card = this.lastFiltered.find((c) => c.file.path === target.dataset.path);
-    if (!card || card.meta.pinned !== this.dragInfo.pinned) {
-      this.clearDropIndicator();
-      return;
-    }
-    const rect = target.getBoundingClientRect();
-    const before = e.clientY - rect.top < rect.height / 2;
-    this.showDropIndicator(target, before);
-  }
-
-  private handleGridDrop(e: DragEvent): void {
-    if (!this.dragInfo) return;
-    e.preventDefault();
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(".jotdrop-card");
-    const path = target?.dataset.path;
-    if (!path || path === this.dragInfo.path) {
-      this.clearDropIndicator();
-      this.dragInfo = null;
-      return;
-    }
-    const rect = target.getBoundingClientRect();
-    const before = e.clientY - rect.top < rect.height / 2;
-    void this.performDrop(path, before);
-  }
-
-  private showDropIndicator(cardEl: HTMLElement, before: boolean): void {
-    if (this.dropIndicatorCard === cardEl) {
-      cardEl.toggleClass("is-drop-before", before);
-      cardEl.toggleClass("is-drop-after", !before);
-      return;
-    }
-    this.clearDropIndicator();
-    this.dropIndicatorCard = cardEl;
-    cardEl.toggleClass("is-drop-before", before);
-    cardEl.toggleClass("is-drop-after", !before);
-  }
-
-  private clearDropIndicator(): void {
-    if (this.dropIndicatorCard) {
-      this.dropIndicatorCard.removeClass("is-drop-before", "is-drop-after");
-      this.dropIndicatorCard = null;
-    }
   }
 
   /**
@@ -1241,12 +1194,7 @@ export class JotDropView extends ItemView {
    * writing a minimal fractional `order` to only the moved card. When the float
    * gap between neighbors is exhausted, respaces the whole bucket.
    */
-  private async performDrop(targetPath: string, before: boolean): Promise<void> {
-    const drag = this.dragInfo;
-    this.clearDropIndicator();
-    this.dragInfo = null;
-    if (!drag) return;
-
+  private async performDrop(draggedPath: string, targetPath: string): Promise<void> {
     // Defensive: cards are only draggable in manual mode, but a concurrent
     // settings change could flip the mode out from under an in-flight drag.
     if (this.plugin.settings.sortMode !== "manual") {
@@ -1254,7 +1202,7 @@ export class JotDropView extends ItemView {
       await this.plugin.saveSettings();
     }
 
-    const dragged = this.lastFiltered.find((c) => c.file.path === drag.path);
+    const dragged = this.lastFiltered.find((c) => c.file.path === draggedPath);
     const target = this.lastFiltered.find((c) => c.file.path === targetPath);
     if (!dragged || !target) return;
     if (dragged.meta.pinned !== target.meta.pinned) return;
@@ -1267,10 +1215,29 @@ export class JotDropView extends ItemView {
     const others = bucket.filter((c) => c.file.path !== dragged.file.path);
     let k = others.findIndex((c) => c.file.path === target.file.path);
     if (k < 0) return;
+    // The card takes the target's place: after it when it came from above, before it when it came from below.
+    const before = bucket.indexOf(dragged) > bucket.indexOf(target);
     if (!before) k += 1;
 
     const prev = k > 0 ? manualRank(others[k - 1]) : null;
     const next = k < others.length ? manualRank(others[k]) : null;
+
+    // Obsidian reads a note's properties again a moment after the file is written; on a phone that can be after the
+    // board was drawn again, and the moved card would stay in its old place (#177). So the board is drawn once every
+    // written note has been read again, or after two seconds. Listening starts before the write: the reading can be quick.
+    const reread: Promise<void>[] = [];
+    const write = async (file: TFile, order: number): Promise<void> => {
+      reread.push(new Promise((done) => {
+        const timer = window.setTimeout(() => { this.app.metadataCache.offref(ref); done(); }, 2000);
+        const ref = this.app.metadataCache.on("changed", (changed) => {
+          if (changed.path !== file.path) return;
+          window.clearTimeout(timer);
+          this.app.metadataCache.offref(ref);
+          done();
+        });
+      }));
+      await updateMeta(this.app, file, { order });
+    };
 
     const newRank = betweenRank(prev, next);
     if (newRank === null) {
@@ -1281,13 +1248,14 @@ export class JotDropView extends ItemView {
       const ranks = respaceRanks(final.length);
       for (let i = 0; i < final.length; i++) {
         if (final[i].meta.order !== ranks[i] && !this.plugin.cloud?.spaceOf(final[i].file.path)) {
-          await updateMeta(this.app, final[i].file, { order: ranks[i] });
+          await write(final[i].file, ranks[i]);
           final[i].meta.order = ranks[i];
         }
       }
     } else {
-      await updateMeta(this.app, dragged.file, { order: newRank });
+      await write(dragged.file, newRank);
     }
+    await Promise.all(reread);
     void this.render();
   }
 
@@ -1302,6 +1270,9 @@ export class JotDropView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.cardDragging?.destroy();
+    this.cardDragging = null;
+    if (this.renderLater != null) window.clearTimeout(this.renderLater);
     for (const preview of this.cardPreviews) preview.destroy();
     this.cardPreviews = [];
     // Release the mic stream if the view closes mid-recording.
@@ -1462,6 +1433,9 @@ export class JotDropView extends ItemView {
 
   async render(): Promise<void> {
     if (!this.gridEl) return;
+    // A press or a drag keeps the card it began on: the board is read and drawn again once it is over, as on the Joplin
+    // board (#177). Never at the release itself: the click that follows must still find its card.
+    if (this.laterIfPressed()) return;
     // Read the notes first and swap the grid in one go: a grid left empty while
     // they are read drops the scroll position to the top (a tick, every sync).
     // A newer render that started meanwhile wins, so cards are never doubled.
@@ -1470,6 +1444,8 @@ export class JotDropView extends ItemView {
     const cards = await this.collectCards();
     await this.refreshLabels();
     if (generation !== this.renderGeneration) return;
+    // A render that began before the press waits as well.
+    if (this.laterIfPressed()) return;
     // Measuring the emptied grid (column count) also resets the scroll; it is put back below, before anything is drawn.
     const scrollTop = this.contentEl.scrollTop;
     for (const preview of this.cardPreviews) preview.destroy();
@@ -2236,12 +2212,14 @@ export class JotDropView extends ItemView {
     // Cards are draggable only in manual sort mode. This is the "clearly
     // require manual" path: drag/reorder is unavailable until the user selects
     // "Manual" in settings, so card clicks/checklist/selection stay untouched.
-    if (this.plugin.settings.sortMode === "manual" && !this.selectionMode && !this.showTrash) {
-      cardEl.draggable = true;
-      this.attachDragHandlers(cardEl, card);
+    // The drag code (onOpen) moves a card that carries its group, within that group (pinned or not). Like the web app:
+    // not a note of a shared group (the order is per person, the file is everyone's) and not a conflict copy.
+    if (this.plugin.settings.sortMode === "manual" && !this.selectionMode && !this.showTrash
+      && !this.plugin.cloud?.spaceOf(file.path) && !file.name.includes(".cloud-conflict-")) {
+      cardEl.dataset.drag = meta.pinned ? "pinned" : "others";
     }
 
-    attachLongPress(cardEl, () => (this.selectionMode ? this.toggleSelect(file.path) : this.enterSelection(file.path)));
+    attachLongPress(cardEl, () => (this.selectionMode ? this.toggleSelect(file.path) : this.enterSelection(file.path)), () => !this.selectionMode && !!cardEl.dataset.drag);
 
     // A file can be attached where the note can change: not in Trash, a read-only group, a conflict copy or a drawing file.
     const groupNote = this.plugin.cloud?.spaceOf(file.path);
@@ -2761,7 +2739,7 @@ export class JotDropView extends ItemView {
 
   /** Desktop: files dragged from the computer onto a card are attached to that note. Card reordering is a different drag. */
   private attachFileDrop(cardEl: HTMLElement, note: TFile): void {
-    const carriesFiles = (e: DragEvent): boolean => !this.dragInfo && !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+    const carriesFiles = (e: DragEvent): boolean => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
     cardEl.addEventListener("dragover", (e) => {
       if (!carriesFiles(e)) return;
       e.preventDefault();

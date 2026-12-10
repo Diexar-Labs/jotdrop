@@ -24,13 +24,18 @@ const EDGE = 70;
  * @param {(id: string, targetId: string) => void} app.drop a card was let go on another card
  * @param {(id: string) => void} app.held a finger picked a card up and let go without moving
  * @param {(id: string) => void} [app.lifted] a card was picked up
- * @returns {{ busy: () => boolean, cancel: () => void }} `busy`: a press or a drag is going on, so the board must keep
- *   its cards (draw it again later, and not at the moment of release: the click that follows must still find its card).
+ * @param {HTMLElement} [app.layer] where the copy that follows the pointer goes, if not straight in the page: there it
+ *   gets the look the board gives its cards
+ * @returns {{ busy: () => boolean, cancel: () => void, destroy: () => void }} `busy`: a press or a drag is going on, so
+ *   the board must keep its cards (draw it again later, and not at the moment of release: the click that follows must
+ *   still find its card). `destroy`: the board is gone; ends a drag and stops listening.
  */
 export function cardDrag(app) {
   const { board } = app;
   const doc = board.ownerDocument;
   const win = doc.defaultView;
+  const listening = new AbortController();
+  const { signal } = listening;
   // A press that may become a drag, the drag itself, and the mouse whose drag was stopped while its button is still down.
   let pending = null, drag = null, stopped = null;
   let dropCard = null, swallowClick = false;
@@ -65,6 +70,8 @@ export function cardDrag(app) {
     for (const part of copy.querySelectorAll('audio, video')) part.remove();
     for (const part of [copy, ...copy.querySelectorAll('[id], [for]')]) { part.removeAttribute('id'); part.removeAttribute('for'); }
     copy.style.position = 'fixed';
+    copy.style.left = '0px';
+    copy.style.top = '0px';
     copy.style.width = `${box.width}px`;
     // Never between the pointer and the card it points at.
     copy.style.pointerEvents = 'none';
@@ -75,12 +82,17 @@ export function cardDrag(app) {
       id: app.id(card), group: app.group(card), card, copy, source: from.source, pointerId: from.pointerId, touchId: from.touchId,
       x: from.lastX, y: from.lastY, fromX: from.lastX, fromY: from.lastY, grabX: from.lastX - box.left, grabY: from.lastY - box.top,
       // A mouse begins by moving; a finger or pen that held still has not moved yet.
-      held: from.hold, moved: !from.hold, target: null, frame: 0,
+      held: from.hold, moved: !from.hold, target: null, frame: 0, originX: 0, originY: 0,
     };
     if (card.contains(doc.activeElement)) doc.activeElement.blur();
     card.classList.add('is-dragging');
     doc.documentElement.classList.add('is-card-dragging');
-    doc.body.append(copy);
+    (app.layer || doc.body).append(copy);
+    // `fixed` counts from the corner of the screen, or from a part of the page that keeps its layout to itself (a pane in
+    // Obsidian does): where the copy lands at 0, 0 is that corner.
+    const origin = copy.getBoundingClientRect();
+    drag.originX = origin.left;
+    drag.originY = origin.top;
     aim();
     drag.frame = win.requestAnimationFrame(autoScroll);
     app.lifted?.(drag.id);
@@ -120,8 +132,8 @@ export function cardDrag(app) {
 
   // One target per card: the card under the pointer, in the dragged card's own group. A gap is no target.
   function aim() {
-    drag.copy.style.left = `${drag.x - drag.grabX}px`;
-    drag.copy.style.top = `${drag.y - drag.grabY}px`;
+    drag.copy.style.left = `${drag.x - drag.grabX - drag.originX}px`;
+    drag.copy.style.top = `${drag.y - drag.grabY - drag.originY}px`;
     const hit = doc.elementFromPoint(drag.x, drag.y);
     let target = hit && app.card(hit);
     if (target && (app.id(target) === drag.id || app.group(target) !== drag.group)) target = null;
@@ -147,7 +159,7 @@ export function cardDrag(app) {
   win.addEventListener('pointerdown', () => {
     swallowClick = false;
     stopped = null;
-  }, true);
+  }, { capture: true, signal });
   board.addEventListener('pointerdown', (e) => {
     // A touch uses touch events alone, below.
     if (e.pointerType === 'touch') return;
@@ -156,7 +168,7 @@ export function cardDrag(app) {
     cancelPending();
     pending = { source: 'pointer', pointerId: e.pointerId, card, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, hold: e.pointerType !== 'mouse', timer: 0 };
     if (pending.hold) pending.timer = win.setTimeout(() => { const from = pending; pending = null; if (from?.source === 'pointer') begin(from); }, HOLD_MS);
-  });
+  }, { signal });
   doc.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return;
     // The button was let go where the page did not see it: without this the board would wait for that release for ever.
@@ -174,7 +186,7 @@ export function cardDrag(app) {
       begin(from);
     }
     if (drag?.source === 'pointer' && drag.pointerId === e.pointerId) moveTo(e.clientX, e.clientY);
-  });
+  }, { signal });
   doc.addEventListener('pointerup', (e) => {
     if (e.pointerType === 'touch') return;
     if (pending?.source === 'pointer' && pending.pointerId === e.pointerId) cancelPending();
@@ -182,12 +194,12 @@ export function cardDrag(app) {
     if (drag?.source !== 'pointer' || drag.pointerId !== e.pointerId) return;
     moveTo(e.clientX, e.clientY);
     finish(true);
-  });
+  }, { signal });
   doc.addEventListener('pointercancel', (e) => {
     if (e.pointerType === 'touch') return;
     if (pending?.source === 'pointer' && pending.pointerId === e.pointerId) cancelPending();
     if (drag?.source === 'pointer' && drag.pointerId === e.pointerId) finish(false);
-  });
+  }, { signal });
 
   // ---- a finger: touch events, so an active drag can keep its moves from scrolling the page ----
 
@@ -235,15 +247,15 @@ export function cardDrag(app) {
     // (a card lays its text out again when the screen changes size): then the board no longer hears them, and a card
     // would stay picked up with no finger on it. So this touch is followed on that part itself. Adding the same
     // listeners to a part that has them does nothing.
-    e.target.addEventListener('touchmove', onTouchMove, { passive: false });
-    e.target.addEventListener('touchend', onTouchEnd);
-    e.target.addEventListener('touchcancel', onTouchCancel);
+    e.target.addEventListener('touchmove', onTouchMove, { passive: false, signal });
+    e.target.addEventListener('touchend', onTouchEnd, { signal });
+    e.target.addEventListener('touchcancel', onTouchCancel, { signal });
     pending = { source: 'touch', touchId: touch.identifier, card, box: card.getBoundingClientRect(), x: touch.clientX, y: touch.clientY, lastX: touch.clientX, lastY: touch.clientY, hold: true, timer: 0 };
     pending.timer = win.setTimeout(() => { const from = pending; pending = null; if (from?.source === 'touch') begin(from); }, HOLD_MS);
-  }, { capture: true, passive: true });
+  }, { capture: true, passive: true, signal });
   // The browser decides before the press whether a move may be stopped from scrolling the page: this listener, not
   // passive and there from the start, says so for the whole board. The moves themselves are handled above.
-  board.addEventListener('touchmove', () => {}, { passive: false });
+  board.addEventListener('touchmove', () => {}, { passive: false, signal });
   // Whatever scrolls the card away from under a finger that waits: that finger is scrolling. A scroll that leaves the
   // card where it is does not count. The page scrolls by itself when a line above the board changes height (the sync
   // line does, right after a drop): the browser then corrects the scroll position to keep the cards in place, and
@@ -252,18 +264,25 @@ export function cardDrag(app) {
     if (pending?.source !== 'touch') return;
     const box = pending.card.getBoundingClientRect();
     if (Math.abs(box.left - pending.box.left) >= 2 || Math.abs(box.top - pending.box.top) >= 2) cancelPending();
-  }, { capture: true, passive: true });
+  }, { capture: true, passive: true, signal });
 
-  doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') stop(); });
+  doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') stop(); }, { signal });
   // The browser's own long-press menu and its own drag of a link or picture would take the press away. A mouse press
   // that is not a drag yet keeps its menu (Ctrl+click on a Mac).
-  doc.addEventListener('contextmenu', (e) => { if (pending?.hold || drag) e.preventDefault(); });
-  doc.addEventListener('dragstart', (e) => { if (pending || drag) e.preventDefault(); });
+  doc.addEventListener('contextmenu', (e) => { if (pending?.hold || drag) e.preventDefault(); }, { signal });
+  doc.addEventListener('dragstart', (e) => { if (pending || drag) e.preventDefault(); }, { signal });
   win.addEventListener('click', (e) => {
     if (!swallowClick) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-  }, true);
+  }, { capture: true, signal });
 
-  return { busy: () => Boolean(pending || drag), cancel: stop };
+  return {
+    busy: () => Boolean(pending || drag),
+    cancel: stop,
+    destroy: () => {
+      stop();
+      listening.abort();
+    },
+  };
 }
