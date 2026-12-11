@@ -439,7 +439,19 @@ export class JotDropView extends ItemView {
   // see them (Diexar-Labs/joplin-plugin-jotdrop#52). A player counts as open from a press on it until that press has
   // done its job; the next press elsewhere on the board only closes it.
   private openPlayer: HTMLAudioElement | null = null;
-  private closingPlayer = false;
+  // The same for a menu of the board (Obsidian's own Menu): a press beside it, or on the button that opened it, only
+  // closes it; no note opens and the button does not open it again (as Joplin 1.8.1 and the web app, #88).
+  private openMenu: Menu | null = null;
+  // The press that closes a player or a menu: it does nothing else.
+  private closingPress = false;
+  // A photo's size from an earlier render. A lazy photo has no height until it loads, so above the screen it stayed flat
+  // and the board came back from a note too high (as Joplin 1.9.1). A photo seen before keeps its size from the start.
+  private photoSizes = new Map<string, [number, number]>();
+  // The height of each card at the last render, by path, and the card width it was measured at (rememberCardHeights).
+  private cardHeights = new Map<string, number>();
+  private cardHeightsWidth = 0;
+  private toTopEl!: HTMLButtonElement;
+  private searchClearEl!: HTMLButtonElement;
 
   constructor(leaf: WorkspaceLeaf, plugin: JotDropPlugin) {
     super(leaf);
@@ -463,27 +475,31 @@ export class JotDropView extends ItemView {
     const root = this.contentEl;
     root.empty();
     root.addClass("jotdrop-view");
-    // A press outside an open audio player only closes it: no note opens, nothing is selected or picked up.
+    // A press outside an open audio player or menu only closes it: no note opens, nothing is selected or picked up.
+    // Obsidian closes its menu only after the board has seen the press (measured), so the board closes it here itself.
     this.registerDomEvent(root, "pointerdown", (e) => {
       // A new render replaces the player and takes its focus: then nothing is open any more.
       if (this.openPlayer && this.openPlayer.doc.activeElement !== this.openPlayer) this.openPlayer = null;
-      this.closingPlayer = !!this.openPlayer && !this.openPlayer.contains(e.target as Node);
-      if (!this.closingPlayer) return;
+      const player = !!this.openPlayer && !this.openPlayer.contains(e.target as Node);
+      const menu = this.openMenu;
+      this.closingPress = player || !!menu;
+      if (!this.closingPress) return;
       e.stopPropagation();
-      this.openPlayer?.blur();
+      if (player) this.openPlayer?.blur();
+      menu?.hide();
     }, { capture: true });
     for (const type of ["mousedown", "dragstart"] as const) {
       this.registerDomEvent(root, type, (e) => {
-        if (!this.closingPlayer) return;
+        if (!this.closingPress) return;
         e.preventDefault();
         e.stopPropagation();
       }, { capture: true });
     }
     // A drag that starts on the player (on a card you can drag, the time bar does not move) leaves nothing open.
-    this.registerDomEvent(root, "dragstart", () => { if (!this.closingPlayer) this.openPlayer?.blur(); }, { capture: true });
+    this.registerDomEvent(root, "dragstart", () => { if (!this.closingPress) this.openPlayer?.blur(); }, { capture: true });
     this.registerDomEvent(root, "click", (e) => {
-      if (!this.closingPlayer) return;
-      this.closingPlayer = false;
+      if (!this.closingPress) return;
+      this.closingPress = false;
       e.preventDefault();
       e.stopPropagation();
     }, { capture: true });
@@ -516,7 +532,7 @@ export class JotDropView extends ItemView {
       const menu = new Menu();
       menu.addItem((item) => item.setTitle(t("action_add_photo")).setIcon("image-plus").onClick(() => this.pickPhoto(false)));
       menu.addItem((item) => item.setTitle(t("action_text_from_photo")).setIcon("scan-text").onClick(() => void this.startTextFromPhoto()));
-      menu.showAtMouseEvent(e);
+      this.showMenu(menu, e);
     });
 
     // Like the Android main screen: draw with a finger or a pen; drawing is for everyone (Eric, 2 Nov).
@@ -534,11 +550,24 @@ export class JotDropView extends ItemView {
     // Find duplicates (phase 7): compared on this device, without AI.
     addDuplicatesButton(this.normalToolbarEl, t("action_find_duplicates"), () => this.openDuplicates());
 
-    this.searchEl = this.normalToolbarEl.createEl("input", {
+    // Our own cross: it stays while there is text, also without focus (as in Joplin); Obsidian hides the browser's own.
+    const searchBox = this.normalToolbarEl.createDiv({ cls: "jotdrop-searchbox" });
+    this.searchEl = searchBox.createEl("input", {
       cls: "jotdrop-search",
       attr: { type: "search", placeholder: t("search_placeholder") },
     });
+    this.searchClearEl = searchBox.createEl("button", {
+      cls: "jotdrop-search-clear",
+      attr: { type: "button", "aria-label": t("action_clear_search"), title: t("action_clear_search") },
+    });
+    setIcon(this.searchClearEl, "x");
+    this.searchClearEl.addEventListener("click", () => {
+      this.searchEl.value = "";
+      this.searchEl.dispatchEvent(new Event("input"));
+      this.searchEl.focus();
+    });
     this.searchEl.addEventListener("input", () => {
+      this.searchClearEl.toggleClass("is-shown", this.searchEl.value !== "");
       this.query = this.searchEl.value.toLowerCase();
       this.renderLimit = RENDER_CHUNK;
       // Debounced: a full re-render per keystroke stutters on large vaults.
@@ -583,6 +612,15 @@ export class JotDropView extends ItemView {
     this.gridEl = root.createDiv({ cls: "jotdrop-grid" });
     this.applyCardWidth();
     this.gridEl.toggleClass("is-straight", this.plugin.settings.straightCards);
+
+    // "Back to the top" (as in Joplin): in the pane, beside what scrolls, so it stays at the bottom right of the board.
+    this.toTopEl = this.containerEl.createEl("button", {
+      cls: "jotdrop-to-top",
+      text: "↑",
+      attr: { type: "button", "aria-label": t("action_back_to_top"), title: t("action_back_to_top") },
+    });
+    this.toTopEl.addEventListener("click", () => root.scrollTo({ top: 0 }));
+    this.registerDomEvent(root, "scroll", () => this.updateToTop(), { passive: true });
 
     // Manual order (#177): a card is dragged onto another card and takes its place, with a mouse or a finger. The drag
     // code is the Joplin board's, shared with the web app. It listens in the board's window; Obsidian moves a pane into
@@ -1019,7 +1057,7 @@ export class JotDropView extends ItemView {
           }),
       );
     }
-    menu.showAtMouseEvent(event);
+    this.showMenu(menu, event);
   }
 
   private async bulkMove(folder: string, successKey: string): Promise<void> {
@@ -1179,7 +1217,7 @@ export class JotDropView extends ItemView {
       group: (cardEl) => cardEl.dataset.drag ?? "",
       // Not while selecting, and not with the press that only closes the audio player (joplin #52): that press does not
       // reach the board as a pointer event, but it does as a touch.
-      allowed: () => !this.selectionMode && !this.closingPlayer,
+      allowed: () => !this.selectionMode && !this.closingPress,
       // As on the Joplin board and in the web app: not by a tick box, the buttons under the card, the pin or the player.
       skip: (part) => !!part.closest("input, textarea, select, label, audio, .jotdrop-checklist-toggle, .jotdrop-card-actions, .jotdrop-card-quick-pin"),
       view: () => {
@@ -1273,6 +1311,8 @@ export class JotDropView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    // The arrow lives beside the content, so emptying the content does not take it along.
+    this.toTopEl?.remove();
     this.cardDragging?.destroy();
     this.cardDragging = null;
     if (this.renderLater != null) window.clearTimeout(this.renderLater);
@@ -1451,6 +1491,7 @@ export class JotDropView extends ItemView {
     if (this.laterIfPressed()) return;
     // Measuring the emptied grid (column count) also resets the scroll; it is put back below, before anything is drawn.
     const scrollTop = this.contentEl.scrollTop;
+    this.rememberCardHeights();
     for (const preview of this.cardPreviews) preview.destroy();
     this.cardPreviews = [];
     this.applyCardWidth();
@@ -1638,6 +1679,53 @@ export class JotDropView extends ItemView {
       trash: (file) => this.moveToFolder(file, this.trashFolder(), "notice_trashed"),
       merge: (older, newer) => this.openAsk({ merge: { older, newer } }),
     }).open();
+  }
+
+  /** Every menu of the board opens here, so the next press on the board only closes it (onOpen). */
+  private showMenu(menu: Menu, event: MouseEvent): void {
+    this.openMenu = menu;
+    menu.onHide(() => { if (this.openMenu === menu) this.openMenu = null; });
+    menu.showAtMouseEvent(event);
+  }
+
+  /** The arrow shows once the board has scrolled more than a screen, as in Joplin. */
+  private updateToTop(): void {
+    const scroller = this.contentEl;
+    this.toTopEl.toggleClass("is-shown", scroller.scrollTop > scroller.clientHeight);
+  }
+
+  /**
+   * Cards out of view are not laid out (content-visibility in styles.css), and a new card counts as 180 px until it is:
+   * after a render the board above the screen had other heights, so it came back from a note elsewhere than it was
+   * (row 29, as Joplin 1.9.1). Each card keeps the height it had; one never drawn keeps the 180 px it had. Heights from
+   * another card width are dropped.
+   */
+  private rememberCardHeights(): void {
+    const cards = Array.from(this.gridEl.querySelectorAll<HTMLElement>(".jotdrop-card"));
+    if (cards.length === 0) return;
+    const width = cards[0].offsetWidth;
+    if (width !== this.cardHeightsWidth) {
+      this.cardHeights.clear();
+      this.cardHeightsWidth = width;
+    }
+    // contain-intrinsic-size is the height inside the padding and border.
+    const style = getComputedStyle(cards[0]);
+    const frame = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    for (const card of cards) if (card.dataset.path) this.cardHeights.set(card.dataset.path, card.getBoundingClientRect().height - frame);
+  }
+
+  /** Remembers a photo's size once it has loaded and gives it that size before it loads the next time. */
+  private keepPhotoSize(img: HTMLImageElement): void {
+    // Without what follows "?": Obsidian can give the same file a new address on every render (a time after the "?").
+    const key = (): string => img.src.split("?")[0];
+    const size = this.photoSizes.get(key());
+    if (size) {
+      img.width = size[0];
+      img.height = size[1];
+    }
+    img.addEventListener("load", () => {
+      if (img.naturalWidth && img.naturalHeight) this.photoSizes.set(key(), [img.naturalWidth, img.naturalHeight]);
+    });
   }
 
   private openEditModal(file: TFile, attachment?: AttachmentResource | null): void {
@@ -1837,8 +1925,10 @@ export class JotDropView extends ItemView {
   }
 
   private renderTagChip(tag: string, isSelected: boolean): void {
+    // A long name is cut with "…" in the row (styles.css); the whole name is the chip's tooltip.
     const chip = this.filterBarEl.createEl("button", {
       cls: `jotdrop-filter-chip${isSelected ? " is-selected" : ""}`,
+      attr: { title: `#${tag}` },
     });
     const check = chip.createSpan({ cls: "jotdrop-filter-chip-check" });
     check.setText(isSelected ? "✓" : "");
@@ -1849,6 +1939,7 @@ export class JotDropView extends ItemView {
   private renderLabelChip(label: LabelInfo, isSelected: boolean): void {
     const chip = this.filterBarEl.createEl("button", {
       cls: `jotdrop-filter-chip jotdrop-filter-chip-label${isSelected ? " is-selected" : ""}`,
+      attr: { title: label.name },
     });
     const check = chip.createSpan({ cls: "jotdrop-filter-chip-check" });
     check.setText(isSelected ? "✓" : "");
@@ -1954,7 +2045,7 @@ export class JotDropView extends ItemView {
           .setIcon(this.showTrash ? "check" : "trash-2")
           .onClick(() => this.setShowTrash(!this.showTrash)),
       );
-      menu.showAtMouseEvent(event);
+      this.showMenu(menu, event);
     });
   }
 
@@ -2083,6 +2174,7 @@ export class JotDropView extends ItemView {
     this.selectedLabels.clear();
     this.query = "";
     if (this.searchEl) this.searchEl.value = "";
+    this.searchClearEl?.removeClass("is-shown");
     this.renderLimit = RENDER_CHUNK;
     void this.render();
   }
@@ -2199,6 +2291,8 @@ export class JotDropView extends ItemView {
       cardEl.dataset.color = meta.color;
     }
     cardEl.style.setProperty("--jotdrop-tilt", tiltFor(file.path));
+    const height = this.cardHeights.get(file.path);
+    if (height !== undefined) cardEl.style.setProperty("--jotdrop-card-h", `${height}px`);
     // Only the paper is askew: turned text goes soft, so the words on it stay straight and sharp.
     cardEl.createSpan({ cls: "jotdrop-card-paper" });
     // The tape of a pinned note lies on top of everything, also over a cover photo, and turns with the paper.
@@ -2293,12 +2387,15 @@ export class JotDropView extends ItemView {
       this.openEditModal(file, openedAttachment);
     });
 
+    // A photo, drawing or voice banner on top: the card turns about its top edge, so the photo lies on the paper.
+    if (attachment || drawing || audioBasename) cardEl.addClass("has-cover");
     if (attachment) {
       const thumbWrap = body.createDiv({ cls: "jotdrop-card-thumbnail" });
       const img = thumbWrap.createEl("img");
       let current = attachment;
       const fallbacks = [...attachment.fallbacks];
       img.src = current.resourcePath;
+      this.keepPhotoSize(img);
       img.alt = "";
       img.loading = "lazy";
       // Keep large photo decodes off the main thread during scrolling.
@@ -2519,16 +2616,18 @@ export class JotDropView extends ItemView {
       // Labels first, then #tags; at most four and the rest as "+N", which opens the note (Eric, 29 Oct).
       const chips: HTMLElement[] = [];
       // Label icon in front: a label differs from a #tag by shape, not by color.
+      // A long name is cut with "…" on the card (styles.css); the whole name is the chip's tooltip.
       for (const label of meta.labels) {
-        const chip = tagWrap.createSpan({ cls: "jotdrop-card-tag jotdrop-card-label", attr: { role: "button", tabindex: "0" } });
+        const name = drawerName(label) || label;
+        const chip = tagWrap.createSpan({ cls: "jotdrop-card-tag jotdrop-card-label", attr: { role: "button", tabindex: "0", title: name } });
         setIcon(chip.createSpan({ cls: "jotdrop-card-label-icon" }), isPaperDrawer(label) ? PAPER_DRAWER_ICON : "tag");
         // A small drawer shows its own name next to the drawer icon and opens that drawer.
-        chip.createSpan({ text: drawerName(label) || label });
+        chip.createSpan({ cls: "jotdrop-card-label-text", text: name });
         filterBy(chip, () => (isPaperDrawer(label) ? this.selectPaper(label) : this.toggleLabelFilter(label)));
         chips.push(chip);
       }
       for (const tag of cardTags(meta)) {
-        const chip = tagWrap.createSpan({ cls: "jotdrop-card-tag", text: `#${tag}`, attr: { role: "button", tabindex: "0" } });
+        const chip = tagWrap.createSpan({ cls: "jotdrop-card-tag", text: `#${tag}`, attr: { role: "button", tabindex: "0", title: `#${tag}` } });
         filterBy(chip, () => this.toggleTagFilter(tag));
         chips.push(chip);
       }
@@ -2727,7 +2826,7 @@ export class JotDropView extends ItemView {
             .onClick(() => { void this.promptAssignLabel(file); })
         );
       }
-      menu.showAtMouseEvent(e);
+      this.showMenu(menu, e);
     });
   }
 
@@ -2914,7 +3013,7 @@ export class JotDropView extends ItemView {
           }),
       );
     }
-    menu.showAtMouseEvent(event);
+    this.showMenu(menu, event);
   }
 
   /**

@@ -242,6 +242,8 @@ const EN: Record<string, string> = {
   // Ask JotDrop: AI with your own key (the window itself is in English, like the cloud screens)
   action_ask_jotdrop: "Ask JotDrop",
   action_find_duplicates: "Find duplicates",
+  action_back_to_top: "Back to the top",
+  action_clear_search: "Clear search",
   action_ask_about_note: "Ask JotDrop about this note…",
   action_ai_summarize: "Summarize with AI",
   action_ai_transcribe: "Transcribe with AI",
@@ -771,6 +773,8 @@ const NL: Record<string, string> = {
   attach_more_many: "+ {0} bestanden",
   action_ask_jotdrop: "Vraag JotDrop",
   action_find_duplicates: "Dubbele notities zoeken",
+  action_back_to_top: "Terug naar boven",
+  action_clear_search: "Zoekterm wissen",
   action_ask_about_note: "Vraag JotDrop over deze notitie…",
   action_ai_summarize: "Samenvatten met AI",
   action_ai_transcribe: "Uitschrijven met AI",

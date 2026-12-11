@@ -22,6 +22,52 @@
   overflow-y: auto;
 }
 
+/* On a phone the cards go almost to the edge, as on Android and in Joplin (joplin-plugin-jotdrop PR #45). */
+.is-phone .workspace-leaf-content[data-type="jotdrop-view"] > .view-content.jotdrop-view {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* "Back to the top": a round arrow at the bottom right once the board has scrolled more than a screen (as in Joplin
+   1.4.1). It lives in the view, not in the window, so a split pane or a sidebar does not move it. */
+.jotdrop-to-top {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 50%;
+  background: var(--background-primary);
+  box-shadow: 3px 3px 0 #f4c458;
+  color: var(--text-normal);
+  font-size: 1.3em;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  translate: 0 10px;
+  transition: opacity 0.2s ease, translate 0.2s ease, visibility 0.2s;
+}
+
+.jotdrop-to-top.is-shown {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+}
+
+/* On a phone Obsidian's navigation bar floats over the bottom of the board, above Android's own buttons: the arrow goes
+   above that bar. Lower down it lay half under the bar and a tap did not reach it (Redmi, 11 Dec 2026). Only on a phone:
+   the desktop also has .is-floating-nav, but no bar at the bottom. */
+.is-phone.is-floating-nav .jotdrop-to-top {
+  bottom: calc(var(--navbar-height, 52px) + var(--navbar-bottom-offset, 12px) + 12px);
+}
+
 .jotdrop-toolbar {
   display: flex;
   min-width: 0;
@@ -93,11 +139,44 @@
   50% { transform: scale(1.08); }
 }
 
-.jotdrop-search {
+/* The search box with its own cross: it stays while there is text, also without focus (as in Joplin 1.9.0, forum 51337).
+   Obsidian hides the browser's own cross. */
+.jotdrop-searchbox {
+  position: relative;
+  display: flex;
   flex: 1 1 180px;
   min-width: 0;
   max-width: 360px;
-  padding: 6px 12px;
+}
+
+.jotdrop-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  translate: 0 -50%;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.jotdrop-search-clear.is-shown {
+  display: inline-flex;
+}
+
+.jotdrop-search {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 34px 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
@@ -118,6 +197,8 @@
    bulk-selectie actief is. */
 .jotdrop-selection-toolbar {
   gap: 8px;
+  /* "1 selected" stays on one line on a phone (see .jotdrop-selection-count). */
+  flex-wrap: nowrap;
 }
 
 .jotdrop-selection-exit,
@@ -148,9 +229,20 @@
   color: #dd3333;
 }
 
+/* "1 selected" stays on one line on a phone, as in Joplin: the buttons keep their room and the count gives way (cut
+   with "…" only on a very narrow pane) instead of wrapping onto a second line. */
+.jotdrop-selection-exit,
+.jotdrop-selection-action {
+  flex: none;
+}
+
 .jotdrop-selection-count {
   font-weight: 600;
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-normal);
 }
 
@@ -303,6 +395,25 @@
 .jotdrop-filter-chip-label {
   font-size: 0.82em;
   line-height: 1.2;
+}
+
+/* A tag or label longer than the row is cut with "…" (the full name is in its tooltip), so nothing runs off a narrow
+   screen and one long chip does not take a row of its own (as in Joplin 1.9.2, forum 51337). The Paper drawer chip keeps
+   its whole name. Only the name shrinks; the ✓, the icon and the count stay. */
+.jotdrop-filter-chip:not(.jotdrop-paper-chip) {
+  max-width: min(100%, 16em);
+}
+
+.jotdrop-filter-chip > span {
+  flex: none;
+}
+
+.jotdrop-filter-chip > span.jotdrop-filter-chip-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .jotdrop-filter-chip-count {
@@ -481,7 +592,9 @@
      render de echte hoogte, 180px is enkel de startschatting. Browsers zonder
      content-visibility negeren dit gewoon (progressive enhancement). */
   content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
+  /* A card that was drawn before keeps that height until it is drawn again (view.ts, rememberCardHeights), so the
+     board comes back from a note where it was (row 29). */
+  contain-intrinsic-size: auto var(--jotdrop-card-h, 180px);
   padding: 12px 14px;
   background: var(--kc-bg);
   border: 1px solid var(--kc-border);
@@ -1133,7 +1246,15 @@
   margin-top: 8px;
 }
 
+/* A tag or label on a card stays on one line, cut with "…"; the full name is in its tooltip. A long one used to wrap
+   and fill the card as a grey oval (as in Joplin 1.9.3, forum 51337 #52). */
 .jotdrop-card-tag {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.75em;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1189,6 +1310,14 @@
 
 .jotdrop-card-label-icon {
   display: inline-flex;
+  flex: none;
+}
+
+/* In a label chip the name is what gets cut, after the icon. */
+.jotdrop-card-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .jotdrop-card-label-icon svg {
@@ -2305,6 +2434,15 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   rotate: var(--jotdrop-tilt, 0deg);
   transition: translate 0.15s ease;
 }
+/* A card with a photo or voice banner on top turns about the middle of its top edge, paper, tape and photo alike, so the
+   photo lies exactly on the paper (as in Joplin, PR #47). Each about its own middle, they drifted apart up to 1.3 px on a
+   tall card. The paper starts 1 px above the card; the photo at the card's top. */
+.jotdrop-card.has-cover :is(.jotdrop-card-paper, .jotdrop-card-tape) {
+  transform-origin: center top;
+}
+.jotdrop-card.has-cover :is(.jotdrop-card-thumbnail, .jotdrop-card-voice-banner) {
+  transform-origin: center -1px;
+}
 .jotdrop-card-tape {
   position: absolute;
   inset: -1px;
@@ -2441,7 +2579,8 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   .jotdrop-view .jotdrop-new-btn:active { translate: 3px 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .jotdrop-card :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner) { transition: none; }
+  .jotdrop-card :is(.jotdrop-card-paper, .jotdrop-card-tape, .jotdrop-card-thumbnail, .jotdrop-card-voice-banner),
+  .jotdrop-to-top { transition: none; }
   .jotdrop-card.is-dropped, .jotdrop-card.just-pinned.is-pinned .jotdrop-card-tape::before { animation: jotdrop-fade-in 0.2s ease-out var(--jotdrop-since, 0ms); }
   .jotdrop-card-stamp { animation: jotdrop-stamp-fade 1.8s ease-out var(--jotdrop-since, 0ms) forwards; }
 }

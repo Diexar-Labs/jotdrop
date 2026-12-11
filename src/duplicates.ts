@@ -14,7 +14,10 @@ export type DuplicatesOptions = {
   merge: (older: AiNote, newer: AiNote) => void;
 };
 
-const when = (note: AiNote): string => (note.updatedAt ? `edited ${new Date(note.updatedAt).toLocaleDateString()}` : "no edit date");
+// Two duplicates often have the same name, so the folder says which is which (as in Joplin 1.9.0, forum 51337). A note's
+// id is its path in the vault.
+const folderOf = (note: AiNote): string => note.id.slice(0, Math.max(0, note.id.lastIndexOf("/")));
+const when = (note: AiNote): string => `${folderOf(note) ? `in ${folderOf(note)}, ` : ""}${note.updatedAt ? `edited ${new Date(note.updatedAt).toLocaleDateString()}` : "no edit date"}`;
 
 export class DuplicatesModal extends Modal {
   private kept: string[] = [];

@@ -38,6 +38,7 @@
     "check:evernote-import": "node scripts/check-evernote-import.cjs",
     "check:mobile-keyboard": "node scripts/check-mobile-keyboard.cjs",
     "check:toolbar": "node scripts/check-toolbar-containment.cjs",
+    "check:board-points": "node scripts/check-board-points.cjs",
     "check:plugin-ocr": "python scripts/check-plugin-ocr-browser.py",
     "check:preview-fallback": "node scripts/check-preview-fallback.cjs",
     "check:tiktok-preview": "node scripts/check-tiktok-preview.cjs",
