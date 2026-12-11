@@ -37,32 +37,37 @@ def check_compact_cards(browser, url, token):
             preview = card.locator(".compact-card-preview")
             return {k: preview.get_attribute(f"data-{k}") for k in ["mode", "visible-tasks", "hidden-tasks", "checked-tasks"]}
 
-        # Like Keep: up to 10 open tasks right away, no More/Less, the rest behind "Open note - N more tasks".
+        # #41 (plan lagere kaarten): no button on a card; when there is more, one small line says so.
+        def sign(card):
+            line = card.locator(".compact-preview-controls")
+            return None if line.count() == 0 or line.evaluate("el=>el.hidden") else line.inner_text()
+
+        def no_buttons(card):
+            return card.locator(".compact-preview-controls button, [data-preview-action]").count() == 0
+
+        # Like Keep: up to 10 open tasks right away, no More/Less, the rest counted in one small line: "+N more".
         for count in [1, 5, 10, 11, 12, 100]:
             body = "\n".join(f"- [ ] task {i + 1}" for i in range(count))
             card = create(f"tasks-{count}", body)
             assert state(card) == {"mode": "checklist", "visible-tasks": str(min(10, count)), "hidden-tasks": str(max(0, count - 10)), "checked-tasks": "0"}, (count, state(card))
             assert card.locator('input[type="checkbox"]').count() == min(10, count), count
-            assert card.locator('[data-preview-action="toggle"]').count() == 0
-            label = f"Open note - {count - 10} more {'task' if count == 11 else 'tasks'}"
-            if count > 10:
-                assert card.locator('[data-preview-action="open"]').inner_text() == label, count
-            else:
-                assert card.locator('[data-preview-action="open"]').count() == 0, count
+            assert no_buttons(card), count
+            assert sign(card) == (f"+{count - 10} more" if count > 10 else None), (count, sign(card))
         plain = create("plain", "Plain text")
         assert state(plain)["mode"] == "text" and plain.locator('input[type="checkbox"]').count() == 0
         # Checked tasks go to the back, folded into "+ N checked items"; the file order stays.
         mixed_body = "\n".join(f"- [{'x' if i % 2 else ' '}] task {i + 1}" for i in range(15))
         checked = create("checked", mixed_body)
         assert state(checked) == {"mode": "checklist", "visible-tasks": "8", "hidden-tasks": "0", "checked-tasks": "7"}, state(checked)
-        assert checked.locator('[data-preview-action="checked"]').inner_text() == "+ 7 checked items"
+        assert sign(checked) == "+ 7 checked items" and no_buttons(checked), sign(checked)
         assert checked.locator('input[type="checkbox"]:checked').count() == 0
         # The writer's index stays right: ticking open task 13 changes line 13 of the file.
         checked.get_by_role("checkbox", name="task 13", exact=True).click()
         page.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
         page.wait_for_timeout(700)
         assert state(checked)["checked-tasks"] == "8", state(checked)
-        checked.locator('[data-preview-action="checked"]').click()
+        # The count line is part of the card: a tap on it opens the note.
+        checked.locator(".compact-preview-controls").click()
         saved = page.locator("#note-content").input_value()
         expected = mixed_body.splitlines()
         expected[12] = "- [x] task 13"
@@ -187,19 +192,21 @@ def check_compact_cards(browser, url, token):
         page.wait_for_timeout(500)
         assert page.evaluate("window.strikes.length") == 0, page.evaluate("window.strikes")
         # mrjo118's case (Joplin forum 51337): much text, then 3 tasks. The text keeps the text card's room, so the card
-        # stays as high as a text card and says how many tasks are behind "Open note".
+        # stays as high as a text card and counts the tasks behind it, a ticked one as well (review point 1 of #43).
         article = create("article", ("Long article sentence. " * 300) + "\n- [ ] A\n- [x] B\n- [ ] C")
-        assert state(article) == {"mode": "mixed", "visible-tasks": "0", "hidden-tasks": "3", "checked-tasks": "0"}, state(article)
+        assert state(article) == {"mode": "mixed", "visible-tasks": "0", "hidden-tasks": "2", "checked-tasks": "1"}, state(article)
         assert article.locator('input[type="checkbox"]').count() == 0
-        assert article.locator('[data-preview-action="open"]').inner_text() == "Open note - 3 more tasks"
+        assert sign(article) == "+3 more (1 checked)" and no_buttons(article), sign(article)
+        # The pencil "Open note" stays in the card's row of actions: the way to open it from the keyboard.
+        assert article.get_by_role("button", name="Open note", exact=True).is_visible()
         assert article.locator(".compact-card-preview").evaluate("el => el.getBoundingClientRect().height") <= 200.5
         intro = article.locator(".compact-card-preview").inner_text()
         assert intro.startswith("Long article sentence.") and intro.endswith("…"), intro[-80:]
-        # A short text, then 12 tasks: up to 10 tasks on top of the text, then "Open note - N more tasks".
+        # A short text, then 12 tasks: up to 10 tasks on top of the text, then the count of the rest.
         many = create("many", "Before the list:\n" + "\n".join(f"- [{'x' if i == 1 else ' '}] item {i + 1}" for i in range(12)))
         assert state(many) == {"mode": "mixed", "visible-tasks": "10", "hidden-tasks": "2", "checked-tasks": "0"}, state(many)
+        assert sign(many) == "+2 more" and no_buttons(many), sign(many)
         assert rows(many)[:3] == ["Before the list:", "item 1", "item 2"], rows(many)
-        assert many.locator('[data-preview-action="open"]').inner_text() == "Open note - 2 more tasks"
         long = create("long-tasks", "\n".join("- [ ] " + ("Unicode café 漢字 🙂 " * 30) for _ in range(11)))
         shots = Path(tempfile.gettempdir()) / "kilo" / "compact-card-checks"
         shots.mkdir(parents=True, exist_ok=True)

@@ -121,7 +121,7 @@ def check_list_link(browser, url, codes):
         synced(owner)
         # A checklist card shows its open tasks and folds the ticked ones into "+ N checked items".
         card_item(card, "butter").wait_for(timeout=45000)
-        folded = card.get_by_role("button", name="+ 3 checked items")
+        folded = card.locator(".compact-preview-controls").get_by_text("+ 3 checked items", exact=True)
         folded.wait_for(timeout=45000)
         owner.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for(timeout=45000)
         assert card.locator(".task-row").count() == 1 and not card_item(card, "butter").is_checked()

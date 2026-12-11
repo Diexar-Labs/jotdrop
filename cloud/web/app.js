@@ -1106,16 +1106,10 @@ function render() {
         isChecked: (row) => row.task[1] !== ' ', level: (row) => row.level,
         // A task ticked here keeps its place until the pen has struck it through.
         lingering: (row) => justStruck?.key === `${entry.file.path}:${row.bodyIndex}` ? Math.max(0, STRIKE_MS - (performance.now() - justStruck.at)) : 0,
-        height: () => window.innerHeight - (document.querySelector('.selection-bar')?.offsetHeight || 0),
-        openLabel: (n) => n ? `Open note - ${n} more ${n === 1 ? 'task' : 'tasks'}` : 'Open note',
-        checkedLabel: (n) => `+ ${n} checked ${n === 1 ? 'item' : 'items'}`,
-        open: !entry.deleted && !moment ? () => {
-          if (selectedIds.size && selectableIds.has(entry.id)) toggleSelected(entry.id);
-          else openNote();
-        } : undefined,
+        // "+3 more", "+ 3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
+        countLabel: (more, checked) => more && checked ? `+${more + checked} more (${checked} checked)`
+          : more ? `+${more} more` : `+ ${checked} checked ${checked === 1 ? 'item' : 'items'}`,
         changed: () => {
-          const openAction = card.querySelector('.card-actions [aria-label="Open note"]');
-          if (openAction) openAction.hidden = card.querySelector('[data-preview-action="open"]')?.textContent === 'Open note';
           if (card.isConnected) card.style.gridRowEnd = `span ${Math.ceil((card.offsetHeight + 16) / 8)}`;
         },
       });

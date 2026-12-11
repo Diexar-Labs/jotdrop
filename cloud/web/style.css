@@ -135,9 +135,9 @@ main { min-width: 0; padding: 0 2rem 3rem; }
 .note-card .compact-card-preview > .list-row + .list-row { margin-top: -.3rem; }
 .note-card .compact-card-preview > [data-level="1"] { margin-left: 1.25em; }
 .note-card .compact-card-preview > [data-level="2"] { margin-left: 2.5em; }
-.compact-preview-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; margin-top: .35rem; }
+/* The count line under the tasks (#41): small, grey, on the right, part of the card; it wraps, a cut number says nothing. */
+.compact-preview-controls { padding-top: 6px; text-align: right; font-size: .85rem; line-height: 1.45; color: var(--muted); }
 .compact-preview-controls[hidden] { display: none; }
-.compact-preview-controls button { min-height: 32px; }
 .note-card .note-meta { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; margin: .7rem 0; }
 .note-card button { font-size: .85rem; padding: .4rem .6rem; margin: .25rem .35rem 0 0; background: transparent; border-width: 1px; border-color: var(--line); }
 .note-card img { width: 100%; max-height: 220px; object-fit: contain; border-radius: 6px; }

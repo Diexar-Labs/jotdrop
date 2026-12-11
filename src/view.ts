@@ -2359,8 +2359,11 @@ export class JotDropView extends ItemView {
     const previewText = isDrawing ? "" : extractPreview(content);
     const previewRows = isDrawing ? [] : checklistPreviewRows(content);
     const fullPreview = previewRows.map((row) => row.text).join("\n");
-    const plainTruncated = !previewRows.some((row) => row.index !== undefined) && previewText !== fullPreview;
-    if (!previewRows.some((row) => row.index !== undefined || row.table) && previewText) previewRows.splice(0, previewRows.length, { text: previewText });
+    // Only a card that shows the plain preview instead of its rows can miss text the rows do not see; a table already
+    // has its own sign ("+ 1 column · + 8 rows"), so it must not add a second "…" (#41, R4).
+    const plainRows = !previewRows.some((row) => row.index !== undefined || row.table) && Boolean(previewText);
+    const plainTruncated = plainRows && previewText !== fullPreview;
+    if (plainRows) previewRows.splice(0, previewRows.length, { text: previewText });
     const urls = isDrawing ? [] : extractUrls(content);
 
     const body = cardEl.createDiv({ cls: "jotdrop-card-body" });
@@ -2511,12 +2514,10 @@ export class JotDropView extends ItemView {
           }
           return el;
         },
-        height: () => this.contentEl.clientHeight - (this.contentEl.querySelector<HTMLElement>(".jotdrop-toolbar")?.offsetHeight || 0),
-        resizeTarget: this.contentEl,
         truncated: plainTruncated,
-        openLabel: (n: number) => n ? t(n === 1 ? "preview_open_one" : "preview_open_many", String(n)) : t("preview_open"),
-        checkedLabel: (n: number) => t(n === 1 ? "preview_checked_one" : "preview_checked_many", String(n)),
-        open: () => { if (this.selectionMode) this.toggleSelect(file.path); else this.openEditModal(file, openedAttachment); },
+        // "+3 more", "+ 3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
+        countLabel: (more: number, checked: number) => more && checked ? t("preview_more_checked", String(more + checked), String(checked))
+          : more ? t("preview_more", String(more)) : t(checked === 1 ? "preview_checked_one" : "preview_checked_many", String(checked)),
       });
       this.cardPreviews.push(controller);
       preview.addEventListener("click", (e) => {
