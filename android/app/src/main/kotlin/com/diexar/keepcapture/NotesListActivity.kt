@@ -2480,8 +2480,7 @@ private fun NotesGrid(
     // The last card can scroll clear of the floating buttons (#131): room below it from the top of the buttons down, plus 8dp.
     var gridBottom by remember { mutableStateOf<Float?>(null) }
     val fabRoom = with(density) { ((gridBottom ?: 0f) - (fabTop ?: Float.MAX_VALUE)).coerceAtLeast(0f).toDp() }
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { gridBottom = it.boundsInRoot().bottom }.then(gridGesture)) {
-    val previewBoardHeight = maxHeight
+    Box(Modifier.fillMaxSize().onGloballyPositioned { gridBottom = it.boundsInRoot().bottom }.then(gridGesture)) {
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(columnCount),
         contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 10.dp, bottom = 8.dp + fabRoom),
@@ -2500,7 +2499,6 @@ private fun NotesGrid(
             items(pinned, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note ->
                 NoteCard(
                     note = note,
-                    previewBoardHeight = previewBoardHeight,
                     darkTheme = dark,
                     selectionMode = selectionMode,
                     isSelected = note.uri in selectedUris,
@@ -2537,7 +2535,6 @@ private fun NotesGrid(
         items(rest, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note ->
             NoteCard(
                 note = note,
-                previewBoardHeight = previewBoardHeight,
                 darkTheme = dark,
                 selectionMode = selectionMode,
                 isSelected = note.uri in selectedUris,
@@ -3104,9 +3101,13 @@ private data class DeleteProgress(val done: Int, val total: Int, val choosing: B
 
 private data class PreviewLayoutRow(val source: PreviewTaskRow, val text: AnnotatedString, val lines: Int, val height: Int,
                                     val table: FormatCore.Table? = null, val indent: Int = 0)
-private data class PreviewLayout(val rows: List<PreviewLayoutRow>, val tasks: Int, val more: Int, val checked: Int, val hidden: Boolean)
+/** [dots]: the card leaves something out that its last row cannot show, so a line with only "…" goes under it. */
+private data class PreviewLayout(val rows: List<PreviewLayoutRow>, val tasks: Int, val more: Int, val checked: Int, val dots: Boolean)
 
 private const val MAX_CARD_TASKS = 10
+// Lower cards (plan lagere kaarten, joplin #41 and #54): fixed sizes, the same on a phone lying down as standing up.
+private val CARD_TEXT_HEIGHT = 200.dp
+private val CARD_HEIGHT = 480.dp
 // The card shows 3 levels (design kaarten-en-lijsten, part 7); deeper items stay on the third.
 private const val CARD_LEVELS = 3
 // The pen's stroke through a ticked task (drawPenLines) lasts 350 ms.
@@ -3210,9 +3211,14 @@ private fun CardTable(table: FormatCore.Table, style: TextStyle, foreground: Col
     }
 }
 
+/**
+ * A tap on the card opens the note, so a card has no button (plan lagere kaarten, R1). The first block of a note is
+ * always on it (R3). When there is more, it shows exactly one sign (R4): "…" behind its last line of text, or one
+ * small line under it with the count of the tasks it does not show, or only "…" there.
+ */
 @Composable
 private fun CompactNotePreview(
-    snippet: String, accent: Color, foreground: Color, style: TextStyle, boardHeight: Dp,
+    snippet: String, accent: Color, foreground: Color, style: TextStyle,
     onOpen: () -> Unit, onTask: (Int) -> Unit, onUrl: (String) -> Unit,
 ) {
     val withTables = remember(snippet) { previewRowsWithTables(snippet) }
@@ -3244,33 +3250,53 @@ private fun CompactNotePreview(
         val oneLine = measurer.measure(AnnotatedString("Ag"), style, constraints = Constraints(maxWidth = width)).size.height.coerceAtLeast(1)
         val tableRowPx = oneLine + with(density) { 4.dp.roundToPx() }
         fun indentOf(row: PreviewTaskRow) = (row.cardLevel() * levelPx).roundToInt()
-        /** A task row, up to 2 lines with a touch area of at least 32 dp; true when its text is clamped. */
-        fun taskRow(row: PreviewTaskRow): Pair<PreviewLayoutRow, Boolean> {
+        /** A task row, up to 2 lines with a touch area of at least 32 dp; a longer task ends in its own "…". */
+        fun taskRow(row: PreviewTaskRow): PreviewLayoutRow {
             val indent = indentOf(row)
             val annotated = renderPreviewAnnotated(row.shown(), accent, firstChecklistIndex = row.checklistIndex ?: 0, checklists = true)
             val layout = measurer.measure(annotated, taskStyle, overflow = TextOverflow.Ellipsis, maxLines = 2,
                 constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)))
-            return PreviewLayoutRow(row, annotated, 2, maxOf(touchHeight, layout.size.height), indent = indent) to layout.hasVisualOverflow
+            return PreviewLayoutRow(row, annotated, 2, maxOf(touchHeight, layout.size.height), indent = indent)
         }
-        /** A text row of at most [maxLines] lines; true when it is cut off. */
-        fun textRow(row: PreviewTaskRow, maxLines: Int): Pair<PreviewLayoutRow, Boolean> {
+        /** A text row of at most [maxLines] lines; true when it is cut off (it then ends in "…" itself). */
+        fun textRow(row: PreviewTaskRow, maxLines: Int, text: AnnotatedString = renderPreviewAnnotated(row.shown(), accent, checklists = false)): Pair<PreviewLayoutRow, Boolean> {
             val indent = indentOf(row)
-            val annotated = renderPreviewAnnotated(row.shown(), accent, checklists = false)
-            val layout = measurer.measure(annotated, style, overflow = TextOverflow.Ellipsis, maxLines = maxLines,
+            val layout = measurer.measure(text, style, overflow = TextOverflow.Ellipsis, maxLines = maxLines,
                 constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)))
-            return PreviewLayoutRow(row, annotated, maxLines, layout.size.height, indent = indent) to layout.hasVisualOverflow
+            return PreviewLayoutRow(row, text, maxLines, layout.size.height, indent = indent) to layout.hasVisualOverflow
         }
         /** A table is on the card whole or not at all; its height is known before it is drawn. */
         fun tableHeight(table: FormatCore.Table): Int {
             val more = table.header.size > CARD_TABLE_COLUMNS || table.rows.size > CARD_TABLE_ROWS
             return (1 + minOf(CARD_TABLE_ROWS, table.rows.size)) * tableRowPx + (if (more) oneLine + with(density) { 2.dp.roundToPx() } else 0)
         }
+        /**
+         * A text or mixed card that leaves rows out and counts no tasks gets exactly one sign (R4): "…" behind its last
+         * text, or a line with only "…" when that row is a task or a table, or when what is left out is a table.
+         */
+        fun ending(visible: MutableList<PreviewLayoutRow>, tasks: Int, more: Int, checked: Int, cut: Boolean): PreviewLayout {
+            if (more > 0 || checked > 0 || !(cut || visible.size < rows.size)) return PreviewLayout(visible, tasks, more, checked, false)
+            fun blank(index: Int) = rows[index].checklistIndex == null && tables[index] == null && rows[index].text.isBlank()
+            // An empty line says nothing: the card does not end on one when more follows.
+            while (visible.size > 1 && blank(visible.lastIndex)) visible.removeAt(visible.lastIndex)
+            val next = if (cut) null else (visible.size until rows.size).firstOrNull { !blank(it) }
+            val last = visible.lastOrNull()
+            if (last == null || last.table != null || last.source.checklistIndex != null || (next != null && tables[next] != null)) {
+                return PreviewLayout(visible, tasks, 0, 0, true)
+            }
+            // A row that is cut off already ends in "…"; a whole one gets it behind its text, also when it is short.
+            val kept = last.text.text.trimEnd()
+            if (!cut && !kept.endsWith("…")) {
+                visible[visible.lastIndex] = textRow(last.source, last.lines, last.text.subSequence(0, kept.length) + AnnotatedString("…")).first
+            }
+            return PreviewLayout(visible, tasks, 0, 0, false)
+        }
         fun measure(): PreviewLayout {
             val visible = mutableListOf<PreviewLayoutRow>()
             var used = 0
             if (mode == PreviewMode.CHECKLIST) {
-                // Room for 10 one-line tasks; long tasks may still leave some for "Open note - N more tasks".
-                val budget = with(density) { minOf(480.dp, boardHeight * .6f).roundToPx() }
+                // Room for 10 one-line tasks; the first task is always there.
+                val budget = with(density) { CARD_HEIGHT.roundToPx() }
                 val tasks = rows.filter { it.checklistIndex != null }
                 fun checked(row: PreviewTaskRow) = checkedTaskRow.containsMatchIn(row.text)
                 // A ticked task with an open sub-task under it stays, struck through, as the heading of its open sub-tasks.
@@ -3278,73 +3304,74 @@ private fun CompactNotePreview(
                     checked(row) && tasks.drop(i + 1).takeWhile { it.cardLevel() > row.cardLevel() }.any { !checked(it) }
                 }.toSet()
                 val open = tasks.filter { !checked(it) || it in heads || keys[it.checklistIndex] in lingering }
-                var clamped = false
                 for (row in open) {
                     if (visible.size >= MAX_CARD_TASKS) break
-                    val (shown, overflow) = taskRow(row)
-                    if (used + shown.height > budget) break
+                    val shown = taskRow(row)
+                    if (visible.isNotEmpty() && used + shown.height > budget) break
                     visible += shown
                     used += shown.height
-                    if (overflow) clamped = true
                 }
-                return PreviewLayout(visible, visible.size, open.size - visible.size, tasks.size - open.size, clamped)
+                return PreviewLayout(visible, visible.size, open.size - visible.size, tasks.size - open.size, false)
             }
             if (mode == PreviewMode.MIXED) {
                 // The text keeps the text card's room; up to 10 tasks come on top, the whole card as high as a checklist card.
-                val height = with(density) { minOf(480.dp, boardHeight * .6f).roundToPx() }
-                val budget = with(density) { minOf(200.dp, boardHeight * .4f).roundToPx() }
+                val height = with(density) { CARD_HEIGHT.roundToPx() }
+                val budget = with(density) { CARD_TEXT_HEIGHT.roundToPx() }
                 var text = 0
                 var tasks = 0
-                var hidden = false
+                var cut = false
                 // The card is a window on the start of the note: it ends at the first row that does not fit, never skipping one.
                 for ((index, row) in rows.withIndex()) {
                     val table = tables[index]
                     if (row.checklistIndex != null) {
                         if (tasks >= MAX_CARD_TASKS) break
-                        val (shown, overflow) = taskRow(row)
-                        if (used + shown.height > height) break
+                        val shown = taskRow(row)
+                        if (visible.isNotEmpty() && used + shown.height > height) break
                         visible += shown
                         used += shown.height
                         tasks++
-                        if (overflow) hidden = true
                     } else if (table != null) {
                         val tableHeight = tableHeight(table)
-                        if (used + tableHeight > height || text + tableHeight > budget) { hidden = true; break }
+                        // A table is whole or not there; as the first block of the note it is always there.
+                        if (visible.isNotEmpty() && (used + tableHeight > height || text + tableHeight > budget)) break
                         visible += PreviewLayoutRow(row, AnnotatedString(""), 0, tableHeight, table)
                         used += tableHeight
                         text += tableHeight
                     } else {
                         val maxLines = (minOf(height - used, budget - text) / oneLine).coerceAtMost(1000)
-                        if (maxLines <= 0) { hidden = true; break }
+                        if (maxLines <= 0) break
                         val (shown, overflow) = textRow(row, maxLines)
                         visible += shown
                         used += shown.height
                         text += shown.height
-                        if (overflow) { hidden = true; break }
+                        if (overflow) { cut = true; break }
                     }
                 }
-                val more = rows.drop(visible.size).count { it.checklistIndex != null }
-                return PreviewLayout(visible, tasks, more, 0, hidden || visible.size < rows.size)
+                // Each task under the cut counts, a ticked one as well (review point 1 of #43).
+                val left = rows.drop(visible.size).filter { it.checklistIndex != null }
+                val checked = left.count { checkedTaskRow.containsMatchIn(it.text) }
+                return ending(visible, tasks, left.size - checked, checked, cut)
             }
-            val budget = with(density) { minOf(200.dp, boardHeight * .4f).roundToPx() }
-            var hidden = false
+            val budget = with(density) { CARD_TEXT_HEIGHT.roundToPx() }
+            var cut = false
             for ((index, row) in rows.withIndex()) {
                 val table = tables[index]
                 if (table != null) {
                     val height = tableHeight(table)
-                    if (used + height > budget) { hidden = true; break }
+                    // A table is whole or not there; as the first block of the note it is always there (#54).
+                    if (visible.isNotEmpty() && used + height > budget) break
                     visible += PreviewLayoutRow(row, AnnotatedString(""), 0, height, table)
                     used += height
                     continue
                 }
                 val maxLines = ((budget - used) / oneLine).coerceAtMost(1000)
-                if (maxLines <= 0) { hidden = true; break }
+                if (maxLines <= 0) break
                 val (shown, overflow) = textRow(row, maxLines)
                 visible += shown
                 used += shown.height
-                if (overflow) { hidden = true; break }
+                if (overflow) { cut = true; break }
             }
-            return PreviewLayout(visible, 0, 0, 0, hidden || visible.size < rows.size)
+            return ending(visible, 0, 0, 0, cut)
         }
         val chosen = measure()
         Column(Modifier.fillMaxWidth()) {
@@ -3384,22 +3411,19 @@ private fun CompactNotePreview(
                     }
                 }
             }
-            // Right-half cards sit under the quick-capture buttons, so their buttons go to the left edge and wrap before them.
-            // They wrap at that width in both halves: a card that is as high in either column keeps the board from
-            // shuffling its cards while it scrolls (#176).
-            val screenPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
-            var rightHalf by remember { mutableStateOf(false) }
-            val labels = buildList {
-                if (chosen.more > 0) add(pluralStringResource(R.plurals.card_preview_hidden, chosen.more, chosen.more))
-                if (chosen.checked > 0) add(pluralStringResource(R.plurals.card_preview_checked, chosen.checked, chosen.checked))
-                if (isEmpty() && chosen.hidden) add(stringResource(R.string.card_preview_open))
+            // One small grey line on the right, part of the card: a tap on it is a tap on the card (R5). It wraps, never
+            // cuts a count. It has the card's whole width in both columns: a card that is as high in either column keeps
+            // the board from shuffling its cards while it scrolls (#176).
+            val sign = when {
+                chosen.more > 0 && chosen.checked > 0 ->
+                    pluralStringResource(R.plurals.card_preview_more_checked, chosen.checked, chosen.more + chosen.checked, chosen.checked)
+                chosen.more > 0 -> pluralStringResource(R.plurals.card_preview_hidden, chosen.more, chosen.more)
+                chosen.checked > 0 -> pluralStringResource(R.plurals.card_preview_checked, chosen.checked, chosen.checked)
+                chosen.dots -> "…"
+                else -> null
             }
-            if (labels.isNotEmpty()) Box(Modifier.fillMaxWidth().onGloballyPositioned { rightHalf = it.boundsInRoot().center.x > screenPx / 2 }) {
-                Column(Modifier.fillMaxWidth(0.72f).align(if (rightHalf) Alignment.TopStart else Alignment.TopEnd),
-                    horizontalAlignment = if (rightHalf) Alignment.Start else Alignment.End) {
-                    for (label in labels) TextButton(onClick = onOpen) { Text(label, color = foreground) }
-                }
-            }
+            if (sign != null) Text(sign, style = style, color = foreground.copy(alpha = 0.7f), textAlign = TextAlign.End,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }
@@ -3414,7 +3438,6 @@ private fun NoteCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onPinClick: () -> Unit,
-    previewBoardHeight: Dp = 800.dp,
     pinModifier: Modifier = Modifier,
     onChecklistClick: (Int) -> Unit,
     onUrlClick: (String) -> Unit,
@@ -3603,7 +3626,7 @@ private fun NoteCard(
                     }
                     if (note.snippet.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        CompactNotePreview(note.snippet, accent, fg, snippetStyle, previewBoardHeight,
+                        CompactNotePreview(note.snippet, accent, fg, snippetStyle,
                             onClick, if (selectionMode || note.space?.frozen == true || note.space?.gone == true || note.filename.contains(CLOUD_CONFLICT_MARK)) ({ _: Int -> onClick() }) else onChecklistClick,
                             if (selectionMode) ({ _: String -> onClick() }) else onUrlClick)
                     }
