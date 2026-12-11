@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="card_preview_open">Open notitie</string>
     <plurals name="card_preview_hidden">
-        <item quantity="one">Open notitie - nog %d taak</item>
-        <item quantity="other">Open notitie - nog %d taken</item>
+        <item quantity="one">+%d meer</item>
+        <item quantity="other">+%d meer</item>
     </plurals>
     <plurals name="card_table_more_columns">
         <item quantity="one">+ %d kolom</item>
@@ -16,6 +15,11 @@
     <plurals name="card_preview_checked">
         <item quantity="one">+ %d afgevinkt item</item>
         <item quantity="other">+ %d afgevinkte items</item>
+    </plurals>
+    <!-- Open and ticked tasks left out of a card, keyed on the ticked ones: %1$d all of them, %2$d the ticked ones. -->
+    <plurals name="card_preview_more_checked">
+        <item quantity="one">+%1$d meer (%2$d afgevinkt)</item>
+        <item quantity="other">+%1$d meer (%2$d afgevinkt)</item>
     </plurals>
     <string name="settings_title">JotDrop · instellingen</string>
 

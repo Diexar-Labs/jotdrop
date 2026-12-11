@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="card_preview_open">Open note</string>
     <plurals name="card_preview_hidden">
-        <item quantity="one">Open note - %d more task</item>
-        <item quantity="other">Open note - %d more tasks</item>
+        <item quantity="one">+%d more</item>
+        <item quantity="other">+%d more</item>
     </plurals>
     <plurals name="card_table_more_columns">
         <item quantity="one">+ %d column</item>
@@ -16,6 +15,11 @@
     <plurals name="card_preview_checked">
         <item quantity="one">+ %d checked item</item>
         <item quantity="other">+ %d checked items</item>
+    </plurals>
+    <!-- Open and ticked tasks left out of a card, keyed on the ticked ones: %1$d all of them, %2$d the ticked ones. -->
+    <plurals name="card_preview_more_checked">
+        <item quantity="one">+%1$d more (%2$d checked)</item>
+        <item quantity="other">+%1$d more (%2$d checked)</item>
     </plurals>
     <string name="app_name">JotDrop</string>
     <string name="share_target_label">JotDrop</string>

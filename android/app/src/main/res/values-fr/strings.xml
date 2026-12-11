@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="card_preview_open">Ouvrir la note</string>
     <plurals name="card_preview_hidden">
-        <item quantity="one">Ouvrir la note - encore %d tâche</item>
-        <item quantity="other">Ouvrir la note - encore %d tâches</item>
+        <item quantity="one">+%d de plus</item>
+        <item quantity="other">+%d de plus</item>
     </plurals>
     <plurals name="card_table_more_columns">
         <item quantity="one">+ %d colonne</item>
@@ -16,6 +15,11 @@
     <plurals name="card_preview_checked">
         <item quantity="one">+ %d élément coché</item>
         <item quantity="other">+ %d éléments cochés</item>
+    </plurals>
+    <!-- Open and ticked tasks left out of a card, keyed on the ticked ones: %1$d all of them, %2$d the ticked ones. -->
+    <plurals name="card_preview_more_checked">
+        <item quantity="one">+%1$d de plus (%2$d coché)</item>
+        <item quantity="other">+%1$d de plus (%2$d cochés)</item>
     </plurals>
     <string name="nav_open_menu">Ouvrir le menu de navigation</string>
     <string name="nav_notes">Notes</string>

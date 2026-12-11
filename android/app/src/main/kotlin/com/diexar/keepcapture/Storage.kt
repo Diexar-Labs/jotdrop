@@ -2101,15 +2101,19 @@ object Storage {
         // The 280 characters count text only and never cut a table: it is on the card whole or not at all.
         val out = StringBuilder()
         var used = 0
+        var lastTable = false
         for ((text, table) in whole) {
             val separator = if (out.isEmpty()) "" else "\n"
-            if (table) { if (used >= 280) break; out.append(separator).append(text); continue }
+            if (table) { if (used >= 280) break; out.append(separator).append(text); lastTable = true; continue }
             val room = 280 - used - separator.length
             if (room <= 0) break
             out.append(separator).append(text.take(room))
+            lastTable = false
             used += separator.length + minOf(room, text.length)
         }
-        return out.toString()
+        // What the 280 characters leave out still shows on the card (#41, R4): "…" behind the text, on its own line after a table.
+        val shown = out.toString()
+        return if (shown == joined) shown else shown.trimEnd() + if (lastTable) "\n…" else "…"
     }
 
     /**
@@ -2138,7 +2142,9 @@ object Storage {
         .replace(snippetUrl, "")
 
     // Every task stays on the card, however many: they tick from the overview (Eric, 7 nov).
-    private fun snippetLimit(stripped: String) = if (snippetTask.containsMatchIn(stripped)) stripped else stripped.take(280)
+    // A cut text ends in "…", so the card shows that the note goes on (#41, R4).
+    private fun snippetLimit(stripped: String) =
+        if (snippetTask.containsMatchIn(stripped) || stripped.length <= 280) stripped else stripped.take(280).trimEnd() + "…"
 
     /** A table cell on a card: one line of plain text, links as their label. */
     fun cardCellText(source: String): String =
