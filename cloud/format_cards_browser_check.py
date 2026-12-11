@@ -55,10 +55,11 @@ def check_format_cards(browser, url, token):
         # Alignment from the delimiter row, as a class (the CSP allows no inline style from markup).
         assert table.locator("thead th").nth(1).get_attribute("class") == "jd-align-center"
         assert table.locator("thead th").nth(2).get_attribute("class") == "jd-align-right"
-        # The text around the table stays, in its own order; what no longer fits under it is behind "Open note".
+        # The text around the table stays, in its own order; a card that leaves the rest out ends in "…" (#41).
         preview = card.locator(".compact-card-preview").inner_text()
         assert preview.index("Décimos sueltos") < preview.index("Número"), preview
-        assert preview.index("Número") < preview.find("Total: 100 €") or card.locator('[data-preview-action="open"]').is_visible(), preview
+        assert preview.index("Número") < preview.find("Total: 100 €") or preview.rstrip().endswith("…") or card.locator(".compact-preview-controls").is_visible(), preview
+        assert card.locator(".compact-preview-controls button, [data-preview-action]").count() == 0
         # The table fits the card: no sideways overflow, cells end in "…" instead.
         sizes = card.evaluate("(el) => { const t = el.querySelector('.jd-card-table'); return { box: t.clientWidth, scroll: t.scrollWidth, card: el.clientWidth, cell: getComputedStyle(t.querySelector('td')).textOverflow }; }")
         assert sizes["scroll"] <= sizes["box"] + 1 and sizes["box"] <= sizes["card"], sizes
@@ -74,10 +75,11 @@ def check_format_cards(browser, url, token):
         code = page.locator(".note-card").filter(has_text="Code table").first
         assert code.locator(".jd-card-table").count() == 0
 
-        # A table that does not fit the card's height goes whole, and "Open note" shows.
+        # #54 (plan lagere kaarten): the card's sizes are fixed, so a low window shows the same card, table and all.
+        tall = card.locator(".compact-card-preview").inner_text()
         page.set_viewport_size({"width": 1200, "height": 300})
-        page.wait_for_function("() => { const card = [...document.querySelectorAll('.note-card')].find(el => el.textContent.includes('Lotería')); return card && !card.querySelector('.jd-card-table'); }")
-        assert card.locator('[data-preview-action="open"]').is_visible()
+        page.wait_for_timeout(400)
+        assert card.locator(".jd-card-table").count() == 1 and card.locator(".compact-card-preview").inner_text() == tall
         page.set_viewport_size({"width": 1200, "height": 900})
         table.wait_for()
 

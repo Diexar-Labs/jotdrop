@@ -821,9 +821,9 @@
 /* Lists in levels on the cards (design kaarten-en-lijsten, part 7): 3 levels. */
 .jotdrop-card-preview .jotdrop-level-1 { margin-left: 1.25em; }
 .jotdrop-card-preview .jotdrop-level-2 { margin-left: 2.5em; }
-.jotdrop-card .compact-preview-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; margin-top: 6px; }
+/* The count line under the tasks (#41): small, grey, on the right, part of the card; it wraps, a cut number says nothing. */
+.jotdrop-card .compact-preview-controls { padding-top: 6px; text-align: right; font-size: .85em; line-height: 1.45; color: var(--text-faint); }
 .jotdrop-card .compact-preview-controls[hidden] { display: none; }
-.jotdrop-card .compact-preview-controls button { min-height: 32px; font-size: .85em; padding: 4px 8px; }
 
 .jotdrop-wikilink {
   color: var(--text-accent);

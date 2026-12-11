@@ -143,11 +143,10 @@ var INTRO = {
 
 // src/i18n.ts
 var EN = {
-  preview_open: "Open note",
   preview_checked_one: "+ {0} checked item",
   preview_checked_many: "+ {0} checked items",
-  preview_open_one: "Open note - {0} more task",
-  preview_open_many: "Open note - {0} more tasks",
+  preview_more: "+{0} more",
+  preview_more_checked: "+{0} more ({1} checked)",
   table_more_column: "+ {0} column",
   table_more_columns: "+ {0} columns",
   table_more_row: "+ {0} row",
@@ -368,6 +367,8 @@ var EN = {
   // Ask JotDrop: AI with your own key (the window itself is in English, like the cloud screens)
   action_ask_jotdrop: "Ask JotDrop",
   action_find_duplicates: "Find duplicates",
+  action_back_to_top: "Back to the top",
+  action_clear_search: "Clear search",
   action_ask_about_note: "Ask JotDrop about this note\u2026",
   action_ai_summarize: "Summarize with AI",
   action_ai_transcribe: "Transcribe with AI",
