@@ -50,7 +50,7 @@ def check_format_cards(browser, url, token):
         assert table.locator("thead th").all_inner_texts() == ["Número", "Serie", "Fracción"], table.locator("thead th").all_inner_texts()
         assert table.locator("tbody tr").count() == 3
         assert table.locator("tbody tr").nth(0).locator("td").all_inner_texts() == ["12345", "101", "3"]
-        assert card.locator(".jd-table-more").inner_text() == "+ 5 columns · + 2 rows", card.locator(".jd-table-more").inner_text()
+        assert card.locator(".jd-table-more").inner_text() == "+5 columns · +2 rows", card.locator(".jd-table-more").inner_text()
         assert "|" not in card.locator(".compact-card-preview").inner_text() and "---" not in card.locator(".compact-card-preview").inner_text()
         # Alignment from the delimiter row, as a class (the CSP allows no inline style from markup).
         assert table.locator("thead th").nth(1).get_attribute("class") == "jd-align-center"

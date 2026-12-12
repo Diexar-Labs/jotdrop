@@ -38,7 +38,7 @@ with sync_playwright() as p:
               if(r.level)el.classList.add(`jotdrop-level-${r.level}`);
               if(r.index===undefined||asText)el.textContent=r.text;else{Preview.renderInlinePreview(el,r.text,r.index);Preview.wrapTaskText(el);el.querySelector('.jotdrop-task-text').dataset.previewTaskText='';el.querySelector('button').setAttribute('aria-label',r.text.slice(2));}
               return el;
-            },countLabel:(more,checked)=>more&&checked?`+${more+checked} more (${checked} checked)`:more?`+${more} more`:`+ ${checked} checked ${checked===1?'item':'items'}`});
+            },countLabel:(more,checked)=>more&&checked?`+${more+checked} more (${checked} checked)`:more?`+${more} more`:`+${checked} checked ${checked===1?'item':'items'}`});
           };
         }""")
         def state(card):
@@ -56,7 +56,7 @@ with sync_playwright() as p:
         def card_rows(card):
             return card.locator(".jotdrop-card-preview > *").evaluate_all("els=>els.map(el=>el.textContent)")
 
-        # Like Keep: up to 10 open tasks at once, no More/Less; checked ones fold into "+ N checked items".
+        # Like Keep: up to 10 open tasks at once, no More/Less; checked ones fold into "+N checked items".
         for count in [1, 5, 10, 11, 12, 100]:
             body = "# Title\n" + "\n".join(f"- [ ] task {i + 1}" for i in range(count))
             page.evaluate("([name,body])=>showPreview(name,body)", [str(count), body])
@@ -70,7 +70,7 @@ with sync_playwright() as p:
         # Original writer indices survive the reordering: open task 15 is checklist item 14.
         assert card.locator('button[data-checklist-index="14"]').count() == 1
         assert card.locator('button[data-checklist-index="1"]').count() == 0
-        assert sign(card) == "+ 7 checked items" and no_buttons(card), sign(card)
+        assert sign(card) == "+7 checked items" and no_buttons(card), sign(card)
         # The line is small, grey and on the right, 6 px under the tasks, and part of the card (no button).
         look = card.locator(".compact-preview-controls").evaluate("el=>{const s=getComputedStyle(el),last=el.previousElementSibling.lastElementChild;return {align:s.textAlign,pad:s.paddingTop,size:parseFloat(s.fontSize),body:parseFloat(getComputedStyle(el.previousElementSibling).fontSize),gap:Math.round(el.getBoundingClientRect().top-el.previousElementSibling.getBoundingClientRect().bottom),color:s.color,text:getComputedStyle(last).color}}")
         assert look["align"] == "right" and look["pad"] == "6px" and look["size"] < look["body"] and look["gap"] == 0 and look["color"] != look["text"], look

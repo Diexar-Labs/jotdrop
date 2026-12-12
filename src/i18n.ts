@@ -19,9 +19,9 @@ export type Lang = "en" | "nl" | "es" | "de" | "fr" | "it";
 const SUPPORTED: ReadonlyArray<Lang> = ["en", "nl", "es", "de", "fr", "it"];
 
 const EN: Record<string, string> = {
-  preview_checked_one: "+ {0} checked item", preview_checked_many: "+ {0} checked items",
+  preview_checked_one: "+{0} checked item", preview_checked_many: "+{0} checked items",
   preview_more: "+{0} more", preview_more_checked: "+{0} more ({1} checked)",
-  table_more_column: "+ {0} column", table_more_columns: "+ {0} columns", table_more_row: "+ {0} row", table_more_rows: "+ {0} rows",
+  table_more_column: "+{0} column", table_more_columns: "+{0} columns", table_more_row: "+{0} row", table_more_rows: "+{0} rows",
   preview_changed: "This checklist changed. The card will refresh; try again.",
   // App / commands
   open_jotdrop: "Open JotDrop",
@@ -620,9 +620,9 @@ const NL: Record<string, string> = {
   action_insert_link: "🔗 Link invoegen",
   action_checklist: "☑ Checklist-item",
   checklist_mark_checked: "Checklist-item als voltooid markeren",
-  preview_checked_one: "+ {0} afgevinkt item", preview_checked_many: "+ {0} afgevinkte items",
+  preview_checked_one: "+{0} afgevinkt item", preview_checked_many: "+{0} afgevinkte items",
   preview_more: "+{0} meer", preview_more_checked: "+{0} meer ({1} afgevinkt)",
-  table_more_column: "+ {0} kolom", table_more_columns: "+ {0} kolommen", table_more_row: "+ {0} rij", table_more_rows: "+ {0} rijen",
+  table_more_column: "+{0} kolom", table_more_columns: "+{0} kolommen", table_more_row: "+{0} rij", table_more_rows: "+{0} rijen",
   preview_changed: "Deze checklist is veranderd. De kaart wordt vernieuwd; probeer het opnieuw.",
   checklist_mark_unchecked: "Checklist-item als niet voltooid markeren",
   action_new_note: "Nieuwe notitie",

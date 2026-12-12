@@ -5,16 +5,16 @@
         <item quantity="other">+%d weitere</item>
     </plurals>
     <plurals name="card_table_more_columns">
-        <item quantity="one">+ %d Spalte</item>
-        <item quantity="other">+ %d Spalten</item>
+        <item quantity="one">+%d Spalte</item>
+        <item quantity="other">+%d Spalten</item>
     </plurals>
     <plurals name="card_table_more_rows">
-        <item quantity="one">+ %d Zeile</item>
-        <item quantity="other">+ %d Zeilen</item>
+        <item quantity="one">+%d Zeile</item>
+        <item quantity="other">+%d Zeilen</item>
     </plurals>
     <plurals name="card_preview_checked">
-        <item quantity="one">+ %d erledigtes Element</item>
-        <item quantity="other">+ %d erledigte Elemente</item>
+        <item quantity="one">+%d erledigtes Element</item>
+        <item quantity="other">+%d erledigte Elemente</item>
     </plurals>
     <!-- Open and ticked tasks left out of a card, keyed on the ticked ones: %1$d all of them, %2$d the ticked ones. -->
     <plurals name="card_preview_more_checked">

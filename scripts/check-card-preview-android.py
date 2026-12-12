@@ -196,14 +196,14 @@ if options.move:
     run('shell', f'input tap {a} {b} & sleep 0.2; input tap {c} {d}; wait')
     wait_body('compact-move.md', 'Before\n- [x] MoveB\n- [x] MoveA\n- [x] MoveC\nAfter')
     restore('compact-move.md')
-    # A plain checklist card: the ticked task folds into "+ N checked items" as before, and moves in the file.
+    # A plain checklist card: the ticked task folds into "+N checked items" as before, and moves in the file.
     ui = search('compact-5')
     tap(tasks_in(ui)[0])
     wait_body('compact-5.md', '- [ ] task 2\n- [ ] task 3\n- [ ] task 4\n- [ ] task 5\n- [x] task 1')
     time.sleep(1.2)
     ui = snapshot()
     assert [node.get('content-desc') for node in tasks_in(ui)] == [f'task {i}' for i in range(2, 6)], texts(ui)
-    assert '+ 1 checked item' in texts(ui), texts(ui)
+    assert '+1 checked item' in texts(ui), texts(ui)
     restore('compact-5.md')
     print('Android isolated R8 UI (move checked on): tick moves after the stroke, card stays, untick, two quick taps, checklist card PASS')
     raise SystemExit()
@@ -256,11 +256,11 @@ restore('compact-100.md')
 
 ui = search('compact-checked')
 assert [node.get('content-desc') for node in tasks_in(ui, r'chk \d+')] == [f'chk {i}' for i in range(1, 16, 2)], tasks_in(ui, r'chk \d+')
-assert '+ 7 checked items' in texts(ui), texts(ui)
+assert '+7 checked items' in texts(ui), texts(ui)
 
 ui = search('compact-mixed')
 # Tasks with other text make a mixed card (design kaarten-en-lijsten, part 5): the rows in the note's order, every
-# task with a real box, the ticked one struck through in place, no "+ N checked items".
+# task with a real box, the ticked one struck through in place, no "+N checked items".
 mixed = tasks_in(ui, r'M[AB]')
 assert [node.get('content-desc') for node in mixed] == ['MA', 'MB'], texts(ui)
 assert checked(ui, mixed) == ['false', 'true'], [node.attrib for node in mixed]
@@ -291,7 +291,7 @@ assert bounds(text_with(ui, 'After'))[0] == left['One'], left
 ui = search('compact-head')
 head = tasks_in(ui, r'Suitcase|Charger|Passport|Bag')
 assert [node.get('content-desc') for node in head] == ['Suitcase', 'Charger', 'Bag'], texts(ui)
-assert checked(ui, head)[0] == 'true' and '+ 1 checked item' in texts(ui), texts(ui)
+assert checked(ui, head)[0] == 'true' and '+1 checked item' in texts(ui), texts(ui)
 
 ui = search('compact-tagged')
 assert [node.get('content-desc') for node in tasks_in(ui, r'milk|bread')] == ['milk', 'bread'], texts(ui)
@@ -350,7 +350,7 @@ assert lying == standing, (standing, lying)
 
 # The same card in the left and in the right column: as high in both (#176), the count line at the same height.
 ui = search('compact-twin')
-lines = [node for node in ui.iter('node') if node.get('text') == '+ 3 checked items']
+lines = [node for node in ui.iter('node') if node.get('text') == '+3 checked items']
 assert len(lines) == 2 and bounds(lines[0])[0] != bounds(lines[1])[0], [bounds(node) for node in lines]
 assert bounds(lines[0])[1] == bounds(lines[1])[1] and bounds(lines[0])[3] == bounds(lines[1])[3], [bounds(node) for node in lines]
 no_button(ui)
