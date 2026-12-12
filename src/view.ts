@@ -2360,7 +2360,7 @@ export class JotDropView extends ItemView {
     const previewRows = isDrawing ? [] : checklistPreviewRows(content);
     const fullPreview = previewRows.map((row) => row.text).join("\n");
     // Only a card that shows the plain preview instead of its rows can miss text the rows do not see; a table already
-    // has its own sign ("+ 1 column · + 8 rows"), so it must not add a second "…" (#41, R4).
+    // has its own sign ("+1 column · +8 rows"), so it must not add a second "…" (#41, R4).
     const plainRows = !previewRows.some((row) => row.index !== undefined || row.table) && Boolean(previewText);
     const plainTruncated = plainRows && previewText !== fullPreview;
     if (plainRows) previewRows.splice(0, previewRows.length, { text: previewText });
@@ -2515,7 +2515,7 @@ export class JotDropView extends ItemView {
           return el;
         },
         truncated: plainTruncated,
-        // "+3 more", "+ 3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
+        // "+3 more", "+3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
         countLabel: (more: number, checked: number) => more && checked ? t("preview_more_checked", String(more + checked), String(checked))
           : more ? t("preview_more", String(more)) : t(checked === 1 ? "preview_checked_one" : "preview_checked_many", String(checked)),
       });
@@ -2549,7 +2549,7 @@ export class JotDropView extends ItemView {
             expectedContent = updated;
             const row = previewRows.find((item) => item.index === index);
             if (row) { row.checked = !row.checked; row.text = row.text.replace(/[☐☑]/, row.checked ? "☑" : "☐"); }
-            // Once the pen has struck it through, the ticked task joins "+ N checked items" (like Keep).
+            // Once the pen has struck it through, the ticked task joins "+N checked items" (like Keep).
             window.setTimeout(() => controller.fit(), STRIKE_MS + 50);
           });
           return;

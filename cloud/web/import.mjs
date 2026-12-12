@@ -143,14 +143,14 @@ var INTRO = {
 
 // src/i18n.ts
 var EN = {
-  preview_checked_one: "+ {0} checked item",
-  preview_checked_many: "+ {0} checked items",
+  preview_checked_one: "+{0} checked item",
+  preview_checked_many: "+{0} checked items",
   preview_more: "+{0} more",
   preview_more_checked: "+{0} more ({1} checked)",
-  table_more_column: "+ {0} column",
-  table_more_columns: "+ {0} columns",
-  table_more_row: "+ {0} row",
-  table_more_rows: "+ {0} rows",
+  table_more_column: "+{0} column",
+  table_more_columns: "+{0} columns",
+  table_more_row: "+{0} row",
+  table_more_rows: "+{0} rows",
   preview_changed: "This checklist changed. The card will refresh; try again.",
   // App / commands
   open_jotdrop: "Open JotDrop",

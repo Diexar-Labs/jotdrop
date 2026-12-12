@@ -6,12 +6,12 @@ import { cellText } from './format.mjs';
 export const CARD_COLUMNS = 3;
 export const CARD_ROWS = 3;
 
-/** "+ 5 columns · + 12 rows", only the parts that are not zero. */
+/** "+5 columns · +12 rows", only the parts that are not zero. */
 export function moreLabel(columns, rows) {
   /** @type {string[]} */
   const parts = [];
-  if (columns > 0) parts.push(`+ ${columns} ${columns === 1 ? 'column' : 'columns'}`);
-  if (rows > 0) parts.push(`+ ${rows} ${rows === 1 ? 'row' : 'rows'}`);
+  if (columns > 0) parts.push(`+${columns} ${columns === 1 ? 'column' : 'columns'}`);
+  if (rows > 0) parts.push(`+${rows} ${rows === 1 ? 'row' : 'rows'}`);
   return parts.join(' · ');
 }
 

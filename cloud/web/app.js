@@ -1106,9 +1106,9 @@ function render() {
         isChecked: (row) => row.task[1] !== ' ', level: (row) => row.level,
         // A task ticked here keeps its place until the pen has struck it through.
         lingering: (row) => justStruck?.key === `${entry.file.path}:${row.bodyIndex}` ? Math.max(0, STRIKE_MS - (performance.now() - justStruck.at)) : 0,
-        // "+3 more", "+ 3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
+        // "+3 more", "+3 checked items", or both in one line: "+5 more (3 checked)" (#41). A tap on it is a tap on the card.
         countLabel: (more, checked) => more && checked ? `+${more + checked} more (${checked} checked)`
-          : more ? `+${more} more` : `+ ${checked} checked ${checked === 1 ? 'item' : 'items'}`,
+          : more ? `+${more} more` : `+${checked} checked ${checked === 1 ? 'item' : 'items'}`,
         changed: () => {
           if (card.isConnected) card.style.gridRowEnd = `span ${Math.ceil((card.offsetHeight + 16) / 8)}`;
         },

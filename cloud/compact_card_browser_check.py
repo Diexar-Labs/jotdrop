@@ -55,11 +55,11 @@ def check_compact_cards(browser, url, token):
             assert sign(card) == (f"+{count - 10} more" if count > 10 else None), (count, sign(card))
         plain = create("plain", "Plain text")
         assert state(plain)["mode"] == "text" and plain.locator('input[type="checkbox"]').count() == 0
-        # Checked tasks go to the back, folded into "+ N checked items"; the file order stays.
+        # Checked tasks go to the back, folded into "+N checked items"; the file order stays.
         mixed_body = "\n".join(f"- [{'x' if i % 2 else ' '}] task {i + 1}" for i in range(15))
         checked = create("checked", mixed_body)
         assert state(checked) == {"mode": "checklist", "visible-tasks": "8", "hidden-tasks": "0", "checked-tasks": "7"}, state(checked)
-        assert sign(checked) == "+ 7 checked items" and no_buttons(checked), sign(checked)
+        assert sign(checked) == "+7 checked items" and no_buttons(checked), sign(checked)
         assert checked.locator('input[type="checkbox"]:checked').count() == 0
         # The writer's index stays right: ticking open task 13 changes line 13 of the file.
         checked.get_by_role("checkbox", name="task 13", exact=True).click()

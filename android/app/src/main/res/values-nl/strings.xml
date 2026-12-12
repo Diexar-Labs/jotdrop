@@ -5,16 +5,16 @@
         <item quantity="other">+%d meer</item>
     </plurals>
     <plurals name="card_table_more_columns">
-        <item quantity="one">+ %d kolom</item>
-        <item quantity="other">+ %d kolommen</item>
+        <item quantity="one">+%d kolom</item>
+        <item quantity="other">+%d kolommen</item>
     </plurals>
     <plurals name="card_table_more_rows">
-        <item quantity="one">+ %d rij</item>
-        <item quantity="other">+ %d rijen</item>
+        <item quantity="one">+%d rij</item>
+        <item quantity="other">+%d rijen</item>
     </plurals>
     <plurals name="card_preview_checked">
-        <item quantity="one">+ %d afgevinkt item</item>
-        <item quantity="other">+ %d afgevinkte items</item>
+        <item quantity="one">+%d afgevinkt item</item>
+        <item quantity="other">+%d afgevinkte items</item>
     </plurals>
     <!-- Open and ticked tasks left out of a card, keyed on the ticked ones: %1$d all of them, %2$d the ticked ones. -->
     <plurals name="card_preview_more_checked">
