@@ -356,6 +356,8 @@
     <form id="editor-form">
       <div class="dialog-heading"><h2 id="editor-title">Edit note</h2>
         <div class="editor-heading-actions"><button id="note-prev" type="button">Previous</button><button id="note-next" type="button">Next</button><button id="markdown-mode" type="button" aria-pressed="false">Markdown</button><button id="close-editor" type="button" aria-label="Close editor">Close</button></div></div>
+      <!-- Like Keep: an archived note says so when it is open, also when it was opened from a label (design archief-blijft-in-label, R10). -->
+      <p id="note-archived" class="note-archived" hidden>Note in Archive</p>
       <!-- Like the plugin editor: the note's photos and recordings on top; a photo opens large; any other file is a chip that downloads. -->
       <div id="note-media" class="note-media" hidden></div>
       <!-- Like the plugin editor: title and text. The Markdown view shows the whole file. -->

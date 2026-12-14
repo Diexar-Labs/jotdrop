@@ -51,7 +51,9 @@ def check_labels(browser, url, token):
         assert [text.replace("\n", "") for text in labels.all_inner_texts()] == ["Home1", "Work2"], labels.all_inner_texts()
         page.locator("#label-list").get_by_role("button", name="Work").click()
         assert page.locator("#view-title").inner_text() == "Work"
-        assert page.locator(".note-card").count() == 2
+        # The two notes on top, the archived one below "Archive" (design archief-blijft-in-label, R1).
+        assert page.locator(".note-card").count() == 3 and page.locator("#items > h2").all_text_contents() == ["Archive"]
+        assert page.locator(".note-card").last.filter(has_text="Archived work").count() == 1
         assert page.locator("#label-list").get_by_role("button", name="Work").get_attribute("aria-current") == "page"
         assert page.locator('[data-view="notes"]').get_attribute("aria-current") is None
         page.locator('[data-view="notes"]').click()
