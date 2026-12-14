@@ -71,6 +71,12 @@ const TAG_CHIPS_TOP_N = 8;
 const RENDER_CHUNK = 60;
 // Must match the flex gap of .jotdrop-grid-inner / .jotdrop-grid-col in styles.css.
 const GRID_GAP = 12;
+// One section of the board (pinned, or the rest): its row of columns and the cards drawn in it, in board order.
+interface BoardSection {
+  inner: HTMLElement;
+  cols: HTMLElement[];
+  cards: HTMLElement[];
+}
 const SEARCH_DEBOUNCE_MS = 120;
 // Playful details from design A (Eric, 27 Oct), as on the website. A note made in the last
 // minute drops onto the board the first time it shows up, and gets a "Sealed" stamp once the
@@ -425,6 +431,9 @@ export class JotDropView extends ItemView {
   private resizeTimer: number | null = null;
   // A board in a tab that is not in front has width 0; it is drawn again when it shows, and only if something changed.
   private dirtyHidden = false;
+  // The sections of the last render, so a new column count only moves the drawn cards (moveCards).
+  private layout: { pinned: BoardSection | null; rest: BoardSection | null } | null = null;
+  private moveFrame: number | null = null;
   private searchTimer: number | null = null;
   // Manual order (#177): dragging a card onto another card, and the board drawn again once a press or drag is over.
   private cardDragging: ReturnType<typeof cardDrag> | null = null;
@@ -637,6 +646,15 @@ export class JotDropView extends ItemView {
       if (!root.clientWidth) return;
       if (!this.dirtyHidden && this.computeColumnCount() === this.lastColumnCount) return;
       if (this.resizeTimer != null) window.clearTimeout(this.resizeTimer);
+      // Only the column count changed (the left sidebar, a wider window): the drawn cards move in the next frame
+      // instead of all being drawn again after 100 ms.
+      if (!this.dirtyHidden && this.layout) {
+        this.moveFrame ??= window.requestAnimationFrame(() => {
+          this.moveFrame = null;
+          this.moveCards();
+        });
+        return;
+      }
       this.resizeTimer = window.setTimeout(() => {
         this.resizeTimer = null;
         void this.render();
@@ -1330,6 +1348,7 @@ export class JotDropView extends ItemView {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.resizeTimer != null) window.clearTimeout(this.resizeTimer);
+    if (this.moveFrame != null) window.cancelAnimationFrame(this.moveFrame);
     if (this.searchTimer != null) window.clearTimeout(this.searchTimer);
     this.offCloud?.();
     this.offCloud = null;
@@ -1509,6 +1528,7 @@ export class JotDropView extends ItemView {
     this.sentinelObserver?.disconnect();
     this.sentinelObserver = null;
     this.gridEl.empty();
+    this.layout = null;
 
     this.lastCards = cards;
     this.renderFilterBar(cards);
@@ -1587,43 +1607,43 @@ export class JotDropView extends ItemView {
     // Google Keep / Android-app order. The previous CSS-multicolumn layout
     // filled column-wise (newest ran DOWN the first column, with old notes at
     // the top of the other columns), which read as a broken sort order.
-    const columnCount = this.computeColumnCount();
-    this.lastColumnCount = columnCount;
+    this.lastColumnCount = this.computeColumnCount();
+    const layout: { pinned: BoardSection | null; rest: BoardSection | null } = { pinned: null, rest: null };
+    this.layout = layout;
 
-    const makeColumns = (parent: HTMLElement): HTMLElement[] => {
+    // moveCards can change the column count while the lazy loader below still adds cards: new sections and cards
+    // follow the columns the board has at that moment.
+    const makeSection = (parent: HTMLElement): BoardSection => {
       const inner = parent.createDiv({ cls: "jotdrop-grid-inner" });
-      return Array.from({ length: columnCount }, () =>
-        inner.createDiv({ cls: "jotdrop-grid-col" }),
-      );
+      return { inner, cols: this.addColumns(inner, this.lastColumnCount), cards: [] };
+    };
+    const place = (section: BoardSection, c: CardData): void => {
+      const col = section.cols[section.cards.length % section.cols.length];
+      this.renderCard(col, c);
+      section.cards.push(col.lastElementChild as HTMLElement);
     };
 
     // Sections are created lazily so a render window that ends inside the
     // pinned section does not leave an empty "Other" header behind.
-    let pinnedCols: HTMLElement[] | null = null;
-    let restCols: HTMLElement[] | null = null;
-    let pinnedCount = 0;
-    let restCount = 0;
     const appendCard = (c: CardData): void => {
       if (c.meta.pinned) {
-        if (!pinnedCols) {
+        if (!layout.pinned) {
           const section = this.gridEl.createDiv({ cls: "jotdrop-section" });
           section.createDiv({ cls: "jotdrop-section-label", text: t("section_pinned") });
-          pinnedCols = makeColumns(section);
+          layout.pinned = makeSection(section);
         }
-        this.renderCard(pinnedCols[pinnedCount % columnCount], c);
-        pinnedCount++;
+        place(layout.pinned, c);
       } else {
-        if (!restCols) {
+        if (!layout.rest) {
           if (pinned.length > 0) {
             const section = this.gridEl.createDiv({ cls: "jotdrop-section" });
             section.createDiv({ cls: "jotdrop-section-label", text: t("section_other") });
-            restCols = makeColumns(section);
+            layout.rest = makeSection(section);
           } else {
-            restCols = makeColumns(this.gridEl);
+            layout.rest = makeSection(this.gridEl);
           }
         }
-        this.renderCard(restCols[restCount % columnCount], c);
-        restCount++;
+        place(layout.rest, c);
       }
     };
 
@@ -1671,6 +1691,45 @@ export class JotDropView extends ItemView {
     const width = this.gridEl?.clientWidth || this.contentEl.clientWidth || 720;
     const cardWidth = Math.max(140, this.plugin.settings.cardWidth || 240);
     return Math.max(1, Math.floor((width + GRID_GAP) / (cardWidth + GRID_GAP)));
+  }
+
+  /** Fills a row of the board (.jotdrop-grid-inner) with `count` empty columns. */
+  private addColumns(inner: HTMLElement, count: number): HTMLElement[] {
+    return Array.from({ length: count }, () => inner.createDiv({ cls: "jotdrop-grid-col" }));
+  }
+
+  /**
+   * Only the column count changed: the drawn cards move into new columns in the same order instead of all being drawn
+   * again (the left sidebar redrew a board of 132 cards in about half a second). A hidden board waits until it shows; one
+   * that changed while hidden, one without columns (empty, or a paper's intro) and one with a card pressed or dragged is
+   * drawn by render() instead.
+   */
+  private moveCards(): void {
+    const count = this.computeColumnCount();
+    if (!this.contentEl.clientWidth || count === this.lastColumnCount) return;
+    if (this.dirtyHidden || !this.layout || this.cardDragging?.busy()) {
+      void this.render();
+      return;
+    }
+    const scrollTop = this.contentEl.scrollTop;
+    for (const section of [this.layout.pinned, this.layout.rest]) {
+      if (!section) continue;
+      const inner = section.inner.ownerDocument.createElement("div");
+      inner.addClass("jotdrop-grid-inner");
+      const cols = this.addColumns(inner, count);
+      section.cards.forEach((card, i) => {
+        // A height remembered at the old card width would size a card off screen wrongly; render() drops those too.
+        card.style.removeProperty("--jotdrop-card-h");
+        cols[i % count].appendChild(card);
+      });
+      section.inner.replaceWith(inner);
+      section.inner = inner;
+      section.cols = cols;
+    }
+    this.lastColumnCount = count;
+    this.contentEl.scrollTop = scrollTop;
+    // A list or table on a card measures again by itself when its width changes (its own ResizeObserver); a card off
+    // screen does so once it comes into view. Fitting all of them here took ~0.5 s on 132 cards.
   }
 
   /**
