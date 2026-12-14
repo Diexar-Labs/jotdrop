@@ -261,7 +261,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .card-reminder.is-overdue { border-style: dashed; border-color: currentColor; font-weight: 700; }
 .card-expires.is-expired { border-style: dashed; border-color: currentColor; font-weight: 700; }
 .card-date { margin: .5rem 0 0; color: var(--muted); font-size: .78rem; }
-.note-card.is-archived > :not(.card-paper, .card-tape, .card-actions) { opacity: .7; }
+/* The select button keeps its own show-on-hover; under this rule it stayed in sight on every archived card. */
+.note-card.is-archived > :not(.card-paper, .card-tape, .card-actions, .card-select) { opacity: .7; }
 .tag-filter { display: flex; flex-wrap: wrap; gap: .4rem; padding-bottom: 1rem; }
 .tag-filter button { padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 20px; font-size: .85rem; font-weight: 500; }
 .tag-filter button[aria-pressed="true"] { background: var(--selected); border: 2px solid var(--accent); padding: calc(.3rem - 1px) calc(.75rem - 1px); font-weight: 700; }
@@ -319,6 +320,8 @@ html.has-open-dialog { overflow: hidden; }
 dialog { overscroll-behavior: contain; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .dialog-heading h2 { margin: 0; }
+/* "Note in Archive" under the editor's heading: a word in the muted text colour, in sight without scrolling. */
+.note-archived { margin: .35rem 0 0; color: var(--muted); font-size: .8rem; }
 .dialog-actions { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
 .supporter-badge { font-weight: 650; }
 .roadmap-items { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .7rem; }

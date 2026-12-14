@@ -136,6 +136,9 @@ let voiceJob;
 let moment;
 // Card order of the notes shown, for previous/next in the editor.
 let navOrder = [];
+// Paths the board leaves out while a note moves between the notes and the archive: the arriving copy waits until the
+// leaving note is gone, so a label, which shows both parts, never has the card twice (design archief-blijft-in-label).
+const movingAway = new Set();
 let momentRequest = 0;
 const moments = new Map();
 const database = new Promise((resolve, reject) => {
@@ -888,9 +891,12 @@ function render() {
     if (view === 'notes' && /^notes\/(Archive|Trash)\//.test(entry.file.path)) return false;
     return !(view === 'files' && isMarkdown(entry.file.path));
   };
+  // Like Keep: a label also shows its archived notes, last, under "Archive" (design archief-blijft-in-label, R1/R2).
+  const inLabelArchive = (entry) => view === 'notes' && Boolean(labelFilter) && !activeSpace && !entry.deleted && !entry.purged
+    && isMarkdown(entry.file.path) && entry.file.path.startsWith('notes/Archive/') && inLabel(noteParts(noteText(entry.file), entry.file.path).labels);
   // Tags of the notes in this view; a chosen tag that no longer occurs stops filtering.
   const tagCounts = new Map();
-  for (const entry of source.values()) if (inView(entry) && isMarkdown(entry.file.path)) for (const tag of noteTags(entry)) {
+  for (const entry of source.values()) if ((inView(entry) || inLabelArchive(entry)) && isMarkdown(entry.file.path)) for (const tag of noteTags(entry)) {
     const known = tagCounts.get(tag.toLowerCase());
     tagCounts.set(tag.toLowerCase(), { tag: known?.tag || tag, count: (known?.count || 0) + 1 });
   }
@@ -907,18 +913,24 @@ function render() {
     const modified = String(b.file.modifiedAt).localeCompare(String(a.file.modifiedAt));
     return $('sort').value === 'oldest' ? -modified : modified;
   };
-  const matching = [...source.values()].filter((entry) => {
-    if (!inView(entry)) return false;
+  const found = [...source.values()].filter((entry) => {
+    if (!inView(entry) && !inLabelArchive(entry)) return false;
+    if (movingAway.has(entry.file.path)) return false;
     if (selectedTags.size && !(isMarkdown(entry.file.path) && noteTags(entry).some((tag) => selectedTags.has(tag.toLowerCase())))) return false;
     if (labelFilter && (!isMarkdown(entry.file.path) || !inLabel(noteParts(noteText(entry.file), entry.file.path).labels))) return false;
     return !query || entry.file.path.toLowerCase().includes(query) || (isMarkdown(entry.file.path) && noteText(entry.file).toLowerCase().includes(query));
   }).sort(compare);
+  // The view's own notes on top, as before; a label's archived notes below them, in the archive's order.
+  const matching = found.filter((entry) => !inLabelArchive(entry));
+  const archivedHere = found.filter(inLabelArchive);
+  const shown = [...matching, ...archivedHere];
   // Dragging counts the notes a search or filter hides too, so clearing it never reshuffles them.
   const draggable = $('sort').value === 'manual' && !moment && !activeSpace && (view === 'notes' || view === 'archive');
   manualOrder = draggable ? () => [...source.values()].filter((entry) => inView(entry) && isMarkdown(entry.file.path)).sort(compare) : undefined;
-  renderPaperTip(view === 'notes' && !activeSpace && isPaperDrawer(labelFilter) && matching.length > 0);
-  if (!matching.length && view === 'notes' && isPaperDrawer(labelFilter) && !query && !selectedTags.size) $('items').append(paperIntro());
-  else if (!matching.length) {
+  renderPaperTip(view === 'notes' && !activeSpace && isPaperDrawer(labelFilter) && shown.length > 0);
+  // Only archived notes in a label: they show under their heading, without an empty message (R6).
+  if (!shown.length && view === 'notes' && isPaperDrawer(labelFilter) && !query && !selectedTags.size) $('items').append(paperIntro());
+  else if (!shown.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const heading = document.createElement('h2');
@@ -934,14 +946,18 @@ function render() {
     }
     $('items').append(empty);
   }
-  navOrder = matching.filter((entry) => !entry.deleted && isMarkdown(entry.file.path)).map((entry) => entry.id);
-  // Like Keep: notes can be chosen together; a note that left this view is no longer chosen.
-  selectableIds = new Set(moment || view === 'files' || activeSpace ? [] : matching.filter((entry) => isMarkdown(entry.file.path)).map((entry) => entry.id));
+  navOrder = shown.filter((entry) => !entry.deleted && isMarkdown(entry.file.path)).map((entry) => entry.id);
+  // Like Keep: notes can be chosen together; a note that left this view is no longer chosen. In a label both parts (R7).
+  selectableIds = new Set(moment || view === 'files' || activeSpace ? [] : shown.filter((entry) => isMarkdown(entry.file.path)).map((entry) => entry.id));
   for (const id of selectedIds) if (!selectableIds.has(id)) selectedIds.delete(id);
   renderSelectionBar();
+  // "Pinned" and "Others" are for the top part only: a pinned note under "Archive" makes no heading.
   const sections = view === 'notes' && matching.some((entry) => isMarkdown(entry.file.path) && noteParts(noteText(entry.file), entry.file.path).pinned);
-  let section;
-  for (const entry of matching) {
+  let section, archiveHeading = false;
+  for (const entry of shown) {
+    // Per card, not per view: a label shows archived cards too. A note thrown away from the archive is not one.
+    const archivedCard = !entry.deleted && entry.file.path.startsWith('notes/Archive/');
+    const labelArchive = archivedCard && view === 'notes';
     const card = document.createElement('article');
     const waiting = entry.pending && !(Date.now() - entry.queuedAt < QUIET_PENDING_MS);
     card.className = `note-card${waiting ? ' is-pending' : ''}`;
@@ -958,11 +974,19 @@ function render() {
     const tape = document.createElement('span');
     tape.className = 'card-tape';
     card.append(paper, tape);
-    if (sections && section !== Boolean(parts.pinned)) {
+    if (sections && !labelArchive && section !== Boolean(parts.pinned)) {
       section = Boolean(parts.pinned);
       const heading = document.createElement('h2');
       heading.className = 'grid-section';
       heading.textContent = section ? 'Pinned' : 'Others';
+      $('items').append(heading);
+    }
+    // A word, not a colour, marks where the archive part starts, as Keep has it (R1).
+    if (labelArchive && !archiveHeading) {
+      archiveHeading = true;
+      const heading = document.createElement('h2');
+      heading.className = 'grid-section';
+      heading.textContent = 'Archive';
       $('items').append(heading);
     }
     title.textContent = markdown ? plainPreviewText(parts.title) : parts.title;
@@ -1117,7 +1141,8 @@ function render() {
       card._fitPreview = previewControl.fit;
       if (!entry.deleted && !moment) card.classList.add('opens');
       // Like the plugin: in manual order a card moves by dragging (cardDrag, below), within its own group (pinned or not).
-      if (draggable && !entry.deleted && !entry.conflict) card.dataset.drag = parts.pinned ? 'pinned' : 'others';
+      // Not under a label's "Archive": those keep the archive's order (R8).
+      if (draggable && !entry.deleted && !entry.conflict && !labelArchive) card.dataset.drag = parts.pinned ? 'pinned' : 'others';
       // Like the plugin and Android: pressing a card for half a second selects it.
       let pressed = false;
       card.addEventListener('pointerdown', (event) => {
@@ -1191,7 +1216,7 @@ function render() {
       card.append(changed);
     }
     // Like the plugin: an archived note is a little paler.
-    if (view === 'archive') card.classList.add('is-archived');
+    if (archivedCard) card.classList.add('is-archived');
     if (entry.conflict) card.append(button('Resolve now', () => reviewConflict(entry)));
     // Like Keep and the plugin: actions and file details show on hover or focus (always on touch).
     // An earlier moment is read-only; the time machine restores it as a whole.
@@ -1203,7 +1228,8 @@ function render() {
     if (entry.deleted) actions.append(button('Restore', () => withUndo('Note restored', restoreEntry(entry, entry.revision, false))), ...(forever ? [forever] : []));
     else if (markdown && view !== 'trash') {
       // The plugin's card bar: edit, color, labels, archive and a menu with the rest.
-      if (view === 'notes' && !moment && !activeSpace) {
+      // An archived card keeps the archive's buttons, also in a label: no pin (R3).
+      if (view === 'notes' && !archivedCard && !moment && !activeSpace) {
         const pin = iconButton('pin', parts.pinned ? 'Unpin' : 'Pin', async () => {
           const was = Boolean(parts.pinned);
           justPinned = { path: entry.file.path, pinned: !was };
@@ -1236,7 +1262,7 @@ function render() {
       const more = iconButton('more', 'More', () => showMenu(more, [
         { label: 'Download', action: save },
         ...(moment || readOnlyHere() ? [] : [{ label: 'Attach file…', action: () => chooseCardFiles(entry) }]),
-        ...(activeSpace ? [{ label: activeSpace.frozen ? 'Copy to my notes' : 'Move to my notes', action: () => moveToOwn(entry) }] : view === 'notes' ? [{ label: 'Share…', action: () => showShare(entry) }, ...(isMarkdown(entry.file.path) ? [{ label: 'Share by link…', action: () => showLink(entry) }, ...(hasChecklist(noteText(entry.file)) ? [{ label: 'Share list by link…', action: () => showLink(entry, 'list') }] : [])] : [])] : []),
+        ...(activeSpace ? [{ label: activeSpace.frozen ? 'Copy to my notes' : 'Move to my notes', action: () => moveToOwn(entry) }] : view === 'notes' && !archivedCard ? [{ label: 'Share…', action: () => showShare(entry) }, ...(isMarkdown(entry.file.path) ? [{ label: 'Share by link…', action: () => showLink(entry) }, ...(hasChecklist(noteText(entry.file)) ? [{ label: 'Share list by link…', action: () => showLink(entry, 'list') }] : [])] : [])] : []),
         ...(moment ? [] : [{ label: 'Ask JotDrop about this note…', action: () => openAi({ entry }) }, { label: 'Summarize with AI', action: () => openAi({ entry, summarize: true }) }]),
         // Version 2: only on a card that has such a file, never on an earlier moment.
         ...(moment ? [] : aiFileActions(entry, readOnlyHere()).map(([label, kind]) => ({ label, action: () => openAi({ entry, kind }) }))),
@@ -1244,7 +1270,7 @@ function render() {
       ]));
       if (activeSpace) actions.append(iconButton('pencil', 'Open note', () => openEditor(entry)), color, more);
       else actions.append(iconButton('pencil', 'Open note', () => openEditor(entry)), color, labels,
-        iconButton('archive', view === 'archive' ? 'Unarchive' : 'Archive', () => withUndo(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'), more);
+        iconButton('archive', archivedCard ? 'Unarchive' : 'Archive', () => withUndo(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'), more);
     } else {
       if (markdown) actions.append(button('Open note', () => openEditor(entry)), button('Restore note', () => withUndo(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'));
       actions.append(button('Download', save));
@@ -1442,9 +1468,11 @@ function renderSelectionBar() {
     ...allLabels().map((label) => ({ label, checked: everyHas(label), action: () => setLabel(label, !everyHas(label)) })),
     { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) return setLabel(label, true); } },
   ]);
-  const archive = view === 'archive' ? 'Unarchive' : 'Archive';
+  // All chosen notes archived: Unarchive. Otherwise Archive, for the ones not archived yet; the rest stays (R7).
+  const allArchived = chosen.every((entry) => entry.file.path.startsWith('notes/Archive/'));
+  const archive = allArchived ? 'Unarchive' : 'Archive';
   // Archiving can always be undone, so it asks nothing first (Eric, 3 Nov).
-  const archiveAll = () => runBulk((entry) => moveArchive(entry, false), false, (n) => movedText(view === 'archive' ? 'notes/Archive/' : 'notes/', n));
+  const archiveAll = () => runBulk((entry) => (allArchived || !entry.file.path.startsWith('notes/Archive/') ? moveArchive(entry, false) : undefined), false, (n) => movedText(allArchived ? 'notes/Archive/' : 'notes/', n));
   const trash = () => (count === 1 || confirm(`Move ${notes} to trash?`)) && runBulk((entry) => deleteEntry(entry, false), false, (n) => (n === 1 ? 'Note moved to trash' : `${n} notes moved to trash`));
   const color = button('Color', () => colorMenu(color), 'selection-action');
   const labels = button('Labels', () => labelMenu(labels), 'selection-action');
@@ -1771,19 +1799,35 @@ async function moveArchive(entry, ask = true) {
   });
   const destination = [...files.values()].find((item) => item.file.path === path);
   if (destination && (!destination.deleted || destination.pending || destination.conflict)) throw new Error('The destination already exists or needs sync. Both notes are kept; choose a different filename.');
-  await queueFile(path, encoder.encode(text), destination?.revision);
-  await sync();
-  const copy = [...files.values()].find((item) => item.file.path === path);
-  if (!copy || copy.pending || copy.conflict) throw new Error('The new copy is still waiting to sync. The original is kept; resolve both copies before retrying.');
-  if (entry !== files.get(entry.id)) throw new Error('The original changed during the move. Both copies are kept for review.');
-  const restore = await deleteEntry(entry, false), moved = copy.revision;
+  // The board shows the note once, where it was, until the original is gone; only the board, the order stays the same.
+  let copy, restore;
+  movingAway.add(path);
+  try {
+    await queueFile(path, encoder.encode(text), destination?.revision);
+    await sync();
+    copy = [...files.values()].find((item) => item.file.path === path);
+    if (!copy || copy.pending || copy.conflict) throw new Error('The new copy is still waiting to sync. The original is kept; resolve both copies before retrying.');
+    if (entry !== files.get(entry.id)) throw new Error('The original changed during the move. Both copies are kept for review.');
+    restore = await deleteEntry(entry, false);
+  } finally {
+    movingAway.delete(path);
+    render();
+  }
+  const moved = copy.revision;
   // Undo: the original comes back byte for byte (its links as they were), then the copy goes. Not a move back,
   // which would rewrite the attachment links. When the copy changed since, nothing happens.
   return restore && (async () => {
     const current = await settled(copy.id);
     if (!current || current.deleted || current.conflict || current.revision !== moved) return false;
-    if (!await restore()) return false;
-    await deleteEntry(files.get(copy.id) ?? current, false);
+    // Here too the card stays where it is until the copy is gone.
+    movingAway.add(entry.file.path);
+    try {
+      if (!await restore()) return false;
+      await deleteEntry(files.get(copy.id) ?? current, false);
+    } finally {
+      movingAway.delete(entry.file.path);
+      render();
+    }
     return true;
   });
 }
@@ -2219,6 +2263,7 @@ function openEditor(entry) {
   $('history').hidden = true;
   $('history-list').replaceChildren();
   for (const id of ['note-history', 'note-download', 'note-delete']) $(id).hidden = !entry;
+  $('note-archived').hidden = !entry || entry.deleted || !entry.file.path.startsWith('notes/Archive/');
   const index = entry ? navOrder.indexOf(entry.id) : -1;
   $('note-prev').hidden = $('note-next').hidden = index < 0 || navOrder.length < 2;
   $('note-prev').disabled = index <= 0;
