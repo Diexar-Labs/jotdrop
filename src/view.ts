@@ -423,6 +423,8 @@ export class JotDropView extends ItemView {
   private resizeObserver: ResizeObserver | null = null;
   private lastColumnCount = 0;
   private resizeTimer: number | null = null;
+  // A board in a tab that is not in front has width 0; it is drawn again when it shows, and only if something changed.
+  private dirtyHidden = false;
   private searchTimer: number | null = null;
   // Manual order (#177): dragging a card onto another card, and the board drawn again once a press or drag is over.
   private cardDragging: ReturnType<typeof cardDrag> | null = null;
@@ -630,8 +632,10 @@ export class JotDropView extends ItemView {
 
     // Re-render only when the computed column count actually changes —
     // resizing within the same count needs no DOM work (flex handles it).
+    // A hidden tab (width 0) is skipped: it would be drawn in 2 columns, and drawn again on the way back.
     this.resizeObserver = new ResizeObserver(() => {
-      if (this.computeColumnCount() === this.lastColumnCount) return;
+      if (!root.clientWidth) return;
+      if (!this.dirtyHidden && this.computeColumnCount() === this.lastColumnCount) return;
       if (this.resizeTimer != null) window.clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
         this.resizeTimer = null;
@@ -1479,6 +1483,12 @@ export class JotDropView extends ItemView {
     // A press or a drag keeps the card it began on: the board is read and drawn again once it is over, as on the Joplin
     // board (#177). Never at the release itself: the click that follows must still find its card.
     if (this.laterIfPressed()) return;
+    // A board in a hidden tab is not drawn; the resize observer draws it once it shows again.
+    if (this.hasRendered && !this.contentEl.clientWidth) {
+      this.dirtyHidden = true;
+      return;
+    }
+    this.dirtyHidden = false;
     // Read the notes first and swap the grid in one go: a grid left empty while
     // they are read drops the scroll position to the top (a tick, every sync).
     // A newer render that started meanwhile wins, so cards are never doubled.
