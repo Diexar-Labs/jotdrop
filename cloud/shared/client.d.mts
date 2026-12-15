@@ -43,6 +43,8 @@ export type CloudStatus = {
   mail?: { domain: string | null; enabled: boolean; publicKey: string | null; address: string | null; mode: string | null; pending: number };
   pieces?: { version?: number; pieceBytes?: number; maxFileBytes?: number; legacy?: number };
   transport?: { version?: number; chunkBytes?: number };
+  /** The number of the cloud's sealed label list, 0 without one; missing on an older server and in a shared space. */
+  labels?: number;
   [key: string]: unknown;
 };
 
@@ -80,6 +82,8 @@ export class CloudClient {
   restore(id: string, revision: number, baseRevision: number): Promise<SavedObject>;
   snapshot(at: string): Promise<{ objects: SnapshotFile[] }>;
   status(): Promise<CloudStatus>;
+  labels(): Promise<{ revision: number; sealed: string }>;
+  saveLabels(baseRevision: number, sealed: string): Promise<{ revision: number }>;
   devices(): Promise<CloudAnswer>;
   revokeDevice(id: string): Promise<CloudAnswer>;
   /** Which devices go on syncing while the cloud has more devices than its plan syncs; 409 'choice-wait' says from when it may change again. */

@@ -120,6 +120,8 @@ const INVITE_LIFETIME = 7 * DAY, TAKEOVER_WAIT = 7 * DAY, FROZEN_SPACE_LIFETIME 
 // AI agent its tools and none of them may come near the key; an app that never asks for it stays out as well. The app
 // name is what the device says about itself: an extra lock, not proof.
 const AI_KEY_APPS = ['web', 'obsidian', 'android'], MAX_AI_KEY = 8 * 1024;
+// Labels that stay (Hand-off/ontwerp-labels-blijven-bestaan.md): the sealed label list of one cloud.
+const MAX_LABEL_LIST = 256 * 1024;
 // Sync on hold above the free plan's devices (Hand-off/ontwerp-sync-pauzeren-boven-free.md, Eric 20 Nov 2026): seven days
 // of grace once a cloud without Plus has more devices than its limit, then the devices not chosen get no notes and send
 // none. After the pause starts the choice changes at most once a day; the reminder only follows a notice of over 14 days.
@@ -420,6 +422,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       // The latest time a blob of a cloud had, kept after removing it: a new blob always comes later, also when the clock
       // went back meanwhile, so a device that still follows the removed key takes the new one.
       db.exec('CREATE TABLE IF NOT EXISTS ai_key_times(vaultId TEXT PRIMARY KEY, lastAt INTEGER NOT NULL);');
+      // Labels that stay: one label list per cloud, sealed with the vault key, with a number that goes up by one at each
+      // write. Never in changes, envelopes or chunks: apps from before 2 Dec 2026 stop syncing on a file they do not know.
+      // No foreign key to vaults, as with ai_keys: the sweep removes what an older server leaves behind.
+      db.exec('CREATE TABLE IF NOT EXISTS label_lists(vaultId TEXT PRIMARY KEY, revision INTEGER NOT NULL, sealed TEXT NOT NULL, updatedAt INTEGER NOT NULL);');
       // A page signed in without "Stay signed in": the key of the sealed packet it keeps in its tab, the hash of its resume
       // code, and after its goodbye until when it may come back and when the goodbye came. No foreign key: an older server
       // must keep revoking and deleting devices; the sweep removes what it leaves behind.
@@ -1448,7 +1454,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       run('DELETE FROM accounts WHERE id=?', account.id);
     }
     retireMail(vaultId, false);
-    for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'plans', 'trials', 'subscriptions', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'ai_keys', 'ai_key_times', 'sync_pauses', 'device_promises', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, vaultId);
+    for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'plans', 'trials', 'subscriptions', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'ai_keys', 'ai_key_times', 'label_lists', 'sync_pauses', 'device_promises', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, vaultId);
     run('DELETE FROM vaults WHERE id=?', vaultId);
   }
   function forgetAddress(account, kind) {
@@ -1543,6 +1549,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       // A sealed AI key never outlives its cloud, also when an older server deleted the cloud without knowing this table.
       run('DELETE FROM ai_keys WHERE vaultId NOT IN (SELECT id FROM vaults)');
       run('DELETE FROM ai_key_times WHERE vaultId NOT IN (SELECT id FROM vaults)');
+      run('DELETE FROM label_lists WHERE vaultId NOT IN (SELECT id FROM vaults)');
       run('DELETE FROM space_reports WHERE createdAt<=? OR accountId NOT IN (SELECT id FROM accounts)', now - 24 * 60 * 60 * 1000);
       run('UPDATE spaces SET ownerGoneAt=?,frozenAt=COALESCE(frozenAt,?) WHERE ownerGoneAt IS NULL AND ownerAccountId NOT IN (SELECT id FROM accounts)', now, now);
       const finished = all(`SELECT s.id FROM spaces s WHERE s.frozenAt<=? OR (s.createdAt<=? AND ${unfinishedSql}) OR NOT EXISTS (SELECT 1 FROM space_members m WHERE m.spaceId=s.id)`, now - FROZEN_SPACE_LIFETIME, now - UNFINISHED_SPACE_LIFETIME);
@@ -2024,7 +2031,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // An invitation link opens the app on its own path: /# is for the way back from Google or GitHub.
   assets.set('/join', [join(webRoot, 'index.html'), 'text/html']);
   assets.set('/family', [join(webRoot, 'index.html'), 'text/html']);
-  for (const name of ['account.mjs', 'words.mjs', 'merge.mjs', 'diff.mjs', 'spaces.mjs', 'links.mjs', 'drawing.mjs', 'drawing-editor.mjs', 'mail.mjs', 'paper.mjs', 'expiry.mjs', 'list-links.mjs', 'similar.mjs', 'format.mjs', 'format-dom.mjs', 'table-grid.mjs']) assets.set(`/shared/${name}`, [join(directory, 'shared', name), 'text/javascript']);
+  for (const name of ['account.mjs', 'words.mjs', 'merge.mjs', 'diff.mjs', 'spaces.mjs', 'links.mjs', 'drawing.mjs', 'drawing-editor.mjs', 'mail.mjs', 'paper.mjs', 'expiry.mjs', 'list-links.mjs', 'similar.mjs', 'format.mjs', 'format-dom.mjs', 'table-grid.mjs', 'labels.mjs']) assets.set(`/shared/${name}`, [join(directory, 'shared', name), 'text/javascript']);
   assets.set('/vendor/hash-wasm.mjs', [join(directory, '../node_modules/hash-wasm/dist/index.esm.min.js'), 'text/javascript']);
   // The page's only inline script is its import map; allow exactly that content.
   const importMap = /<script type="importmap">([^<]*)<\/script>/.exec(readFileSync(join(webRoot, 'index.html'), 'utf8'))?.[1];
@@ -2386,7 +2393,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           // Nobody can read the old ciphertext any more; deleting it is what the user confirmed. Mail to JotDrop goes too:
           // its address, filter and sealed mail belong to the old key, and mail_accounts still points at the vault that is deleted here.
           retireMail(account.vaultId, false);
-          for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'ai_keys', 'ai_key_times', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'sync_pauses', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, account.vaultId);
+          for (const table of ['uploads', 'pairings', 'revisions', 'envelope_chunks', 'chunks', 'retired_envelopes', 'envelopes', 'changes', 'purges', 'signups', 'devices', 'ai_keys', 'ai_key_times', 'label_lists', 'mail_accounts', 'mail_senders', 'mail_items', 'mail_parts', 'mail_log', 'sync_pauses', 'page_sessions']) run(`DELETE FROM ${table} WHERE vaultId=?`, account.vaultId);
           run('DELETE FROM vaults WHERE id=?', account.vaultId);
           return addDevice(vaultId, value.deviceName, value.deviceTokenHash);
         });
@@ -2870,6 +2877,32 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         }
         fail(405, 'Method not allowed');
       }
+      // Labels that stay: the label list of this cloud, sealed on the device with the vault key and the cloud's id in its
+      // AAD; the server keeps one blob with a number and cannot open it. For every plan. A shared space never comes here
+      // (SPACE_ROUTES) and a device on hold neither (PAUSED_ROUTES): a space has no list, a paused device keeps its copy.
+      if (route === '/labels') {
+        if (method === 'GET') {
+          // The code tells "no list yet" apart from an older server that does not know this address (a plain 404).
+          const kept = one('SELECT revision,sealed FROM label_lists WHERE vaultId=?', vaultId) ?? fail(404, 'No label list is kept for this cloud.', { code: 'no-labels' });
+          reply(200, { revision: kept.revision, sealed: kept.sealed }); return;
+        }
+        if (method === 'PUT') {
+          limit(`labels:${vaultId}`, 30);
+          const value = await body(req, MAX_LABEL_LIST + 4096);
+          requireValue(Number.isSafeInteger(value.baseRevision) && value.baseRevision >= 0 && value.baseRevision < Number.MAX_SAFE_INTEGER, 'Invalid label list');
+          envelopeSize(value.sealed, MAX_LABEL_LIST);
+          // Swapped only when the number the device read still holds; no list counts as 0.
+          const revision = transaction(() => {
+            requireAccess(vaultId, deviceId);
+            const current = one('SELECT revision FROM label_lists WHERE vaultId=?', vaultId)?.revision ?? 0;
+            if (current !== value.baseRevision) fail(409, 'The labels changed on another device.', { code: 'labels-changed', currentRevision: current });
+            run('INSERT INTO label_lists(vaultId,revision,sealed,updatedAt) VALUES(?,?,?,?) ON CONFLICT(vaultId) DO UPDATE SET revision=excluded.revision,sealed=excluded.sealed,updatedAt=excluded.updatedAt', vaultId, current + 1, value.sealed, clock());
+            return current + 1;
+          });
+          reply(200, { revision }); return;
+        }
+        fail(405, 'Method not allowed');
+      }
       if (route === '/spaces' || route.startsWith('/spaces/') || route.startsWith('/invites/')) { await spaceRequest(req, reply, method, route, vaultId, deviceId, ip); return; }
       if (route === '/links' || route.startsWith('/links/')) {
         const account = one('SELECT id,email,vaultId FROM accounts WHERE vaultId=?', vaultId) ?? fail(403, 'Links need an account. Add one to this cloud first.', { code: 'account-required' });
@@ -2893,7 +2926,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       }
       if (method === 'GET' && route === '/status') {
         const plan = planRow(vaultId), plus = plan.plusUntil > clock(), owner = one('SELECT id,vaultId FROM accounts WHERE vaultId=?', vaultId);
-        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : freeDeviceLimit, historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, restart: owner ? waitingRestart(owner.id) : undefined, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
+        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : freeDeviceLimit, historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, restart: owner ? waitingRestart(owner.id) : undefined, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, labels: one('SELECT revision FROM label_lists WHERE vaultId=?', vaultId)?.revision ?? 0, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
       }
       if (method === 'GET' && route === '/changes') {
         const after = Number(url.searchParams.get('after') || 0);

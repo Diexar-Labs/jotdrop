@@ -394,6 +394,10 @@ export class CloudClient {
     return { objects };
   }
   status() { return this.call('/status'); }
+  /** The sealed label list of this cloud, { revision, sealed }; a 404 with code 'no-labels' when there is none yet (labels.mjs). */
+  labels() { return this.call('/labels'); }
+  /** Writes the sealed list when `baseRevision` still holds; a 409 with code 'labels-changed' and currentRevision otherwise. */
+  saveLabels(baseRevision, sealed) { return this.call('/labels', 'PUT', { baseRevision, sealed }); }
   devices() { return this.call('/devices'); }
   revokeDevice(id) { if (!validId(id)) throw new Error('Invalid device ID.'); return this.call(`/devices/${id}`, 'DELETE'); }
   /**

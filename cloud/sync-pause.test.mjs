@@ -129,7 +129,7 @@ test('a trial that ends with 4 devices: 7 days of grace, then 2 sync and 2 are o
   for (const name of ['Phone', 'Laptop']) await syncs(clients[name]);
   await assert.rejects(clients.Tablet.listChanges(), (error) => error.status === 403 && error.code === 'device-paused' && /^Sync is on hold on this device\. The free plan syncs 2 devices, and this is not one of them\. Your notes on this device stay here\. Choose your 2 devices in JotDrop under Devices\.$/.test(error.message));
   const refused = [['GET', '/changes'], ['GET', '/snapshot?at=2027-01-01T00:00:00.000Z'], ['GET', `/objects/${id64}`], ['PUT', `/objects/${id64}`, { baseRevision: 0 }], ['DELETE', `/objects/${id64}`, { baseRevision: 1 }],
-    ['POST', '/chunks/missing', { names: [] }], ['GET', '/pieces/legacy'], ['GET', '/spaces'], ['POST', '/spaces', {}], ['GET', '/links'], ['GET', '/list-links'], ['GET', '/mail'], ['GET', '/ai-key'], ['POST', '/pairings', {}]];
+    ['POST', '/chunks/missing', { names: [] }], ['GET', '/pieces/legacy'], ['GET', '/spaces'], ['POST', '/spaces', {}], ['GET', '/links'], ['GET', '/list-links'], ['GET', '/mail'], ['GET', '/ai-key'], ['GET', '/labels'], ['PUT', '/labels', { baseRevision: 0 }], ['POST', '/pairings', {}]];
   for (const [method, path, value] of refused) await assert.rejects(clients.Desk.call(path, method, value), (error) => error.status === 403 && error.code === 'device-paused', `${method} ${path}`);
   for (const path of ['/status', '/devices', '/account', '/account/approvals', '/family']) await clients.Desk.call(path);
   assert.deepEqual((await clients.Desk.status()).plan.sync, { limit: 2, state: 'limited', pauseAt: iso(pauseAt), thisDevice: 'paused', changeAt: null });
