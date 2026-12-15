@@ -139,6 +139,9 @@ let navOrder = [];
 // Paths the board leaves out while a note moves between the notes and the archive: the arriving copy waits until the
 // leaving note is gone, so a label, which shows both parts, never has the card twice (design archief-blijft-in-label).
 const movingAway = new Set();
+// Notes on their way between the notes, the archive and the trash folder: the card shows at once where it goes (id → that
+// path) while the cloud work runs, and cannot be opened, chosen or moved again until it is there (design A15, reparatie 1).
+const moving = new Map();
 let momentRequest = 0;
 const moments = new Map();
 const database = new Promise((resolve, reject) => {
@@ -253,17 +256,22 @@ const message = (text = '') => { $('workspace-message').textContent = text; };
 // when the note changed since. Undo is a new, ordinary change; nothing is rewound.
 const UNDO_MS = 10000, UNDONE_MS = 4000;
 let toastTimer, undoSteps, undoGeneration;
+// Counts every show and hide, so a move that ends late sees whether its "Moving…" is still the toast.
+let toastVersion = 0;
+/** `ms` 0: the toast stays until something replaces or hides it. */
 function toast(text, steps, ms = steps ? UNDO_MS : UNDONE_MS) {
   clearTimeout(toastTimer);
+  toastVersion++;
   undoSteps = steps;
   undoGeneration = generation;
   $('toast').replaceChildren(text);
   if (steps) $('toast').append(button('Undo', runUndo, 'toast-undo'));
   $('toast').hidden = false;
-  toastTimer = setTimeout(hideToast, ms);
+  if (ms) toastTimer = setTimeout(hideToast, ms);
 }
 function hideToast() {
   clearTimeout(toastTimer);
+  toastVersion++;
   undoSteps = undefined;
   $('toast').hidden = true;
 }
@@ -298,6 +306,19 @@ async function settled(id) {
 async function withUndo(text, action) {
   const undo = await action;
   if (undo) toast(text, [undo]);
+}
+// A move: the card is already in its new place, so "Moving…" shows while the cloud works, then the toast with Undo.
+// Something newer in the toast keeps its place (Undo rule 3), and nothing offers Undo under an open note (rule 10).
+async function whileMoving(text, action) {
+  toast('Moving…', undefined, 0);
+  const shown = toastVersion, at = generation;
+  let undo;
+  try { undo = await action; }
+  catch (error) { if (toastVersion === shown) hideToast(); throw error; }
+  if (toastVersion !== shown) return;
+  // Locked or another group meanwhile: the move is gone from the board, so its "Moving…" goes too (A15, rule 7).
+  if (undo && generation === at && !$('editor').open) toast(text, [undo]);
+  else hideToast();
 }
 // What a move between notes, archive and trash does, said for one note or several.
 function movedText(path, count = 1) {
@@ -882,18 +903,21 @@ function render() {
   if (view === 'devices') return releaseMedia();
   const source = moment ? moment.files : files;
   const query = $('search').value.toLowerCase().trim();
+  // Where the board puts a note: a note on its way shows where it goes (A15); its content stays its own.
+  const placed = (entry) => (!moment && moving.get(entry.id)) || entry.file.path;
   const inView = (entry) => {
+    const path = placed(entry);
     // What "Delete forever" left is only there so other devices see the note as deleted.
-    if (entry.purged || isSpacePath(entry.file.path)) return false;
-    if (view === 'trash' ? !entry.deleted && !entry.file.path.startsWith('notes/Trash/') : entry.deleted) return false;
-    if (view === 'notes' && !isMarkdown(entry.file.path)) return false;
-    if (view === 'archive' && (!isMarkdown(entry.file.path) || !entry.file.path.startsWith('notes/Archive/'))) return false;
-    if (view === 'notes' && /^notes\/(Archive|Trash)\//.test(entry.file.path)) return false;
-    return !(view === 'files' && isMarkdown(entry.file.path));
+    if (entry.purged || isSpacePath(path)) return false;
+    if (view === 'trash' ? !entry.deleted && !path.startsWith('notes/Trash/') : entry.deleted) return false;
+    if (view === 'notes' && !isMarkdown(path)) return false;
+    if (view === 'archive' && (!isMarkdown(path) || !path.startsWith('notes/Archive/'))) return false;
+    if (view === 'notes' && /^notes\/(Archive|Trash)\//.test(path)) return false;
+    return !(view === 'files' && isMarkdown(path));
   };
   // Like Keep: a label also shows its archived notes, last, under "Archive" (design archief-blijft-in-label, R1/R2).
   const inLabelArchive = (entry) => view === 'notes' && Boolean(labelFilter) && !activeSpace && !entry.deleted && !entry.purged
-    && isMarkdown(entry.file.path) && entry.file.path.startsWith('notes/Archive/') && inLabel(noteParts(noteText(entry.file), entry.file.path).labels);
+    && isMarkdown(entry.file.path) && placed(entry).startsWith('notes/Archive/') && inLabel(noteParts(noteText(entry.file), entry.file.path).labels);
   // Tags of the notes in this view; a chosen tag that no longer occurs stops filtering.
   const tagCounts = new Map();
   for (const entry of source.values()) if ((inView(entry) || inLabelArchive(entry)) && isMarkdown(entry.file.path)) for (const tag of noteTags(entry)) {
@@ -946,9 +970,10 @@ function render() {
     }
     $('items').append(empty);
   }
-  navOrder = shown.filter((entry) => !entry.deleted && isMarkdown(entry.file.path)).map((entry) => entry.id);
+  // Previous/Next in the editor step over a note on its way (A15).
+  navOrder = shown.filter((entry) => !entry.deleted && isMarkdown(entry.file.path) && !moving.has(entry.id)).map((entry) => entry.id);
   // Like Keep: notes can be chosen together; a note that left this view is no longer chosen. In a label both parts (R7).
-  selectableIds = new Set(moment || view === 'files' || activeSpace ? [] : shown.filter((entry) => isMarkdown(entry.file.path)).map((entry) => entry.id));
+  selectableIds = new Set(moment || view === 'files' || activeSpace ? [] : shown.filter((entry) => isMarkdown(entry.file.path) && !moving.has(entry.id)).map((entry) => entry.id));
   for (const id of selectedIds) if (!selectableIds.has(id)) selectedIds.delete(id);
   renderSelectionBar();
   // "Pinned" and "Others" are for the top part only: a pinned note under "Archive" makes no heading.
@@ -956,8 +981,10 @@ function render() {
   let section, archiveHeading = false;
   for (const entry of shown) {
     // Per card, not per view: a label shows archived cards too. A note thrown away from the archive is not one.
-    const archivedCard = !entry.deleted && entry.file.path.startsWith('notes/Archive/');
+    const archivedCard = !entry.deleted && placed(entry).startsWith('notes/Archive/');
     const labelArchive = archivedCard && view === 'notes';
+    // On its way (A15): no buttons, no choosing, no opening, until the cloud has it where it shows.
+    const inTransit = !moment && moving.has(entry.id);
     const card = document.createElement('article');
     const waiting = entry.pending && !(Date.now() - entry.queuedAt < QUIET_PENDING_MS);
     card.className = `note-card${waiting ? ' is-pending' : ''}`;
@@ -1083,7 +1110,7 @@ function render() {
         input.id = `task-box-${++taskBoxes}`;
         const tick = document.createElement('label'); tick.className = 'task-tick'; tick.htmlFor = input.id;
         input.setAttribute('aria-label', plainPreviewText(task[2]));
-        input.disabled = entry.conflict || $('editor').open || Boolean(moment) || readOnlyHere();
+        input.disabled = entry.conflict || $('editor').open || Boolean(moment) || readOnlyHere() || inTransit;
         // Busy instead of disabled while saving: a disabled box loses keyboard focus.
         let saving = false;
         input.addEventListener('click', (event) => { if (saving) event.preventDefault(); });
@@ -1139,10 +1166,10 @@ function render() {
       });
       cardPreviews.push(previewControl);
       card._fitPreview = previewControl.fit;
-      if (!entry.deleted && !moment) card.classList.add('opens');
+      if (!entry.deleted && !moment && !inTransit) card.classList.add('opens');
       // Like the plugin: in manual order a card moves by dragging (cardDrag, below), within its own group (pinned or not).
       // Not under a label's "Archive": those keep the archive's order (R8).
-      if (draggable && !entry.deleted && !entry.conflict && !labelArchive) card.dataset.drag = parts.pinned ? 'pinned' : 'others';
+      if (draggable && !entry.deleted && !entry.conflict && !labelArchive && !inTransit) card.dataset.drag = parts.pinned ? 'pinned' : 'others';
       // Like the plugin and Android: pressing a card for half a second selects it.
       let pressed = false;
       card.addEventListener('pointerdown', (event) => {
@@ -1159,10 +1186,11 @@ function render() {
       card.addEventListener('click', (event) => {
         if (pressed) { pressed = false; return; }
         if (event.target.closest('button, input, label, audio')) return;
-        if (selectedIds.size && selectableIds.has(entry.id)) toggleSelected(entry.id);
+        if (inTransit) message('This note is still moving.');
+        else if (selectedIds.size && selectableIds.has(entry.id)) toggleSelected(entry.id);
         else if (!entry.deleted && !moment) openNote();
       });
-      if (!entry.deleted && !moment && !readOnlyHere() && view !== 'trash') fileDropTarget(card, (picked) => attachToCard(entry, picked).catch((error) => message(errorText(error))));
+      if (!entry.deleted && !moment && !readOnlyHere() && view !== 'trash' && !inTransit) fileDropTarget(card, (picked) => attachToCard(entry, picked).catch((error) => message(errorText(error))));
       if (selectableIds.has(entry.id)) {
         card.dataset.id = entry.id;
         card.append(iconButton('check', 'Select note', () => toggleSelected(entry.id), 'card-select'));
@@ -1270,14 +1298,16 @@ function render() {
       ]));
       if (activeSpace) actions.append(iconButton('pencil', 'Open note', () => openEditor(entry)), color, more);
       else actions.append(iconButton('pencil', 'Open note', () => openEditor(entry)), color, labels,
-        iconButton('archive', archivedCard ? 'Unarchive' : 'Archive', () => withUndo(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'), more);
+        iconButton('archive', archivedCard ? 'Unarchive' : 'Archive', () => whileMoving(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'), more);
     } else {
-      if (markdown) actions.append(button('Open note', () => openEditor(entry)), button('Restore note', () => withUndo(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'));
+      if (markdown) actions.append(button('Open note', () => openEditor(entry)), button('Restore note', () => whileMoving(movedText(entry.file.path), moveArchive(entry, false)), 'archive-note'));
       actions.append(button('Download', save));
       if (!markdown) actions.append(button('Move to trash', () => withUndo('File moved to trash', deleteEntry(entry, true, false)), 'danger'));
       if (forever) actions.append(forever);
     }
-    if (!moment) card.append(actions);
+    // A word, not only a look, says the card is on its way (Eric is colour-blind).
+    if (inTransit) { card.classList.add('is-moving'); card.append(paragraph('Moving…', 'note-meta card-moving')); }
+    else if (!moment) card.append(actions);
     // Path and confirmed revision stay out of sight: the editor shows the filename and version history.
     card.dataset.path = entry.file.path;
     if (!entry.pending) card.dataset.revision = entry.revision;
@@ -1408,14 +1438,34 @@ async function syncAgain() {
 
 // One choice for all chosen notes, like the plugin and Android. A note that fails stays chosen and unchanged.
 // With `done` (the toast text for that many notes) one Undo puts them all back.
-async function runBulk(action, keepSelection = false, done) {
+// `moves` says which chosen notes move between the notes, the archive and the trash folder: those cards go to their new
+// place at once and the toast says "Moving…" while the cloud takes them one by one (A15, rule 6).
+async function runBulk(action, keepSelection = false, done, moves) {
   const ids = [...selectedIds], failed = [], steps = [];
+  let shown;
+  const at = generation;
+  if (moves) {
+    let count = 0;
+    // A note that cannot go now stays where it is; its own turn below says why.
+    for (const id of ids) {
+      const entry = files.get(id);
+      if (entry && moves(entry)) try { moving.set(id, moveTarget(entry)); count++; } catch { /* refused below */ }
+    }
+    if (count) { render(); toast(count === 1 ? 'Moving…' : `Moving ${count} notes…`, undefined, 0); shown = toastVersion; }
+  }
   for (const id of ids) {
     try { const undo = await action(files.get(id)); if (done && undo) steps.push(undo); } catch { failed.push(id); }
+    finally { moving.delete(id); }
   }
   if (!keepSelection) { selectedIds.clear(); for (const id of failed) selectedIds.add(id); }
   render();
-  if (steps.length) toast(done(steps.length), steps);
+  // After a move only while its "Moving…" is still the toast, and never under an open note (Undo rules 3 and 10).
+  if (shown === undefined) { if (steps.length) toast(done(steps.length), steps); }
+  else if (toastVersion === shown) {
+    // Locked or another group meanwhile: "Moving…" goes, without an Undo for notes no longer shown (rule 7).
+    if (steps.length && generation === at && !$('editor').open) toast(done(steps.length), steps);
+    else hideToast();
+  }
   await syncAgain();
   if (failed.length) message(`${failed.length} of ${ids.length} notes could not be changed. They stay selected; sync and try again.`);
 }
@@ -1444,7 +1494,7 @@ function renderSelectionBar() {
   if (view === 'trash') {
     // One note asks nothing first, it has Undo; several still ask (Eric, 19 Nov).
     const restore = () => (count === 1 || confirm(`Restore ${notes}?`))
-      && runBulk((entry) => (entry.deleted ? restoreEntry(entry, entry.revision, false) : moveArchive(entry, false)), false, (n) => (n === 1 ? 'Note restored' : `${n} notes restored`));
+      && runBulk((entry) => (entry.deleted ? restoreEntry(entry, entry.revision, false) : moveArchive(entry, false)), false, (n) => (n === 1 ? 'Note restored' : `${n} notes restored`), (entry) => !entry.deleted);
     // There is no undo, so this one asks first, and says so (Eric, 3 Nov).
     const purge = () => confirm(`Delete ${notes} forever? ${count === 1 ? 'It is' : 'They are'} removed from your cloud and its history. This cannot be undone.`)
       && runBulk((entry) => purgeEntry(entry, false));
@@ -1472,7 +1522,8 @@ function renderSelectionBar() {
   const allArchived = chosen.every((entry) => entry.file.path.startsWith('notes/Archive/'));
   const archive = allArchived ? 'Unarchive' : 'Archive';
   // Archiving can always be undone, so it asks nothing first (Eric, 3 Nov).
-  const archiveAll = () => runBulk((entry) => (allArchived || !entry.file.path.startsWith('notes/Archive/') ? moveArchive(entry, false) : undefined), false, (n) => movedText(allArchived ? 'notes/Archive/' : 'notes/', n));
+  const moves = (entry) => allArchived || !entry.file.path.startsWith('notes/Archive/');
+  const archiveAll = () => runBulk((entry) => (moves(entry) ? moveArchive(entry, false) : undefined), false, (n) => movedText(allArchived ? 'notes/Archive/' : 'notes/', n), moves);
   const trash = () => (count === 1 || confirm(`Move ${notes} to trash?`)) && runBulk((entry) => deleteEntry(entry, false), false, (n) => (n === 1 ? 'Note moved to trash' : `${n} notes moved to trash`));
   const color = button('Color', () => colorMenu(color), 'selection-action');
   const labels = button('Labels', () => labelMenu(labels), 'selection-action');
@@ -1786,33 +1837,58 @@ async function purgeEntry(entry, ask = true) {
   void sync();
 }
 
-async function moveArchive(entry, ask = true) {
-  if (syncing) await syncing;
+// Where a move between the notes, the archive and the trash folder takes this note. Everything that can refuse without
+// the cloud refuses here, before the card moves (design A15, rule 2).
+function moveTarget(entry) {
   if (entry !== files.get(entry.id) || entry.pending || entry.conflict || entry.deleted) throw new Error('Sync and resolve this note before moving it.');
   const path = /^notes\/(Archive|Trash)\//.test(entry.file.path) ? entry.file.path.replace(/^notes\/(Archive|Trash)\//, 'notes/') : entry.file.path.replace(/^notes\//, 'notes/Archive/');
   if (path === entry.file.path) throw new Error('Only notes in the notes folder can be archived.');
-  if (ask && !confirm(`Move this note to ${path}? The original stays until the new cloud copy is confirmed.`)) return;
-  // Copy first, verify the cloud acknowledgement, then trash the original. Never delete on a failed upload.
-  const text = noteText(entry.file).replace(/(!?\[[^\]]*\]\()([^)]*)(\))/g, (all, start, target, end) => {
-    const attachment = attachmentPath(target, entry.file.path, [...files.values()].filter((item) => !item.deleted).map((item) => item.file.path));
-    return attachment?.startsWith('attachments/') ? `${start}${'../'.repeat(path.split('/').length - 1)}${attachment}${end}` : all;
-  });
+  if (onHold) throw new Error(HOLD_READ_ONLY);
+  if (activeSpace?.frozen) throw new Error('This group is read-only.');
+  // Paused, the copy would wait on this browser and the note would later be in both places (K4).
+  if (syncPaused) throw new Error('Sync is paused. Select Resume sync, then try again.');
   const destination = [...files.values()].find((item) => item.file.path === path);
   if (destination && (!destination.deleted || destination.pending || destination.conflict)) throw new Error('The destination already exists or needs sync. Both notes are kept; choose a different filename.');
-  // The board shows the note once, where it was, until the original is gone; only the board, the order stays the same.
-  let copy, restore;
-  movingAway.add(path);
+  return path;
+}
+
+async function moveArchive(entry, ask = true) {
   try {
-    await queueFile(path, encoder.encode(text), destination?.revision);
-    await sync();
-    copy = [...files.values()].find((item) => item.file.path === path);
-    if (!copy || copy.pending || copy.conflict) throw new Error('The new copy is still waiting to sync. The original is kept; resolve both copies before retrying.');
-    if (entry !== files.get(entry.id)) throw new Error('The original changed during the move. Both copies are kept for review.');
-    restore = await deleteEntry(entry, false);
+    const path = moveTarget(entry);
+    if (ask && !confirm(`Move this note to ${path}? The original stays until the new cloud copy is confirmed.`)) return;
+    // The card goes to its new place now, on the board only; the cloud work below decides whether it stays there (A15).
+    moving.set(entry.id, path);
+    render();
+    if (syncing) await syncing;
+    // A sync that was running may have brought a newer version, or the user paused it meanwhile.
+    moveTarget(entry);
+    // Copy first, verify the cloud acknowledgement, then trash the original. Never delete on a failed upload.
+    const text = noteText(entry.file).replace(/(!?\[[^\]]*\]\()([^)]*)(\))/g, (all, start, target, end) => {
+      const attachment = attachmentPath(target, entry.file.path, [...files.values()].filter((item) => !item.deleted).map((item) => item.file.path));
+      return attachment?.startsWith('attachments/') ? `${start}${'../'.repeat(path.split('/').length - 1)}${attachment}${end}` : all;
+    });
+    const destination = [...files.values()].find((item) => item.file.path === path);
+    // The board shows the note once, where it goes, until the original is gone; only the board, the order stays the same.
+    let copy, restore;
+    movingAway.add(path);
+    try {
+      await queueFile(path, encoder.encode(text), destination?.revision);
+      await sync();
+      copy = [...files.values()].find((item) => item.file.path === path);
+      if (!copy || copy.pending || copy.conflict) throw new Error('The new copy is still waiting to sync. The original is kept; resolve both copies before retrying.');
+      if (entry !== files.get(entry.id)) throw new Error('The original changed during the move. Both copies are kept for review.');
+      restore = await deleteEntry(entry, false);
+    } finally {
+      movingAway.delete(path);
+    }
+    return undoMove(entry, copy, restore);
   } finally {
-    movingAway.delete(path);
+    moving.delete(entry.id);
     render();
   }
+}
+
+function undoMove(entry, copy, restore) {
   const moved = copy.revision;
   // Undo: the original comes back byte for byte (its links as they were), then the copy goes. Not a move back,
   // which would rewrite the attachment links. When the copy changed since, nothing happens.
@@ -2242,6 +2318,8 @@ async function sync(force = false) {
 }
 
 function openEditor(entry) {
+  // A note on its way opens once it is there (A15, rule 3), also from the photo viewer or Ask JotDrop.
+  if (entry && moving.has(entry.id)) return message('This note is still moving.');
   // Undo never works under an open note: the editor would show the old text and save it back (rule 10).
   hideToast();
   hideListNotice();
@@ -3118,6 +3196,7 @@ async function openWorkspace(connected) {
   generation++;
   cursor = 0;
   files.clear();
+  moving.clear();
   moments.clear();
   closeMoment();
   $('opening').hidden = true;
@@ -3246,6 +3325,7 @@ function lock(notice = '') {
   $('family-link').value = '';
   $('invite-link').value = '';
   files.clear();
+  moving.clear();
   moments.clear();
   closeMoment();
   localLabels = [];
@@ -4355,6 +4435,7 @@ function switchCloud(nextClient, space) {
     labelFilter = '';
     spacePlan = undefined;
     files.clear();
+    moving.clear();
     moments.clear();
     selectedIds.clear();
     selectedTags.clear();
@@ -6343,7 +6424,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { sto
 window.addEventListener('beforeunload', (event) => {
   bodyEditor.flush();
   const unsaved = $('editor').open && (voiceJob || $('note-content').value !== (editing ? noteText(editing.file) : ''));
-  if (unsaved) { event.preventDefault(); event.returnValue = ''; }
+  // A card already shows in its new place while the cloud still works on it: leaving now can keep the note in both (K3).
+  if (unsaved || moving.size) { event.preventDefault(); event.returnValue = ''; }
 });
 setInterval(() => {
   if (!client || leavingAway) return;
