@@ -1831,7 +1831,7 @@ async function queueFile(path, bytes, expectedRevision, modifiedAt = new Date().
   await store('queue', key, record);
   if (generation !== activeGeneration) return;
   // Card menu, selection bar, the open note, Ask JotDrop: a label taken off stays in the list (R2). Never in the way of the note.
-  try { if (!activeSpace) keepLabels(labelsLeaving(current, decoder.decode(bytes), path)); } catch {}
+  try { if (!activeSpace && current && isMarkdown(path)) keepLabels(labelsLeaving(current, decoder.decode(bytes), path)); } catch {}
   files.set(prepared.id, { id: prepared.id, revision: prepared.baseRevision, deleted: false, pending: true, queuedAt: Date.now(), file: { path, content: bytesToBase64(bytes), modifiedAt } });
   render();
   void sync();
