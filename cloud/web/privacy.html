@@ -11,7 +11,7 @@
   <main class="policy">
     <div class="wordmark"><img class="brand-mark" src="/logo.svg" alt=""> JotDrop <span>Cloud</span></div>
     <h1>Privacy policy</h1>
-    <p>Last updated: December 2, 2026</p>
+    <p>Last updated: December 15, 2026</p>
     <p><a href="#delete-account">Delete your JotDrop account</a></p>
     <p>JotDrop Cloud keeps your JotDrop notes in sync between your devices. This policy covers JotDrop Cloud: this website and the cloud features in the JotDrop plugin for Obsidian, the JotDrop plugin for Joplin, the JotDrop Android app, the JotDrop Web Clipper for Chrome and jotdrop-mcp, the program that connects an AI agent. Using JotDrop without the cloud never needs an account; the <a href="https://github.com/Diexar-Labs/jotdrop/blob/main/docs/android-privacy-policy.md">Android app policy</a> covers the app itself.</p>
     <p>JotDrop is made by Diexar, República Argentina 1 Bajo 7, 03160 Almoradí (Alicante), Spain, which is responsible for your data. Questions or requests: <a href="mailto:hello@jotdrop.net">hello@jotdrop.net</a>.</p>
@@ -47,6 +47,7 @@
       <li>If you vote on what we build next: which ideas you voted for and when. Others see only the total per idea, never who voted.</li>
       <li>If you turn on Mail to JotDrop: a hash of your mail address, your public mail key, a copy of the address that only your devices can open, your sender filter as hashes, and incoming mail in sealed form until one of your devices turns it into a note. See the Mail to JotDrop section below.</li>
       <li>If you turn on "Use this key on all my devices" (JotDrop Plus): one copy of your AI key and its settings, sealed by your device with your workspace key, and the time it was saved. See the Ask JotDrop paragraph below.</li>
+      <li>Your labels: one list of their names, and of the labels you deleted or renamed lately, sealed by your device with your workspace key, so only your devices can open it. With it we keep a number that goes up at each change and the time of the last change. The list keeps your labels the same on all your devices, also a label that no note has.</li>
       <li>If you tick "Email me news about JotDrop.": when you ticked it and when we added you to our mailing list.</li>
       <li>For one day after an account is made: a keyed hash of the network (IP) address it was made from, so that one network cannot open many accounts. It is deleted after that day.</li>
       <li>Short-lived codes, only as keyed hashes. Email codes expire after 15 minutes and Google or GitHub sign-in links after 10 minutes. We count wrong codes per account or email address to stop guessing.</li>
@@ -112,6 +113,7 @@
       <li>Sealed mail: until one of your devices turns it into a note and deletes it, or until you delete your account. The mail log with sender IP addresses: at most 7 days.</li>
       <li>The hash of a Mail to JotDrop address you no longer use: for good, so nobody else can ever take that address and get mail meant for you. Once you delete your account, it is no longer linked to you.</li>
       <li>Which devices sync, the day sync goes on hold and the number of devices we promised: until you delete your account. We remove the hold date as soon as sync is no longer limited.</li>
+      <li>The sealed list of your labels: until you delete your account or your cloud is started over. A backup copy of our server can still hold it for up to 60 days after that.</li>
       <li>The sealed copy of your AI key: until you turn it off or remove the key on all devices, or until you delete your account. A backup copy of our server can still hold it for up to 60 days after that.</li>
       <li>Your votes: until you take them back, the idea leaves the list, or you delete your account.</li>
       <li>Your place on the mailing list: until you unsubscribe.</li>

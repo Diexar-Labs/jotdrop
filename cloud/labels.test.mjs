@@ -263,11 +263,26 @@ test('the round: a write that lost the race reads the list again and applies its
   const cloud = await fixture(t);
   const phone = await cloud.create(), laptop = watched(await pair(phone));
   await pushLabels(phone, { copy: null, queue: [add('a', 'Garden')], notes: [], now: NOW });
-  // The laptop never read that list: its write from 0 gets a 409, then it reads, applies and writes again.
+  // The laptop never read that list: its write from 0 gets a 409, then it reads, applies its queue and writes again.
+  // The label on its notes (R6) waits for the next round: the list it read is newer than its notes (5.5).
   const round = await pushLabels(laptop.client, { copy: null, queue: [add('b', 'Books'), add('c', 'GARDEN')], notes: ['Trips'], now: NOW });
-  assert.deepEqual(round, { copy: { v: 1, revision: 2, labels: ['Garden', 'Books', 'Trips'], removed: {} }, done: ['b', 'c'], outcome: 'saved' });
+  assert.deepEqual(round, { copy: { v: 1, revision: 2, labels: ['Garden', 'Books'], removed: {} }, done: ['b', 'c'], outcome: 'saved' });
   assert.deepEqual(laptop.calls, ['PUT', 'GET', 'PUT']);
   assert.deepEqual((await pullLabels(phone, null, await phone.status())).copy, round.copy);
+  const next = await pushLabels(laptop.client, { copy: round.copy, queue: [], notes: ['Trips'], now: NOW });
+  assert.deepEqual(next, { copy: { v: 1, revision: 3, labels: ['Garden', 'Books', 'Trips'], removed: {} }, done: [], outcome: 'saved' });
+});
+
+test('the round: a label removed on another device does not come back from older notes after a 409', async (t) => {
+  const cloud = await fixture(t);
+  const phone = await cloud.create(), laptop = await pair(phone);
+  const first = await pushLabels(phone, { copy: null, queue: [add('a', 'Garden'), add('b', 'Books')], notes: [], now: NOW });
+  // The laptop has that list and notes that still carry Garden; then the phone removes Garden.
+  const known = (await pullLabels(laptop, null, await laptop.status())).copy;
+  await pushLabels(phone, { copy: first.copy, queue: [{ id: 'c', op: 'remove', name: 'Garden' }], notes: [], now: NOW });
+  const round = await pushLabels(laptop, { copy: known, queue: [add('d', 'Trips')], notes: ['Garden'], now: NOW });
+  assert.deepEqual(round, { copy: { v: 1, revision: 3, labels: ['Books', 'Trips'], removed: { garden: NOW } }, done: ['d'], outcome: 'saved' });
+  assert.deepEqual((await pullLabels(phone, first.copy, await phone.status())).copy, round.copy);
 });
 
 test('the round: a label on a note joins the list (R6), and its result goes to every device', async (t) => {
