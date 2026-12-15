@@ -26,6 +26,7 @@ import { LIMITS, capabilities, decodedLength, explain } from '/shared/ai/parts.m
 import { KEEP_YEARS, keepUntil, parseReceipt, receiptRequest } from '/shared/ai/receipt.mjs';
 import { AI_STORE_PATH, PHOTO_SYSTEM, WEB_PROVIDERS, aiFileKind, aiNotes, modelGroups, aiSettings, appendedText, describeChange, editorRequest, expiryChanges, fileRequest, labelChanges, newNoteText, plainBase64, receiptApplied, receiptLines, reminderChanges, replacedText } from '/ai-web.mjs';
 import { DEFAULT_WARN, INTRO, PAPER_DRAWER, SUGGESTED_DRAWERS, WARN_OPTIONS, drawerLabel, drawerName, expiresBadge, inDrawer, isPaperDrawer, validExpires, warnReminder, withPaperDrawer } from '/shared/paper.mjs';
+import { emptyLabels, labelKey, pullLabels, pushLabels, visibleLabels } from '/shared/labels.mjs';
 
 // The server sees this page as the web app; it has no version of its own, because a reload always brings the current one.
 identifyClient('web');
@@ -114,7 +115,9 @@ const spaces = new Map();
 const goneSpaces = new Map();
 let view = 'notes';
 let labelFilter = '';
-let localLabels = [];
+// Labels that stay (Hand-off/ontwerp-labels-blijven-bestaan.md): { copy, queue } of your own cloud, null while locked
+// and in a group, which has no list (R11).
+let labelState = null;
 const selectedTags = new Set();
 const selectedIds = new Set();
 let selectableIds = new Set();
@@ -1285,7 +1288,7 @@ function render() {
       }))));
       const labels = iconButton('tag', 'Labels', () => showMenu(labels, [
         ...allLabels().map((label) => ({ label, checked: parts.labels.some((own) => own.toLowerCase() === label.toLowerCase()), action: () => toggleLabel(entry, parts.labels, label) })),
-        { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) return toggleLabel(entry, parts.labels, label); } },
+        { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) { void queueLabelChange({ op: 'add', name: label, hard: true }); return toggleLabel(entry, parts.labels, label); } } },
       ]));
       const more = iconButton('more', 'More', () => showMenu(more, [
         { label: 'Download', action: save },
@@ -1412,10 +1415,19 @@ async function changeNote(entry, changes) {
   await queueFile(entry.file.path, encoder.encode(updateMetadata(noteText(entry.file), changes)), entry.revision);
 }
 
+// A note whose labels count (R6): every Markdown file, as the sidebar counted them before, except the trash folder and a
+// group's folder.
+const labelsCount = (path) => isMarkdown(path) && !path.startsWith('notes/Trash/') && !isSpacePath(path);
+// The labels on those notes, from now, never from an earlier moment; `round` leaves out a version that conflicts.
+function noteLabels(round = false) {
+  const names = [];
+  for (const entry of files.values()) if (!entry.deleted && !entry.purged && !(round && entry.conflict) && labelsCount(entry.file.path)) names.push(...noteParts(noteText(entry.file), entry.file.path).labels);
+  return names;
+}
+// What the menus show (deel 5.4): the list with this browser's queue applied, then the labels on notes.
 function allLabels() {
   const labels = new Map();
-  for (const label of localLabels) labels.set(label.toLowerCase(), label);
-  for (const entry of files.values()) if (!entry.deleted && isMarkdown(entry.file.path)) for (const label of noteParts(noteText(entry.file), entry.file.path).labels) labels.set(label.toLowerCase(), label);
+  for (const label of labelState ? visibleLabels(labelState.copy ?? emptyLabels(), labelState.queue, noteLabels()) : noteLabels()) if (!labels.has(label.toLowerCase())) labels.set(label.toLowerCase(), label);
   return [...labels.values()].sort((a, b) => a.localeCompare(b));
 }
 
@@ -1516,7 +1528,7 @@ function renderSelectionBar() {
   })));
   const labelMenu = (anchor) => showMenu(anchor, [
     ...allLabels().map((label) => ({ label, checked: everyHas(label), action: () => setLabel(label, !everyHas(label)) })),
-    { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) return setLabel(label, true); } },
+    { label: 'New label…', action: () => { const label = prompt('Label name')?.trim(); if (label) { void queueLabelChange({ op: 'add', name: label, hard: true }); return setLabel(label, true); } } },
   ]);
   // All chosen notes archived: Unarchive. Otherwise Archive, for the ones not archived yet; the rest stays (R7).
   const allArchived = chosen.every((entry) => entry.file.path.startsWith('notes/Archive/'));
@@ -1606,9 +1618,10 @@ function renderDrawerList(counts) {
 // Returns the name of the label shown, if any.
 function renderLabelList() {
   const counts = new Map();
-  for (const label of localLabels) counts.set(label.toLowerCase(), { label, count: 0 });
+  // The list with this browser's queue first; the labels on notes join below, as in allLabels, reading each note once.
+  if (labelState) for (const label of visibleLabels(labelState.copy ?? emptyLabels(), labelState.queue, [])) counts.set(label.toLowerCase(), { label, count: 0 });
   for (const entry of files.values()) {
-    if (entry.deleted || !isMarkdown(entry.file.path) || entry.file.path.startsWith('notes/Trash/')) continue;
+    if (entry.deleted || entry.purged || !labelsCount(entry.file.path)) continue;
     for (const label of noteParts(noteText(entry.file), entry.file.path).labels) {
       const known = counts.get(label.toLowerCase());
       counts.set(label.toLowerCase(), { label: known?.label || label, count: (known?.count || 0) + Number(!entry.file.path.startsWith('notes/Archive/')) });
@@ -1643,16 +1656,78 @@ function showLabel(key) {
   render();
 }
 
-// A label made in the sidebar stays on this device, encrypted like the cache, until a note has it (as in the plugin).
-const labelsKey = () => `labels:${client.credentials.vaultId}`;
-async function loadLocalLabels() {
-  const prepared = await store('get', labelsKey());
-  const file = prepared && await decryptEnvelope(client.credentials.vaultKey, JSON.parse(prepared.envelope), aad(prepared.id));
-  localLabels = file ? JSON.parse(decoder.decode(base64ToBytes(file.content))) : [];
+// The copy of your cloud's list and the queue of changes made here, sealed in this browser like the cache (deel 5.4), so
+// a label stays after a reload and without the cloud. Always your own cloud's, also while a group is open. A place of its
+// own: `labels:` holds what the sidebar made before, a list of names that an older page still reads.
+const labelListKey = (own) => `label-list:${own.credentials.vaultId}`;
+const oldLabelsKey = (own) => `labels:${own.credentials.vaultId}`;
+const LABELS_FILE = 'local/labels.json';
+async function openLabelRecord(own, prepared) {
+  const file = await decryptEnvelope(own.credentials.vaultKey, JSON.parse(prepared.envelope), `jotdrop:object:v1:${own.credentials.vaultId}:${prepared.id}`);
+  return JSON.parse(decoder.decode(base64ToBytes(file.content)));
 }
-async function saveLocalLabels(next) {
-  await store('put', labelsKey(), await sealFile('local/labels.json', encoder.encode(JSON.stringify(next)), 0));
-  localLabels = next;
+async function sealLabelRecord(own, value) {
+  const id = await objectId(own.credentials.vaultKey, LABELS_FILE);
+  return { id, baseRevision: 0, envelope: JSON.stringify(await encryptEnvelope(own.credentials.vaultKey, { path: LABELS_FILE, content: bytesToBase64(encoder.encode(JSON.stringify(value))), modifiedAt: new Date().toISOString() }, `jotdrop:object:v1:${own.credentials.vaultId}:${id}`)) };
+}
+async function loadLabelState() {
+  labelState = null;
+  if (activeSpace) return;
+  const own = ownClient, opened = generation;
+  const kept = await store('get', labelListKey(own));
+  let state = { copy: null, queue: [] };
+  // A record that does not open never keeps your notes from opening: the list comes back from the cloud at the next sync.
+  try {
+    if (kept) {
+      const value = await openLabelRecord(own, kept);
+      state = { copy: value.copy ?? null, queue: Array.isArray(value.queue) ? value.queue : [] };
+    } else {
+      // The step over (deel 5.7), once: labels made in the sidebar before go into the queue as soft adds, so one that
+      // was deleted elsewhere meanwhile does not come back. The old place stays as it was.
+      const old = await store('get', oldLabelsKey(own));
+      const names = old ? await openLabelRecord(own, old) : [];
+      state = { copy: null, queue: (Array.isArray(names) ? names : []).filter((name) => typeof name === 'string').map((name) => ({ id: crypto.randomUUID(), op: 'add', name, hard: false })) };
+    }
+  } catch { /* an empty list and queue, as above */ }
+  if (opened !== generation || own !== ownClient || activeSpace) return;
+  labelState = state;
+  if (!kept) await saveLabelState();
+}
+// One write at a time, each with what is in memory when it runs, so a later change is never overwritten by an earlier one.
+let labelWrites = Promise.resolve();
+function saveLabelState() {
+  const own = ownClient, opened = generation;
+  labelWrites = labelWrites.then(async () => {
+    if (opened !== generation || own !== ownClient || !labelState) return;
+    const state = labelState;
+    await store('put', labelListKey(own), await sealLabelRecord(own, { migrated: true, copy: state.copy, queue: state.queue }));
+  }).catch(() => {});
+  return labelWrites;
+}
+// A change made here (5.9): { op: 'add', name, hard } | { op: 'remove', name } | { op: 'rename', name, to }.
+function queueLabelChange(change) {
+  if (!labelState) return Promise.resolve();
+  labelState = { ...labelState, queue: [...labelState.queue, { id: crypto.randomUUID(), ...change }] };
+  return saveLabelState();
+}
+// A label that leaves a note stays in the list (R2), as a soft add: one deleted on another device does not come back.
+// Only a label the list does not have yet, so archiving many notes does not fill the queue.
+function keepLabels(names) {
+  if (!labelState || !names.length) return;
+  const listed = new Set(visibleLabels(labelState.copy ?? emptyLabels(), labelState.queue, []).map(labelKey));
+  const added = new Set();
+  for (const name of names) {
+    const key = labelKey(name);
+    if (listed.has(key) || added.has(key)) continue;
+    added.add(key);
+    void queueLabelChange({ op: 'add', name, hard: false });
+  }
+}
+// The labels of a note that no longer has them in Notes or Archive after this change (`text` null: it leaves).
+function labelsLeaving(entry, text = null, path = entry?.file.path) {
+  if (!entry || entry.deleted || !labelsCount(entry.file.path)) return [];
+  const after = text !== null && labelsCount(path) ? noteParts(text, path).labels.map(labelKey) : [];
+  return noteParts(noteText(entry.file), entry.file.path).labels.filter((label) => !after.includes(labelKey(label)));
 }
 
 function renderLabelRows() {
@@ -1680,7 +1755,8 @@ function renderLabelRows() {
   }));
 }
 
-// Like the plugin: rename or delete a label on every note in Notes and Archive; notes always stay.
+// Like the plugin: rename or delete a label on every note in Notes, Archive and the trash folder (R4); notes always stay.
+// Only when every note changed does the list follow; otherwise the label stays, with the notes that still have it (5.5).
 async function editLabel(oldName, newName) {
   $('labels-message').textContent = '';
   try {
@@ -1692,7 +1768,7 @@ async function editLabel(oldName, newName) {
       if (newName === oldName) return;
     }
     if (syncing) await syncing;
-    const targets = [...files.values()].filter((entry) => !entry.deleted && isMarkdown(entry.file.path) && entry.file.path.startsWith('notes/') && !entry.file.path.startsWith('notes/Trash/')
+    const targets = [...files.values()].filter((entry) => !entry.deleted && isMarkdown(entry.file.path) && entry.file.path.startsWith('notes/')
       && noteParts(noteText(entry.file), entry.file.path).labels.some((label) => label.toLowerCase() === key));
     if (newName === null && !confirm(`Delete the label "${oldName}"? It is removed from ${targets.length} ${targets.length === 1 ? 'note' : 'notes'}. The notes stay.`)) return;
     let failed = 0;
@@ -1704,10 +1780,7 @@ async function editLabel(oldName, newName) {
       }
       try { await changeNote(entry, { jotdrop_labels: next.size ? [...next.values()] : null }); } catch { failed++; }
     }
-    if (localLabels.some((label) => label.toLowerCase() === key)) {
-      const kept = localLabels.filter((label) => label.toLowerCase() !== key && label.toLowerCase() !== newName?.toLowerCase());
-      await saveLocalLabels(newName ? [...kept, newName] : kept);
-    }
+    if (!failed) await queueLabelChange(newName === null ? { op: 'remove', name: oldName } : { op: 'rename', name: oldName, to: newName });
     if (labelFilter === key) labelFilter = newName ? newName.toLowerCase() : '';
     render();
     renderLabelRows();
@@ -1757,6 +1830,8 @@ async function queueFile(path, bytes, expectedRevision, modifiedAt = new Date().
   const record = { prepared, local: (await sealFile(path, bytes, 0, modifiedAt)).envelope, deleted: false, queueId: crypto.randomUUID() };
   await store('queue', key, record);
   if (generation !== activeGeneration) return;
+  // Card menu, selection bar, the open note, Ask JotDrop: a label taken off stays in the list (R2). Never in the way of the note.
+  try { if (!activeSpace) keepLabels(labelsLeaving(current, decoder.decode(bytes), path)); } catch {}
   files.set(prepared.id, { id: prepared.id, revision: prepared.baseRevision, deleted: false, pending: true, queuedAt: Date.now(), file: { path, content: bytesToBase64(bytes), modifiedAt } });
   render();
   void sync();
@@ -1781,6 +1856,8 @@ async function deleteEntry(entry, ask = true, confirmFirst = ask) {
   const key = `${pendingPrefix()}${entry.id}`;
   const prior = await store('get', key);
   const { file } = entry, trashed = entry.revision + 1;
+  // The last note with a label goes to the trash: the label stays, with 0 (R2).
+  const leaving = activeSpace ? [] : labelsLeaving(entry);
   let undo;
   if (prior && prior.prepared.baseRevision === 0 && !await store('get', key.replace('pending:', 'upload:'))) {
     await store('delete', key);
@@ -1803,6 +1880,7 @@ async function deleteEntry(entry, ask = true, confirmFirst = ask) {
       return true;
     };
   }
+  try { keepLabels(leaving); } catch {}
   render();
   void sync();
   return undo;
@@ -2135,6 +2213,29 @@ async function mergeWithCloud(activeClient, key, uploadKey, uploading, remote) {
   return true;
 }
 
+// The label round (5.5) never writes a note, and nothing in it stops the sync of notes: the module never throws, and
+// whatever it could not do waits for the next sync. True when what the menus show may have changed.
+async function pullLabelList(activeClient, status, activeGeneration) {
+  if (!labelState) return false;
+  const { copy, outcome } = await pullLabels(activeClient, labelState.copy, status);
+  if (activeGeneration !== generation || !labelState || outcome !== 'updated') return false;
+  labelState = { ...labelState, copy };
+  void saveLabelState();
+  return true;
+}
+async function pushLabelList(activeClient, activeGeneration) {
+  if (!labelState) return false;
+  const { copy, done } = await pushLabels(activeClient, { copy: labelState.copy, queue: labelState.queue, notes: noteLabels(true), now: new Date().toISOString() });
+  if (activeGeneration !== generation || !labelState) return false;
+  // Only what was in this write leaves the queue; a change made meanwhile stays for the next round (5.9). A list read
+  // again after a 409 is newer than the copy and replaces it, as in step 1.
+  const sent = new Set(done), newer = (copy?.revision ?? 0) > (labelState.copy?.revision ?? 0);
+  if (!sent.size && !newer) return false;
+  labelState = { copy: newer ? copy : labelState.copy, queue: labelState.queue.filter((change) => !sent.has(change.id)) };
+  void saveLabelState();
+  return true;
+}
+
 async function performSync(signal) {
   if (!client) return;
   const { credentials, fetcher } = client;
@@ -2144,10 +2245,15 @@ async function performSync(signal) {
   $('sync-status').textContent = 'Syncing encrypted changes...';
   $('sync-status').classList.add('checking');
   // Storage and Plus first, so one slow or failing note does not hide them.
-  const legacy = (await showPlan(activeClient, activeGeneration))?.pieces?.legacy;
+  const status = await showPlan(activeClient, activeGeneration), legacy = status?.pieces?.legacy;
   if (activeGeneration !== generation) return;
   // On hold nothing goes up and nothing comes in; changes that were waiting stay here until it syncs again.
   if (onHold) { $('sync-status').textContent = HOLD_STATUS; return; }
+  // Labels that stay, step 1 (5.5): the list first, so the notes rewritten with it come in below. Your own cloud only;
+  // an older server names no labels, and the list then stays in this browser.
+  const labelsKnown = !activeSpace && Number.isSafeInteger(status?.labels);
+  if (labelsKnown && await pullLabelList(activeClient, status, activeGeneration)) changed = true;
+  if (activeGeneration !== generation) return;
   const keyPrefix = pendingPrefix();
   // A read-only group takes nothing more; what was not sent is copied to your own notes.
   for (const [key, pending] of activeSpace?.frozen ? [] : await store('entries', keyPrefix)) {
@@ -2274,6 +2380,11 @@ async function performSync(signal) {
   if (unreadable) message(`${unreadable} file(s) in this group could not be opened and are left out.`);
   // The merged note goes up right after this sync.
   if (mergedAgain) setTimeout(() => { if (activeGeneration === generation) void sync(); }, 0);
+  // Step 3 (5.5, 5.9), only after a complete and clean sync: nothing waiting, no conflict, nothing merged again, nothing
+  // unreadable, not on hold and not at an earlier moment.
+  if (labelsKnown && !activeSpace && !onHold && !moment && !signal.aborted && !pending.length && !conflicts && !mergedAgain && !unreadable
+    && await pushLabelList(activeClient, activeGeneration)) changed = true;
+  if (activeGeneration !== generation) return;
   $('sync-status').textContent = activeSpace?.frozen ? 'This group is read-only.' : conflicts ? `${conflicts === 1 ? '1 note was' : `${conflicts} notes were`} changed in two places. Both versions are kept: select Resolve now.` : pending.length ? `${pending.length} encrypted change(s) waiting to upload.` : `Cloud copy up to date at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
   if (changed) render();
 }
@@ -3213,7 +3324,7 @@ async function openWorkspace(connected) {
   $('confirm-password').value = '';
   $('unlock-password').value = '';
   await loadLocal();
-  await loadLocalLabels();
+  await loadLabelState();
   await loadAiSettings();
   render();
   // Back from the Stripe payment page.
@@ -3328,7 +3439,7 @@ function lock(notice = '') {
   moving.clear();
   moments.clear();
   closeMoment();
-  localLabels = [];
+  labelState = null;
   labelFilter = '';
   $('labels-dialog').close();
   // The AI key leaves memory with the workspace key; sealed in this browser it waits for the next unlock.
@@ -3761,8 +3872,9 @@ workspaceForm('delete-account-form', async () => {
   for (const [key] of await store('entries', recordPrefix())) await forgetSpace(key.slice(recordPrefix().length));
   // The cloud is gone: forget this browser's connection and its encrypted copies of it.
   for (const prefix of [cachePrefix(), pendingPrefix()]) for (const [key] of await store('entries', prefix)) await store('delete', key);
-  // Also the sealed Ask JotDrop key, the labels made on this device and the duplicate pairs kept: nothing of the deleted cloud stays here.
-  await store('delete', [aiStoreKey(), `labels:${ownClient.credentials.vaultId}`, `dups:${ownClient.credentials.vaultId}`]);
+  // Also the sealed Ask JotDrop key, the label list kept here (and the labels made on this device before it) and the
+  // duplicate pairs kept: nothing of the deleted cloud stays here.
+  await store('delete', [aiStoreKey(), `labels:${ownClient.credentials.vaultId}`, labelListKey(ownClient), `dups:${ownClient.credentials.vaultId}`]);
   await store('delete', 'connection');
   field.value = $('delete-confirm').value = '';
   lock('Your account and cloud were deleted. The notes on your own devices were not touched.');
@@ -4230,7 +4342,8 @@ $('new-drawer-form').addEventListener('submit', async (event) => {
     if (!name || /[\x00-\x1f/]/.test(name)) throw new Error('Type a drawer name, without a slash.');
     const label = drawerLabel(name);
     if (allLabels().some((own) => own.toLowerCase() === label.toLowerCase())) throw new Error('That drawer already exists.');
-    await saveLocalLabels([...localLabels, label]);
+    await queueLabelChange({ op: 'add', name: label, hard: true });
+    void syncAgain();
     showDrawerForm(false);
     await goHome();
     showLabel(label.toLowerCase());
@@ -4243,10 +4356,11 @@ $('new-label-form').addEventListener('submit', async (event) => {
     const name = $('new-label').value.trim();
     if (!name || /[\x00-\x1f]/.test(name)) throw new Error('Type a label name.');
     if (allLabels().some((label) => label.toLowerCase() === name.toLowerCase())) throw new Error('That label already exists.');
-    await saveLocalLabels([...localLabels, name]);
+    await queueLabelChange({ op: 'add', name, hard: true });
     $('new-label').value = '';
     render();
     renderLabelRows();
+    void syncAgain();
   } catch (error) { $('labels-message').textContent = errorText(error); }
 });
 document.addEventListener('keydown', (event) => {
@@ -4442,7 +4556,7 @@ function switchCloud(nextClient, space) {
     releaseMedia(true);
     closeMoment();
     await loadLocal();
-    await loadLocalLabels();
+    await loadLabelState();
     render();
     void sync();
   });
@@ -6317,7 +6431,7 @@ function mergeTrashRow(report) {
 }
 
 // Find duplicates (Ask JotDrop v2, part E): compared on this device, without AI and without sending anything.
-// "Keep both" is remembered on this device, sealed like the local labels, and is never synced.
+// "Keep both" is remembered on this device, sealed like the cache, and is never synced.
 const dupKey = () => `dups:${client.credentials.vaultId}`;
 let dupKept = new Set();
 async function loadDupKept() {

@@ -183,7 +183,9 @@ const same = (a, b) => JSON.stringify(a.labels) === JSON.stringify(b.labels) && 
 
 /**
  * Step 3 of the label round (5.5), only after a complete and clean sync: R6 for `notes`, the queue applied to the copy,
- * and the list written under the copy's number. On a 409 the list is read again and the queue applied again.
+ * and the list written under the copy's number. On a 409 the list is read again and only the queue applied again: R6
+ * runs in the first attempt only, because the list read then is newer than the notes, and a label deleted elsewhere
+ * must not come back from them. R6 waits for the next full sync, which reads that list and the notes after it.
  * Returns { copy, done, outcome }: `done` holds the ids of the queue entries that are now in the server's list (or
  * changed nothing), and only those leave the queue; whatever the user did meanwhile stays. outcome is 'saved',
  * 'unchanged', 'later-version' (a list of a later version is shown, never written) or 'failed' (copy and queue stay
@@ -194,7 +196,7 @@ export async function pushLabels(client, { copy, queue, notes, now }) {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const current = base ?? emptyLabels();
     if (!writable(current)) return { copy: base, done: [], outcome: 'later-version' };
-    const next = applyChanges(current, [...queue, ...fromNotes(current, queue, notes)], now);
+    const next = applyChanges(current, attempt === 0 ? [...queue, ...fromNotes(current, queue, notes)] : queue, now);
     if (same(current, next)) return { copy: base, done: queue.map((change) => change.id), outcome: 'unchanged' };
     try {
       const { vaultKey, vaultId } = client.credentials, revision = current.revision + 1;

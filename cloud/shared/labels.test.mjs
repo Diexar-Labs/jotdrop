@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { encryptEnvelope, generateVaultKey } from './crypto.mjs';
-import { applyChanges, emptyLabels, fromNotes, labelKey, openLabels, sealLabels, validLabel, visibleLabels } from './labels.mjs';
+import { applyChanges, emptyLabels, fromNotes, labelKey, openLabels, pushLabels, sealLabels, validLabel, visibleLabels } from './labels.mjs';
 
 // Labels that stay (Hand-off/ontwerp-labels-blijven-bestaan.md, deel 5.9). The vectors are the truth for every app,
 // Android included, like merge-vectors.json. Test names here never use real labels of real people.
@@ -105,4 +105,48 @@ test('a list of a later version opens for showing its labels, as it is', async (
   // Without labels to show it is no list.
   const empty = JSON.stringify(await encryptEnvelope(vaultKey, { v: 2, revision: 5 }, `jotdrop:labels:v1:${VAULT}`));
   assert.equal(await openLabels(vaultKey, VAULT, empty, 5), null);
+});
+
+/** A server in memory with the list at `list.revision`, as /labels answers; `calls` counts what the device asked. */
+async function serverWith(list) {
+  const vaultKey = generateVaultKey(), server = { revision: list.revision, sealed: await sealLabels(vaultKey, VAULT, list) }, calls = [];
+  const client = {
+    credentials: { vaultKey, vaultId: VAULT },
+    async labels() { calls.push('GET'); return { revision: server.revision, sealed: server.sealed }; },
+    async saveLabels(base, sealed) {
+      calls.push('PUT');
+      if (base !== server.revision) throw Object.assign(new Error('changed'), { status: 409, code: 'labels-changed', currentRevision: server.revision });
+      server.revision += 1;
+      server.sealed = sealed;
+      return { revision: server.revision };
+    },
+  };
+  return { client, calls, stored: () => openLabels(vaultKey, VAULT, server.sealed, server.revision) };
+}
+
+// Design part 5.5: after a 409 only the queue is applied again. The list read then is newer than the
+// device's notes, so R6 waits for the next full sync.
+test('after a 409 only the queue is applied again: a label deleted elsewhere does not come back from older notes', async () => {
+  // Another device deleted Garden (number 2) after this one downloaded its notes, which still carry Garden.
+  const removed = { garden: '2026-12-15T16:00:00.000Z' };
+  const { client, calls, stored } = await serverWith({ v: 1, revision: 2, labels: ['Books'], removed });
+  const copy = { v: 1, revision: 1, labels: ['Books', 'Garden'], removed: {} };
+  const round = await pushLabels(client, { copy, queue: [{ id: 'q1', op: 'add', name: 'Trips', hard: true }], notes: ['Garden'], now: vectors.now });
+  const expected = { v: 1, revision: 3, labels: ['Books', 'Trips'], removed };
+  assert.deepEqual(round, { copy: expected, done: ['q1'], outcome: 'saved' });
+  assert.deepEqual(await stored(), expected);
+  assert.deepEqual(calls, ['PUT', 'GET', 'PUT']);
+});
+
+test('a label only on notes waits for the next sync when the write loses the race', async () => {
+  const newer = { v: 1, revision: 2, labels: ['Books'], removed: {} };
+  const { client, calls, stored } = await serverWith(newer);
+  const round = await pushLabels(client, { copy: { v: 1, revision: 1, labels: [], removed: {} }, queue: [], notes: ['Trips'], now: vectors.now });
+  // The newer list replaces the copy; nothing is written after the 409.
+  assert.deepEqual(round, { copy: newer, done: [], outcome: 'unchanged' });
+  assert.deepEqual(calls, ['PUT', 'GET']);
+  assert.deepEqual(await stored(), newer);
+  // The next round starts from that list, and R6 adds the label then.
+  const next = await pushLabels(client, { copy: round.copy, queue: [], notes: ['Trips'], now: vectors.now });
+  assert.deepEqual(next, { copy: { v: 1, revision: 3, labels: ['Books', 'Trips'], removed: {} }, done: [], outcome: 'saved' });
 });
