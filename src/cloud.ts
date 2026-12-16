@@ -17,7 +17,8 @@ import { splitNote } from "./noteLink";
 import { mailKeyPair, mailToNote, openMailBody, openMailKey, openMailPart } from "../cloud/shared/mail.mjs";
 import * as hold from "./syncHold";
 import type { HoldDevice, SyncPlan } from "./syncHold";
-import { labelKey, pullLabels, pushLabels } from "../cloud/shared/labels.mjs";
+import { labelKey, pullLabels, pushLabels, validLabel } from "../cloud/shared/labels.mjs";
+import { PAPER_DRAWER } from "../cloud/shared/paper.mjs";
 import { type LabelState, labelsInText, listNames, mirrorLabels, startLabels } from "./labelList";
 import { readLabels } from "./metadata";
 
@@ -1086,18 +1087,19 @@ export class CloudController {
    * R6 (5.5): the labels on the own notes in Notes and Archive, without the trash, groups and conflict copies, as the
    * files are on disk. Obsidian's metadata cache can still show a label another device just took off a note the sync
    * wrote; it only picks the notes to read. A name a delete or rename in the queue gives up does not count, also when
-   * that change goes up in a later sync.
+   * that change goes up in a later sync. A note is not read when it has nothing to add: the Paper drawer itself is
+   * never in the list, and a name the list does not take stays on its note.
    */
   private async labelsOnNotes(folder: VaultFolder, labels: LabelState): Promise<string[]> {
     const given = new Set(labels.queue.filter((change) => change.op !== "add").map((change) => labelKey(change.name)));
-    const known = new Set([...listNames(labels).map(labelKey), ...given]);
+    const known = new Set([...listNames(labels).map(labelKey), ...given, labelKey(PAPER_DRAWER)]);
     const { vault, metadataCache } = this.plugin.app;
     const found: string[] = [];
     for (const file of vault.getMarkdownFiles()) {
       const path = folder.cloudPath(file.path);
       if (!path?.startsWith("notes/") || path.startsWith("notes/Trash/") || isSpacePath(path) || isPreserved(file.name)) continue;
       const cached = readLabels(metadataCache.getFileCache(file)?.frontmatter?.jotdrop_labels);
-      if (cached.every((name) => known.has(labelKey(name)))) continue;
+      if (cached.every((name) => known.has(labelKey(name)) || !validLabel(name))) continue;
       const bytes = await folder.get(path).catch(() => null);
       if (bytes) found.push(...labelsInText(new TextDecoder().decode(bytes)));
     }

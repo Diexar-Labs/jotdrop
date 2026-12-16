@@ -356,8 +356,9 @@ export function aiExecutor(plugin: JotDropPlugin, before: Map<string, string>, o
   const writeMeta = async (id: string, patch: Parameters<typeof updateMeta>[2], check?: (file: TFile) => void) => {
     const file = await current(id);
     check?.(file);
-    // A label Ask JotDrop takes off stays in the list (R2).
-    await plugin.labels.keep(await updateMeta(app, file, patch));
+    // A label Ask JotDrop takes off stays in the list (R2); one on a group's note is not yours (R11).
+    const left = await updateMeta(app, file, patch);
+    if (!plugin.cloud?.spaceOf(file.path)) await plugin.labels.keep(left);
     before.set(id, await app.vault.read(file));
     return "Done.";
   };

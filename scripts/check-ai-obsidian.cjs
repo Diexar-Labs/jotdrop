@@ -195,6 +195,12 @@ function fakeVault(TFile, initial) {
   assert.match(files.get("JotDrop/Shopping.md").text, /typed meanwhile\n$/);
   await assert.rejects(exec.set_reminder({ id: "JotDrop/Shared/g1/Group.md", at: "2026-11-12T10:00" }), /personal/);
   assert.doesNotMatch(files.get("JotDrop/Shared/g1/Group.md").text, /reminder/);
+  // A label someone put on a group's note is not yours: taken off there, it does not go into your own list (R11).
+  files.get("JotDrop/Shared/g1/Group.md").text = "---\njotdrop_labels: [\"Camping\"]\n---\n# Group list\n\n- [ ] Tent\n";
+  before.set("JotDrop/Shared/g1/Group.md", files.get("JotDrop/Shared/g1/Group.md").text);
+  assert.equal(await exec.set_labels({ id: "JotDrop/Shared/g1/Group.md", labels: [] }), "Done.");
+  assert.doesNotMatch(files.get("JotDrop/Shared/g1/Group.md").text, /Camping/);
+  assert.equal(plugin.labels.names().includes("Camping"), false, "a group's label stays out of your own list");
   await assert.rejects(exec.append_to_note({ id: "JotDrop/Nope.md", text: "x" }), /gone/);
   assert.equal(await exec.open_note({ id: "JotDrop/Wifi.md" }), "The note opens for the user after this answer.");
   assert.deepEqual(opened, ["JotDrop/Wifi.md"]);

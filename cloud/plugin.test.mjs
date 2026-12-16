@@ -100,6 +100,7 @@ function vault() {
         async createBinary(path, data) { if (files.has(path)) throw new Error('exists'); addParents(path); files.set(path, new Uint8Array(data)); },
         async create(path, content) { if (files.has(path)) throw new Error('exists'); addParents(path); files.set(path, text(content)); return file(path); },
         async read(entry) { return decode(files.get(entry.path)); },
+        async cachedRead(entry) { return decode(files.get(entry.path)); },
         async readBinary(entry) { return files.get(entry.path).slice().buffer; },
         adapter: {
           async exists(path) { return files.has(path) || folders.has(path); },
@@ -1899,10 +1900,10 @@ test('a vault that synced before this version remembers its cloud from the sync 
 // Labels that stay (Hand-off/ontwerp-labels-blijven-bestaan.md, deel 5): Obsidian devices on one cloud, with the real
 // label list of the plugin (src/labelList.ts) and the menu's own rename and delete (src/labelManager.ts).
 const labelNote = (labels, body = 'Text') => `---\njotdrop_labels: ${JSON.stringify(labels)}\n---\n${body}`;
-async function labelCloud(t) {
+async function labelCloud(t, server = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'jotdrop-plugin-test-'));
   const mails = [];
-  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100 });
+  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100, ...server });
   t.after(async () => { globalThis.afterRequest = undefined; await app.close(); await rm(dataDir, { recursive: true, force: true }); });
   const url = `http://127.0.0.1:${app.port}`;
   const pending = await signUp({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
@@ -2091,4 +2092,123 @@ test('labels that stay: an older server, or a list that does not open, never sto
   await a.sync();
   assert.match(a.cloud.status, /Synced\. 1 up/);
   assert.equal(a.names(), 'Kept');
+});
+
+test('labels that stay: a note whose YAML cannot be read stops a delete or rename only when the name is in it', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const a = await device(client, [], { 'Mini Notes/One.md': labelNote(['Work', 'Home']), 'Mini Notes/Broken.md': '---\ntitle: "open\n---\nText' });
+  await a.sync();
+  // As Obsidian 1.15.1 does: processFrontMatter reads the YAML first and throws when it cannot.
+  const manager = a.v.plugin.app.fileManager, real = manager.processFrontMatter.bind(manager);
+  manager.processFrontMatter = async (file, change) => { if (file.path.includes('Broken')) throw new Error('YAMLParseError'); return real(file, change); };
+  // The broken note does not have the labels: delete and rename go through, and the labels do not stay with 0.
+  await a.delete('Work');
+  await a.rename('Home', 'House');
+  await a.sync();
+  assert.equal(a.names(), 'House');
+  assert.doesNotMatch(decode(a.v.files.get('Mini Notes/One.md')), /Work/);
+  // A broken note with the name in it may hold the label: then nothing is queued and the label stays (5.5).
+  a.v.put('Mini Notes/Broken too.md', '---\njotdrop_labels: ["House"]\ntitle: "open\n---\nText');
+  assert.equal((await deleteLabel(a.v.plugin.app, 'house', 'Mini Notes', 'Mini Notes/Archive')).success, false);
+  assert.equal((await renameLabel(a.v.plugin.app, 'House', 'Home', 'Mini Notes', 'Mini Notes/Archive')).success, false);
+  await a.sync();
+  assert.equal(a.names(), 'House');
+});
+
+test('labels that stay: a quiet sync reads no note for the Paper drawer or a name the list does not take, and a thrown-away paper queues nothing', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const notes = { 'Mini Notes/Plain.md': labelNote(['Work']), 'Mini Notes/Long.md': labelNote(['x'.repeat(201)]) };
+  for (let i = 0; i < 5; i++) notes[`Mini Notes/Paper ${i}.md`] = labelNote(['Paper drawer']);
+  const a = await device(client, [], notes);
+  await a.sync();
+  assert.equal(a.names(), 'Work');
+  // The drawer itself is built in and never in the list; a name over 200 characters stays on its note only.
+  const adapter = a.v.plugin.app.vault.adapter, read = adapter.readBinary.bind(adapter), seen = [];
+  adapter.readBinary = async (path) => { seen.push(path); return read(path); };
+  await a.sync();
+  assert.deepEqual(seen, []);
+  // A paper thrown away keeps its drawer: nothing waits in the queue for it.
+  await a.labels.keep(['Paper drawer']);
+  assert.deepEqual(a.cloud.labelState().queue, []);
+});
+
+const GROUP = '11111111-1111-4111-8111-111111111111';
+test('labels that stay: R6 counts the own notes in Notes and Archive, not the trash, a group or a conflict copy', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const a = await device(client, [], {
+    'Mini Notes/One.md': labelNote(['Own']),
+    'Mini Notes/Archive/Old.md': labelNote(['Archived']),
+    'Mini Notes/Trash/Gone.md': labelNote(['In trash']),
+    [`Mini Notes/Shared/${GROUP}/Theirs.md`]: labelNote(['In group']),
+    'Mini Notes/One.cloud-conflict-r3.md': labelNote(['In copy']),
+  });
+  await a.sync();
+  assert.equal(a.names(), 'Own|Archived');
+});
+
+test('labels that stay: a name a waiting delete gives up does not count in R6, also on a note that came in from an older app', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  // "Work" is only on a note in the trash here: the label menu shows it, the list does not have it.
+  const a = await device(client, [], { 'Mini Notes/One.md': labelNote(['Own']), 'Mini Notes/Trash/Gone.md': labelNote(['Work']) });
+  await a.sync();
+  assert.equal(a.names(), 'Own');
+  // B is an app from before the label list (no `labels` in its status): it puts "Work" on a note, only the note goes up.
+  const b = await second();
+  const status = b.cloud.connection.status.bind(b.cloud.connection);
+  b.cloud.connection.status = async () => { const answer = await status(); delete answer.labels; return answer; };
+  b.v.put('Mini Notes/Two.md', labelNote(['Work', 'Home']));
+  await b.sync();
+  // A deletes "Work" while its sync runs: the delete waits for the next sync (5.5), and B's note comes in in this one.
+  globalThis.afterRequest = async (requested) => { if (requested.includes('/changes')) { globalThis.afterRequest = undefined; await a.delete('Work'); } };
+  await a.sync();
+  assert.equal(globalThis.afterRequest, undefined);
+  assert.match(decode(a.v.files.get('Mini Notes/Two.md')), /Work/);
+  // The list on the server never gets the name the delete gives up; the label next to it does.
+  assert.deepEqual(a.cloud.labelState().copy.labels, ['Own', 'Home']);
+});
+
+// While the label round is held, a label made here waits in the queue and the list on the server does not move.
+async function heldRound(a, client) {
+  const revision = (await client.status()).labels;
+  await a.labels.change([{ op: 'add', name: 'Waits', hard: true }]);
+  await a.sync();
+  assert.equal((await client.status()).labels, revision);
+  assert.deepEqual(a.cloud.labelState().queue.map((change) => change.name), ['Waits']);
+  return revision;
+}
+
+test('labels that stay: a note too large for the plan holds the label round until it is gone', async (t) => {
+  const { client, device } = await labelCloud(t, { maxFileBytes: 6 * 1024 * 1024 });
+  const a = await device(client, [], { 'Mini Notes/One.md': labelNote(['Work']) });
+  await a.sync();
+  a.v.put('Mini Notes/Big.md', labelNote(['Big'], 'x'.repeat(7 * 1024 * 1024)));
+  const revision = await heldRound(a, client);
+  assert.match(a.cloud.status, /larger than 6 MB/);
+  a.v.files.delete('Mini Notes/Big.md');
+  await a.sync();
+  assert.deepEqual(a.cloud.labelState().queue, []);
+  assert.ok((await client.status()).labels > revision);
+  assert.equal(a.names(), 'Work|Waits');
+});
+
+test('labels that stay: an open question about notes missing on this device holds the label round', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const files = noteFiles(20);
+  const a = await device(client, [], Object.fromEntries(files.map((path) => [path, labelNote(['Work'], `Text of ${path}`)])));
+  await a.sync();
+  for (const path of files) a.v.files.delete(path);
+  await heldRound(a, client);
+  assert.match(a.cloud.status, /20 notes are missing on this device/);
+});
+
+test('labels that stay: an open question about notes deleted in the cloud holds the label round', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const files = noteFiles(20);
+  // Each note its own text: a deleted note whose text is still in the cloud counts as moved, and asks nothing.
+  const a = await device(client, [], Object.fromEntries(files.map((path) => [path, labelNote(['Work'], `Text of ${path}`)])));
+  await a.sync();
+  const web = await CloudClient.claim({ pairingCode: (await client.makePairing('Website')).pairingCode });
+  await dropInCloud(web, files.slice(0, 15));
+  await heldRound(a, client);
+  assert.match(a.cloud.status, /15 notes were deleted in your cloud/);
 });

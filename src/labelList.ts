@@ -6,6 +6,7 @@
 // keeps the same labels.
 import { getFrontMatterInfo, parseYaml } from "obsidian";
 import { type LabelList, applyChanges, emptyLabels, labelKey, visibleLabels } from "../cloud/shared/labels.mjs";
+import { PAPER_DRAWER } from "../cloud/shared/paper.mjs";
 import { readLabels } from "./metadata";
 
 /** One change of the list, with an id: a sync takes out of the queue only the changes it sent. */
@@ -67,13 +68,14 @@ export class Labels {
   }
 
   /**
-   * R2: labels that left a note stay. A soft add (5.4), only for a name the list does not have. It never stops what
-   * the person did (trashing, moving, unticking): a label that cannot be kept now comes back from its notes or not at all.
+   * R2: labels that left a note stay. A soft add (5.4), only for a name the list does not have; the Paper drawer itself
+   * is built in. It never stops what the person did (trashing, moving, unticking): a label that cannot be kept now comes
+   * back from its notes or not at all.
    */
   async keep(left: string[]): Promise<void> {
     try {
       await this.host.cloud?.whenReady();
-      const known = new Set(this.names().map(labelKey));
+      const known = new Set([...this.names().map(labelKey), labelKey(PAPER_DRAWER)]);
       await this.change(readLabels(left).filter((name) => !known.has(labelKey(name))).map((name) => ({ op: "add" as const, name, hard: false })));
     } catch { /* Best effort. */ }
   }

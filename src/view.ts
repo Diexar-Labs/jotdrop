@@ -3204,8 +3204,8 @@ export class JotDropView extends ItemView {
     while (this.app.vault.getAbstractFileByPath(target)) {
       target = normalizePath(`${folder}/${file.basename} (${suffix++}).${file.extension}`);
     }
-    // To the trash: its labels stay in the list (R2).
-    if (folder === this.trashFolder()) await this.plugin.labels.keep(readMeta(this.app, file).labels);
+    // To the trash: its labels stay in the list (R2); those of a group's note are not yours (R11).
+    if (folder === this.trashFolder() && !this.plugin.cloud?.spaceOf(file.path)) await this.plugin.labels.keep(readMeta(this.app, file).labels);
     await this.app.fileManager.renameFile(file, target);
   }
 

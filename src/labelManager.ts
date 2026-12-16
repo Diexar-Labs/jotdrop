@@ -120,7 +120,7 @@ export async function renameLabel(
       });
       if (changed) updated++;
     } catch {
-      failed++;
+      if (await mayHold(app, file, oldName)) failed++;
     }
   }
 
@@ -160,7 +160,7 @@ export async function deleteLabel(
       });
       if (changed) removed++;
     } catch {
-      failed++;
+      if (await mayHold(app, file, name)) failed++;
     }
   }
 
@@ -201,6 +201,18 @@ export async function removeLabel(app: App, file: TFile, labelName: string): Pro
     else delete fm.jotdrop_labels;
   });
   return left;
+}
+
+/**
+ * A note whose frontmatter could not be changed (often YAML that Obsidian cannot read) stops a rename or delete only
+ * when the name is in its text: any other note does not hold the label, and the label must not stay with 0 because of it.
+ */
+async function mayHold(app: App, file: TFile, name: string): Promise<boolean> {
+  try {
+    return (await app.vault.cachedRead(file)).toLowerCase().includes(name.trim().toLowerCase());
+  } catch {
+    return true;
+  }
 }
 
 function isUnder(filePath: string, folderPath: string): boolean {
