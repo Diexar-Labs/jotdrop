@@ -78,7 +78,8 @@ function fakeVault(TFile, initial) {
         export { openKey, sealKey } from "./cloud/shared/ai/keysync.mjs";
         export { runAssistant } from "./cloud/shared/ai/assistant.mjs";
         export { createProvider } from "./cloud/shared/ai/providers.mjs";
-        export { TFile } from "obsidian";`,
+        export { TFile } from "obsidian";
+        export { Labels } from "./src/labelList.ts";`,
       resolveDir: ROOT,
     },
     bundle: true, platform: "node", format: "cjs", write: false,
@@ -94,7 +95,7 @@ function fakeVault(TFile, initial) {
   const loaded = { exports: {} };
   new Function("module", "exports", "require", result.outputFiles[0].text)(loaded, loaded.exports, require);
   const { sharedKey, readSharedKey, keyLabel, AiKeyCloud, KEY_REMOVED, KEY_REPLACED, KeyRefused, follows, keyAction, keyOffered, ownLook, openKey, sealKey } = loaded.exports;
-  const { findDuplicates, pairKey, weekDigest, digestRequest, mergeRequest, DuplicatesKept, AI_PROVIDER_IDS, AiSettingsStore, FILE_ACTIONS, aiExecutor, aiFileKinds, aiFileNames, aiLabels, aiSettings, aiTitle, applyReceipt, collectAiFiles, collectAiNotes, createProvider, draftAnswer, readAiPart, runAssistant, TFile } = loaded.exports;
+  const { findDuplicates, pairKey, weekDigest, digestRequest, mergeRequest, DuplicatesKept, AI_PROVIDER_IDS, AiSettingsStore, FILE_ACTIONS, aiExecutor, aiFileKinds, aiFileNames, aiLabels, aiSettings, aiTitle, applyReceipt, collectAiFiles, collectAiNotes, createProvider, draftAnswer, readAiPart, runAssistant, TFile, Labels } = loaded.exports;
 
   // Settings: only known fields, a key only where one is used, an address only for an own address.
   assert.deepEqual([...AI_PROVIDER_IDS], ["ollama", "anthropic", "openai", "gemini", "openrouter", "custom"]);
@@ -142,8 +143,13 @@ function fakeVault(TFile, initial) {
     app,
     settings: { notesFolder: "JotDrop", archiveFolder: "JotDrop/Archive", localLabels: ["Work", "home"] },
     excalidraw: { isDrawingFile: (f) => /\.excalidraw\.md$/.test(f.path) },
-    cloud: { spaceOf: (p) => (p.startsWith("JotDrop/Shared/") ? { id: "g1" } : undefined), listLinksOf: (p) => (p === "JotDrop/Linked.md" ? [{ id: "l1" }] : []) },
+    cloud: { spaceOf: (p) => (p.startsWith("JotDrop/Shared/") ? { id: "g1" } : undefined), listLinksOf: (p) => (p === "JotDrop/Linked.md" ? [{ id: "l1" }] : []),
+      // Not signed in to JotDrop Cloud: no label list of a cloud.
+      whenReady: async () => {}, labelState: () => null, saveLabelState: async () => {} },
+    async saveSettings() {},
   };
+  // The label list without JotDrop Cloud: settings.localLabels.
+  plugin.labels = new Labels(plugin);
   const { notes, texts } = await collectAiNotes(plugin);
   assert.deepEqual(notes.map((n) => n.id).sort(), ["JotDrop/Archive/Old.md", "JotDrop/Injection.md", "JotDrop/Linked.md", "JotDrop/Shared/g1/Group.md", "JotDrop/Shopping.md", "JotDrop/Wifi.md"]);
   const byId = Object.fromEntries(notes.map((n) => [n.id, n]));

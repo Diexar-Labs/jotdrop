@@ -17,6 +17,9 @@ import { splitNote } from "./noteLink";
 import { mailKeyPair, mailToNote, openMailBody, openMailKey, openMailPart } from "../cloud/shared/mail.mjs";
 import * as hold from "./syncHold";
 import type { HoldDevice, SyncPlan } from "./syncHold";
+import { labelKey, pullLabels, pushLabels } from "../cloud/shared/labels.mjs";
+import { type LabelState, labelsInText, listNames, mirrorLabels, startLabels } from "./labelList";
+import { readLabels } from "./metadata";
 
 export const DEFAULT_CLOUD_SERVER = "https://app.jotdrop.net";
 const PROVIDER_NAMES: Record<string, string> = { google: "Google", github: "GitHub" };
@@ -71,6 +74,8 @@ type SyncState = {
   /** plan.sync as the cloud last said it (null: everything syncs), and when a device on hold last asked. */
   hold?: SyncPlan | null;
   holdCheckedAt?: number;
+  /** The label list of this cloud as this device has it (labels that stay, design 5.4); there from the first label round. */
+  labels?: LabelState;
 };
 /** The status of a device on hold: in the settings, and in the vault's state for the next start. */
 export const HOLD_STATUS = "Sync is on hold on this device. Changes you make here stay on this device and go up once it syncs again.";
@@ -718,6 +723,20 @@ export class CloudController {
     this.request(0, true);
   }
 
+  whenReady(): Promise<void> { return this.ready; }
+
+  /**
+   * The label list of this vault's cloud (design 5.4), kept with the sync state: per device and per cloud, through
+   * sync off and on. The first time, the labels made on this device go in softly (5.7). Null without a cloud state:
+   * then settings.localLabels is the list.
+   */
+  labelState(): LabelState | null {
+    if (!this.state) return null;
+    return this.state.labels ??= startLabels(this.plugin.settings.localLabels ?? []);
+  }
+
+  async saveLabelState(): Promise<void> { if (this.state) await this.store.put("state", this.state); }
+
   beginEdit(path: string): void { this.editing.add(path); }
   endEdit(path: string): void { this.editing.delete(path); this.request(); }
 
@@ -840,6 +859,9 @@ export class CloudController {
     const state = this.state!;
     // On hold nothing goes to the cloud between checks: not the minute timer, not an edit, not a focus within 30 minutes.
     if (hold.onHold(state.hold) && !hold.mayAsk(check, true, state.holdCheckedAt ?? 0, Date.now())) return;
+    // Only label changes made before this sync go up in it: the notes they changed were written before this sync read
+    // them (5.5). A label deleted while the sync runs waits for the next one, with its notes.
+    const labels = this.labelState()!, labelsAsked = new Set(labels.queue.map((change) => change.id));
     const abort = this.abort = new AbortController();
     const active = () => { abort.signal.throwIfAborted(); if (this.generation !== generation) throw new Error("Cloud sync stopped. Your notes were kept."); };
     const save = () => this.store.put("state", state);
@@ -872,6 +894,16 @@ export class CloudController {
         redraw = false;
         return;
       }
+      // The label list first (5.5 step 1): read when the cloud names another number than the copy's. Never throws.
+      const shown = listNames(labels).join("\n");
+      const pulled = await pullLabels(client, labels.copy, cloudStatus);
+      if (pulled.copy !== labels.copy) {
+        labels.copy = pulled.copy;
+        await save();
+        await mirrorLabels(this.plugin, listNames(labels));
+      }
+      // A label made or deleted elsewhere changes no note here; the label row on the board shows it after a redraw.
+      const labelsMoved = listNames(labels).join("\n") !== shown;
       if (state.upload) {
         // An upload cut off by a restart: finish it, or keep it as a copy when the cloud moved on.
         const prepared = state.upload;
@@ -955,7 +987,7 @@ export class CloudController {
         await client.convertLegacy({ signal: abort.signal, onProgress: ({ done, total }: { done: number, total: number }) => { active(); shrinking(done, total); } });
       }
       state.lastSynced = new Date().toISOString();
-      redraw = report.downloaded > 0 || report.deleted > 0 || report.conflicts !== conflictsBefore || convertedMail.wrote;
+      redraw = report.downloaded > 0 || report.deleted > 0 || report.conflicts !== conflictsBefore || convertedMail.wrote || labelsMoved;
       // A sealed mail item leaves the server only when every file of it is confirmed in the cloud.
       for (const item of convertedMail.items) {
         if (item.paths.every((path) => { const tracked = state.tracked[path]; return tracked && !tracked.deleted && tracked.revision > 0; })) {
@@ -977,6 +1009,13 @@ export class CloudController {
         : `Synced. ${report.uploaded} up, ${report.downloaded} down, ${report.deleted} removed.`) + (waiting ? ` ${waiting.status}` : "") + (leaving ? ` ${leaving.status}` : "") + big;
       await save();
       this.status = state.message;
+      // The label list last (5.5 step 3), only after a complete and clean sync of the own notes: every note here is
+      // as in the cloud. A note open in the editor that the sync could not write counts as a conflict.
+      // An older server has no list (no `labels` in its status): then the list stays on this device, as without cloud.
+      if (Number.isSafeInteger(cloudStatus.labels) && !report.conflicts && !report.missing.length && !report.removed.length && !report.skipped.some((path: string) => path.startsWith("notes/"))) {
+        // Labels another device made can come in here too, when this device's write met a newer list.
+        if (await this.pushLabelList(client, folder, labels, labelsAsked, active)) redraw = true;
+      }
       if (report.conflicts) this.conflictNotice(report.conflicts);
       if (await this.checkListLinks(client, folder, state, active)) redraw = true;
       // The own vault is done; a group that fails says so itself and never stops this.
@@ -1018,6 +1057,51 @@ export class CloudController {
       this.changed();
       if (redraw) this.plugin.refreshViews();
     }
+  }
+
+  /**
+   * Step 3 of the label round (5.5): R6 for the own notes, then the changes in `asked` into the cloud's list. Only
+   * the changes that are in it leave the queue; what the person did meanwhile stays. Never throws: a label round
+   * that fails leaves the copy and the queue for the next sync, and the sync of notes goes on (5.9).
+   */
+  private async pushLabelList(client: CloudClient, folder: VaultFolder, labels: LabelState, asked: Set<string>, active: () => void): Promise<boolean> {
+    const before = listNames(labels).join("\n");
+    try {
+      const notes = await this.labelsOnNotes(folder, labels);
+      active();
+      const pushed = await pushLabels(client, { copy: labels.copy, queue: labels.queue.filter((change) => asked.has(change.id)), notes, now: new Date().toISOString() });
+      // Kept at once, also when the sync was stopped meanwhile: the server has this list, and a change sent twice
+      // could bring back a label deleted elsewhere in between. Saved with the state as it is now (sync may be off).
+      const done = new Set(pushed.done);
+      if (!done.size && pushed.copy === labels.copy) return false;
+      labels.copy = pushed.copy;
+      labels.queue = labels.queue.filter((change) => !done.has(change.id));
+      await this.saveLabelState();
+      await mirrorLabels(this.plugin, listNames(labels));
+    } catch { /* The copy and the queue wait for the next sync. */ }
+    return listNames(labels).join("\n") !== before;
+  }
+
+  /**
+   * R6 (5.5): the labels on the own notes in Notes and Archive, without the trash, groups and conflict copies, as the
+   * files are on disk. Obsidian's metadata cache can still show a label another device just took off a note the sync
+   * wrote; it only picks the notes to read. A name a delete or rename in the queue gives up does not count, also when
+   * that change goes up in a later sync.
+   */
+  private async labelsOnNotes(folder: VaultFolder, labels: LabelState): Promise<string[]> {
+    const given = new Set(labels.queue.filter((change) => change.op !== "add").map((change) => labelKey(change.name)));
+    const known = new Set([...listNames(labels).map(labelKey), ...given]);
+    const { vault, metadataCache } = this.plugin.app;
+    const found: string[] = [];
+    for (const file of vault.getMarkdownFiles()) {
+      const path = folder.cloudPath(file.path);
+      if (!path?.startsWith("notes/") || path.startsWith("notes/Trash/") || isSpacePath(path) || isPreserved(file.name)) continue;
+      const cached = readLabels(metadataCache.getFileCache(file)?.frontmatter?.jotdrop_labels);
+      if (cached.every((name) => known.has(labelKey(name)))) continue;
+      const bytes = await folder.get(path).catch(() => null);
+      if (bytes) found.push(...labelsInText(new TextDecoder().decode(bytes)));
+    }
+    return found.filter((name) => !given.has(labelKey(name)));
   }
 
   /**
@@ -1330,10 +1414,14 @@ export class CloudController {
     let target_path = `${folder.notes}/${file.name}`;
     for (let copy = 2; await adapter.exists(target_path); copy++) target_path = `${folder.notes}/${file.basename} ${copy}.md`;
     const created = await app.vault.create(target_path, text);
+    let left: string[] = [];
     await app.fileManager.processFrontMatter(created, (fm: Record<string, unknown>) => {
+      left = readLabels(fm.jotdrop_labels);
       for (const field of ["pinned", "jotdrop_labels", "order", "reminder", "reminder_repeat", "reminder_until", "reminder_limit", "reminder_done"]) delete fm[field];
     });
     await app.fileManager.trashFile(file);
+    // Its labels stay in your own list (R2).
+    await this.plugin.labels.keep(left);
     this.request(0);
   }
 

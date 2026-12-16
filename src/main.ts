@@ -7,6 +7,7 @@ import { PreviewRescue } from "./previewRescue";
 import { ReminderScheduler } from "./reminderScheduler";
 import { ClipServer } from "./clipServer";
 import { CloudController } from "./cloud";
+import { Labels } from "./labelList";
 import { identifyClient } from "../cloud/shared/client.mjs";
 import { MAX_CHUNKED_BYTES } from "../cloud/shared/crypto.mjs";
 import { fetchOg, safeMarkdownLink } from "./ogfetch";
@@ -47,6 +48,8 @@ export default class JotDropPlugin extends Plugin {
   private reminderScheduler!: ReminderScheduler;
   private clipServer!: ClipServer;
   cloud!: CloudController;
+  /** The labels of this vault, also without notes (labels that stay): with JotDrop Cloud the same on every device. */
+  labels!: Labels;
   excalidraw!: ExcalidrawPreviews;
   /** Ask JotDrop's settings and key, on this device only (never in data.json). */
   aiStore!: AiSettingsStore;
@@ -58,6 +61,7 @@ export default class JotDropPlugin extends Plugin {
     identifyClient("obsidian", this.manifest.version);
     this.cloud = new CloudController(this);
     this.cloud.register();
+    this.labels = new Labels(this);
     this.excalidraw = new ExcalidrawPreviews(this.app);
     this.aiStore = new AiSettingsStore(this.app);
     this.aiKeys = new AiKeyCloud(this.aiStore, () => this.cloud.connection, () => this.cloud.onHold);

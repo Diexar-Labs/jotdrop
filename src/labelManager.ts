@@ -187,16 +187,20 @@ export async function assignLabel(app: App, file: TFile, labelName: string): Pro
 /**
  * Removes a label from a note via processFrontMatter, reading the live
  * frontmatter so concurrent modifications are preserved. Case-insensitive.
+ * Returns the labels the write took off the note: they stay in the label list (R2).
  */
-export async function removeLabel(app: App, file: TFile, labelName: string): Promise<void> {
+export async function removeLabel(app: App, file: TFile, labelName: string): Promise<string[]> {
   if (!isValidLabelName(labelName)) throw new Error(t("label_placeholder"));
+  let left: string[] = [];
   await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
     const current = readLabels(fm.jotdrop_labels);
     if (!current.some((label) => labelsMatch(label, labelName))) return;
+    left = current.filter((label) => labelsMatch(label, labelName));
     const next = current.filter((label) => !labelsMatch(label, labelName));
     if (next.length) fm.jotdrop_labels = next;
     else delete fm.jotdrop_labels;
   });
+  return left;
 }
 
 function isUnder(filePath: string, folderPath: string): boolean {

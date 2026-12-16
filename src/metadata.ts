@@ -176,12 +176,14 @@ export function readMeta(app: App, file: TFile): NoteMeta {
 
 /**
  * Updates metadata in a note via processFrontMatter (read-modify-write safe).
+ * Returns the labels the write took off the note, read from the note itself: they stay in the label list (R2).
  */
 export async function updateMeta(
   app: App,
   file: TFile,
   patch: Partial<NoteMeta>,
-): Promise<void> {
+): Promise<string[]> {
+  let left: string[] = [];
   await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
     // An edited schedule starts over; advancement supplies reminderDone explicitly.
     if (patch.reminderDone === undefined && (
@@ -207,6 +209,8 @@ export async function updateMeta(
     }
     if (patch.labels !== undefined) {
       const cleaned = readLabels(patch.labels);
+      const kept = new Set(cleaned.map((label) => label.toLowerCase()));
+      left = readLabels(fm.jotdrop_labels).filter((label) => !kept.has(label.toLowerCase()));
       if (cleaned.length === 0) delete fm.jotdrop_labels;
       else fm.jotdrop_labels = cleaned;
     }
@@ -249,6 +253,7 @@ export async function updateMeta(
       else delete fm.expires;
     }
   });
+  return left;
 }
 
 /**

@@ -23,24 +23,30 @@ export class TFile { static [Symbol.hasInstance](value) { return value?.isTestFi
 export const Platform = { isWin: true };
 export const normalizePath = (p) => p.replace(/\\\\/g, '/').replace(/\\/+/g, '/');
 export const getLanguage = () => 'en';
+export const getFrontMatterInfo = (content) => { const match = /^---\\n([\\s\\S]*?)\\n---\\n/.exec(content); return { exists: !!match, frontmatter: match ? match[1] : '' }; };
+export const parseYaml = (text) => globalThis.readFields(text);
 export async function requestUrl({ url, method, headers, body }) {
   const response = await fetch(url, { method, headers, body });
   const arrayBuffer = await response.arrayBuffer();
   await globalThis.afterRequest?.(url);
   return { status: response.status, headers: Object.fromEntries(response.headers), arrayBuffer };
 }`;
-const bundle = await build({ entryPoints: [join(root, 'src/cloud.ts')], bundle: true, platform: 'node', format: 'cjs', write: false, plugins: [{ name: 'mock-obsidian', setup(builder) {
+const bundle = await build({ stdin: { contents: 'export * from "./src/cloud.ts"; export { Labels } from "./src/labelList.ts"; export { deleteLabel, removeLabel, renameLabel } from "./src/labelManager.ts";', resolveDir: root, loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false, plugins: [{ name: 'mock-obsidian', setup(builder) {
   builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
   builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: obsidian }));
 } }] });
 const loaded = new Module(join(root, 'cloud/plugin-test-bundle.cjs'));
 loaded.filename = join(root, 'cloud/plugin-test-bundle.cjs');
 loaded._compile(bundle.outputFiles[0].text, loaded.filename);
-const { CloudController, HOLD_STATUS, spareCopies } = loaded.exports;
+const { CloudController, HOLD_STATUS, spareCopies, Labels, deleteLabel, removeLabel, renameLabel } = loaded.exports;
 globalThis.window ??= globalThis;
 
 const text = (value) => new TextEncoder().encode(value);
 const decode = (value) => new TextDecoder().decode(value);
+// Frontmatter in these tests: one "key: value" per line, a value that is JSON (a list of labels) read as such.
+const readValue = (value) => { try { return JSON.parse(value); } catch { return value; } };
+globalThis.readFields = (block) => Object.fromEntries(block.split('\n').filter((line) => line.includes(':')).map((line) => [line.slice(0, line.indexOf(':')), readValue(line.slice(line.indexOf(':') + 2))]));
+const frontmatterOf = (content) => { const match = /^---\n([\s\S]*?)\n---\n/.exec(content); return match ? globalThis.readFields(match[1]) : {}; };
 
 // A vault in memory with the parts of Obsidian's API the cloud uses.
 function vault() {
@@ -56,8 +62,13 @@ function vault() {
     return { type: 'file', size: bytes.length, mtime: times.get(bytes) };
   };
   const file = (path) => (files.has(path) ? { path, name: path.split('/').pop(), basename: path.split('/').pop().replace(/\.[^.]*$/, ''), extension: path.split('.').pop(), isTestFile: true, stat: stat(path) } : null);
+  // Obsidian's metadata cache, which can lag behind a file: a test puts the frontmatter it still shows in `stale`.
+  const stale = new Map();
   const plugin = {
-    settings: { notesFolder: 'Mini Notes', archiveFolder: 'Mini Notes/Archive', cloudServer: '' },
+    settings: { notesFolder: 'Mini Notes', archiveFolder: 'Mini Notes/Archive', cloudServer: '', localLabels: [] },
+    async saveSettings() {},
+    // The label list of the vault (src/labelList.ts); a test that is about labels puts in the real one.
+    labels: { async keep() {} },
     resolveAssetsFolder: () => 'Mini Notes/.attachments',
     // The once-a-day check of the shared AI key (Ask JotDrop): nothing to say in these tests.
     aiKeys: { async daily() { return null; } },
@@ -72,17 +83,18 @@ function vault() {
         // Enough of Obsidian's frontmatter handling for the fields a shared note leaves behind.
         async processFrontMatter(entry, change) {
           const content = decode(files.get(entry.path)), match = /^---\n([\s\S]*?)\n---\n/.exec(content);
-          const fields = Object.fromEntries((match?.[1].split('\n') ?? []).map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]));
+          const fields = match ? globalThis.readFields(match[1]) : {};
           change(fields);
-          const lines = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
+          const lines = Object.entries(fields).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
           files.set(entry.path, text(`${lines.length ? `---\n${lines.join('\n')}\n---\n` : ''}${match ? content.slice(match[0].length) : content}`));
         },
       },
-      metadataCache: { getFirstLinkpathDest(link) { const path = [...files.keys()].find((entry) => entry.split('/').pop() === link); return path ? { path, name: link, extension: link.split('.').pop(), isTestFile: true } : null; } },
+      metadataCache: { getFileCache(entry) { return files.has(entry.path) ? { frontmatter: stale.get(entry.path) ?? frontmatterOf(decode(files.get(entry.path))) } : null; }, getFirstLinkpathDest(link) { const path = [...files.keys()].find((entry) => entry.split('/').pop() === link); return path ? { path, name: link, extension: link.split('.').pop(), isTestFile: true } : null; } },
       vault: {
         getName: () => 'Test',
         on() {},
         getAbstractFileByPath: file,
+        getMarkdownFiles: () => [...files.keys()].filter((path) => path.endsWith('.md')).map(file),
         async process(entry, change) { files.set(entry.path, text(change(decode(files.get(entry.path))))); },
         async modifyBinary(entry, data) { files.set(entry.path, new Uint8Array(data)); },
         async createBinary(path, data) { if (files.has(path)) throw new Error('exists'); addParents(path); files.set(path, new Uint8Array(data)); },
@@ -111,7 +123,7 @@ function vault() {
   };
   const memory = new Map();
   const store = { get: async (key) => structuredClone(memory.get(key)), put: async (key, value) => { memory.set(key, structuredClone(value)); }, delete: async (key) => { memory.delete(key); } };
-  return { plugin, files, folders, trashed, store, put: (path, value) => { addParents(path); files.set(path, typeof value === 'string' ? text(value) : value); } };
+  return { plugin, files, folders, trashed, store, stale, put: (path, value) => { addParents(path); files.set(path, typeof value === 'string' ? text(value) : value); } };
 }
 
 test('the plugin signs in with an account, syncs the real JotDrop folders both ways and refuses a second sync system', async (t) => {
@@ -1882,4 +1894,201 @@ test('a vault that synced before this version remembers its cloud from the sync 
   assert.deepEqual(await updated.otherCloud(), { restartedAt });
   await assert.rejects(updated.setEnabled(true), /belong to another cloud/);
   assert.deepEqual(await inCloud(theirs.client), []);
+});
+
+// Labels that stay (Hand-off/ontwerp-labels-blijven-bestaan.md, deel 5): Obsidian devices on one cloud, with the real
+// label list of the plugin (src/labelList.ts) and the menu's own rename and delete (src/labelManager.ts).
+const labelNote = (labels, body = 'Text') => `---\njotdrop_labels: ${JSON.stringify(labels)}\n---\n${body}`;
+async function labelCloud(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'jotdrop-plugin-test-'));
+  const mails = [];
+  const app = await createCloudServer({ dataDir, signupTrial: 0, enrollmentToken: randomToken(), mailer: async (mail) => { mails.push(mail); }, serverKey: randomToken(), freeDeviceLimit: 100 });
+  t.after(async () => { globalThis.afterRequest = undefined; await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${app.port}`;
+  const pending = await signUp({ url, email: 'eric@example.com', password: 'correct horse battery', deviceName: 'Obsidian on Windows' });
+  const { client } = await confirmSignup(pending, mails.find((mail) => mail.kind === 'verify').code);
+  // A device: its own vault, signed in to the cloud, sync on. `local`: the labels made on it before (settings.localLabels).
+  const device = async (signedIn, local = [], notes = {}) => {
+    const v = vault();
+    v.plugin.settings.localLabels = local;
+    for (const [path, value] of Object.entries(notes)) v.put(path, value);
+    const cloud = new CloudController(v.plugin, v.store);
+    cloud.request = () => {};
+    v.plugin.cloud = cloud;
+    v.plugin.labels = new Labels(v.plugin);
+    await cloud.finishSignIn(signedIn, 'eric@example.com');
+    await cloud.setEnabled(true);
+    const fileOf = (path) => v.plugin.app.vault.getAbstractFileByPath(path);
+    return {
+      v, cloud, labels: v.plugin.labels, sync: () => cloud.syncNow(), fileOf,
+      names: () => v.plugin.labels.names().join('|'),
+      // "Delete label" and "Rename label" in the label menu (src/view.ts): first the notes, then the list.
+      delete: async (name) => { assert.equal((await deleteLabel(v.plugin.app, name, 'Mini Notes', 'Mini Notes/Archive')).success, true); await v.plugin.labels.change([{ op: 'remove', name }]); },
+      rename: async (name, to) => { assert.equal((await renameLabel(v.plugin.app, name, to, 'Mini Notes', 'Mini Notes/Archive')).success, true); await v.plugin.labels.change([{ op: 'rename', name, to }]); },
+      // Unticking a label on a card (LabelPicker.save).
+      untick: async (path, name) => v.plugin.labels.keep(await removeLabel(v.plugin.app, fileOf(path), name)),
+    };
+  };
+  const second = async (local, notes) => device(await CloudClient.claim({ pairingCode: (await client.makePairing('Obsidian on Mac')).pairingCode }), local, notes);
+  return { client, device, second };
+}
+const snapshot = (v) => JSON.stringify([...v.files].map(([path, bytes]) => [path, decode(bytes)]));
+
+test('labels that stay: an empty label reaches the other device, and unticking the last card keeps it everywhere, changing no note', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  const a = await device(client, [], { 'Mini Notes/Garden.md': labelNote(['Garden']) });
+  await a.labels.change([{ op: 'add', name: 'My Health', hard: true }]);
+  await a.sync();
+  // R6: the label on a note joins the list after a complete sync.
+  assert.equal(a.names(), 'My Health|Garden');
+  const b = await second();
+  await b.sync();
+  assert.equal(b.names(), 'My Health|Garden');
+  assert.match(decode(b.v.files.get('Mini Notes/Garden.md')), /Garden/);
+  // The last card loses its label on B: the label stays on both devices, with 0 notes.
+  await b.untick('Mini Notes/Garden.md', 'Garden');
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), 'My Health|Garden');
+  assert.equal(b.names(), 'My Health|Garden');
+  assert.doesNotMatch(decode(a.v.files.get('Mini Notes/Garden.md')), /Garden/);
+  // A label round writes no note: only the list moves.
+  const before = [snapshot(a.v), snapshot(b.v)];
+  await b.labels.change([{ op: 'add', name: 'Plants', hard: true }]);
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), 'My Health|Garden|Plants');
+  assert.deepEqual([snapshot(a.v), snapshot(b.v)], before);
+  // Cloud sync off keeps the same labels on the device (settings.localLabels follows the list).
+  assert.equal(a.v.plugin.settings.localLabels.join('|'), 'My Health|Garden|Plants');
+});
+
+test('labels that stay: delete and rename on one device are gone on the other and do not come back, also from its own old list', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  const a = await device(client, ['Old'], { 'Mini Notes/One.md': labelNote(['Work', 'Home']), 'Mini Notes/Archive/Two.md': labelNote(['Work']) });
+  await a.sync();
+  // B made "Old" and "Spare" on its own before it had the cloud; "Old" is then deleted on A before B ever syncs.
+  const b = await second(['Old', 'Spare']);
+  await a.delete('Old');
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), 'Work|Home|Spare');
+  assert.equal(b.names(), 'Work|Home|Spare');
+  // The first label round puts the old list in once: nothing waits in the queue after it.
+  assert.deepEqual(b.cloud.labelState().queue, []);
+  // Delete on A: off every note, also in the archive; gone on B, and it stays gone.
+  await a.delete('Work');
+  await a.rename('Home', 'House');
+  await a.sync();
+  await b.sync();
+  assert.equal(b.names(), 'Spare|House');
+  assert.doesNotMatch(decode(b.v.files.get('Mini Notes/Archive/Two.md')), /Work/);
+  // B unticks a label it still knew from before, after the delete: the soft add does not bring it back.
+  await b.labels.keep(['Work', 'Home']);
+  await b.sync();
+  await a.sync();
+  await b.sync();
+  assert.equal(a.names(), 'Spare|House');
+  assert.equal(b.names(), 'Spare|House');
+  // Made again on purpose, it is back.
+  await b.labels.change([{ op: 'add', name: 'Work', hard: true }]);
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), 'Spare|House|Work');
+});
+
+test('labels that stay: two devices that make a label at the same time both keep theirs', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  const a = await device(client);
+  const b = await second();
+  await a.sync();
+  await b.sync();
+  await a.labels.change([{ op: 'add', name: 'From A', hard: true }]);
+  await b.labels.change([{ op: 'add', name: 'from a', hard: true }, { op: 'add', name: 'From B', hard: true }]);
+  // A writes its list after B read the list and before B writes: B's write meets the newer list (409), reads it
+  // again and adds its own. The same name in other letters stays one label, as the first wrote it.
+  globalThis.afterRequest = async (requested) => { if (requested.includes('/changes')) { globalThis.afterRequest = undefined; await a.sync(); } };
+  await b.sync();
+  assert.equal(globalThis.afterRequest, undefined);
+  // The copy of the list in the plugin's settings cannot be saved: the list still comes in, and the notes sync on.
+  a.v.plugin.saveSettings = async () => { throw new Error('data.json is read-only'); };
+  await a.sync();
+  assert.match(a.cloud.status, /^Synced\./);
+  assert.equal(a.names(), 'From A|From B');
+  assert.equal(b.names(), 'From A|From B');
+});
+
+test('labels that stay: a delete made while a sync runs goes up only with the next sync, after its notes', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  const a = await device(client, [], { 'Mini Notes/One.md': labelNote(['Work']) });
+  await a.sync();
+  const b = await second();
+  await b.sync();
+  assert.equal(b.names(), 'Work');
+  // A's sync has listed its notes when the label is deleted: the note it just changed goes up only next time.
+  globalThis.afterRequest = async (requested) => { if (requested.includes('/changes')) { globalThis.afterRequest = undefined; await a.delete('Work'); } };
+  await a.sync();
+  assert.equal(globalThis.afterRequest, undefined);
+  // B in between: if the delete had gone up before the note, B's old note would bring the label back for everyone.
+  await b.sync();
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), '');
+  assert.equal(b.names(), '');
+  assert.doesNotMatch(decode(b.v.files.get('Mini Notes/One.md')), /Work/);
+});
+
+test('labels that stay: a note the sync could not write, or that the metadata cache still shows as before, brings no deleted label back', async (t) => {
+  const { client, device, second } = await labelCloud(t);
+  const a = await device(client, [], { 'Mini Notes/One.md': labelNote(['Work']), 'Mini Notes/Two.md': labelNote(['Home']) });
+  await a.sync();
+  const b = await second();
+  await b.sync();
+  assert.equal(b.names(), 'Work|Home');
+  // The sync writes the note without the label on B, but Obsidian's metadata cache still shows the old label.
+  await a.delete('Home');
+  await a.sync();
+  b.v.stale.set('Mini Notes/Two.md', { jotdrop_labels: ['Home'] });
+  await b.sync();
+  assert.doesNotMatch(decode(b.v.files.get('Mini Notes/Two.md')), /Home/);
+  await a.sync();
+  assert.equal(a.names(), 'Work');
+  assert.equal(b.names(), 'Work');
+  // On B the note is open in the editor, so the sync leaves it as it is (a conflict) and the label round waits.
+  await a.delete('Work');
+  await a.sync();
+  b.cloud.beginEdit('Mini Notes/One.md');
+  await b.sync();
+  assert.match(b.cloud.status, /changed in two places/);
+  assert.match(decode(b.v.files.get('Mini Notes/One.md')), /Work/);
+  await a.sync();
+  assert.equal(a.names(), '');
+  // The editor closes and the note is written: still nothing comes back.
+  b.cloud.endEdit('Mini Notes/One.md');
+  await b.sync();
+  await a.sync();
+  assert.equal(a.names(), '');
+  assert.equal(b.names(), '');
+});
+
+test('labels that stay: an older server, or a list that does not open, never stops the sync of notes', async (t) => {
+  const { client, device } = await labelCloud(t);
+  const a = await device(client, ['Kept']);
+  // A server from before the list: no `labels` in its status. The list stays on this device.
+  const status = a.cloud.connection.status.bind(a.cloud.connection);
+  a.cloud.connection.status = async () => { const answer = await status(); delete answer.labels; return answer; };
+  a.v.put('Mini Notes/One.md', labelNote(['Work']));
+  await a.sync();
+  assert.match(a.cloud.status, /Synced\. 1 up/);
+  assert.equal(a.names(), 'Kept');
+  assert.equal((await client.status()).labels, 0);
+  // A list that does not open (here: sealed for another workspace): the copy stays, the notes sync on.
+  a.cloud.connection.status = status;
+  await client.saveLabels(0, JSON.stringify(await encryptEnvelope(client.credentials.vaultKey, { v: 1, revision: 1, labels: ['Other'], removed: {} }, 'jotdrop:labels:v1:00000000-0000-4000-8000-000000000000')));
+  a.v.put('Mini Notes/Two.md', 'More');
+  await a.sync();
+  assert.match(a.cloud.status, /Synced\. 1 up/);
+  assert.equal(a.names(), 'Kept');
 });

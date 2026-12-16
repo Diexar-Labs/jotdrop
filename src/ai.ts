@@ -322,7 +322,7 @@ export async function collectAiNotes(plugin: JotDropPlugin): Promise<{ notes: Ai
 
 /** The user's labels: those on notes plus those made on this device and not used yet. */
 export function aiLabels(plugin: JotDropPlugin, notes: AiNote[]): string[] {
-  return readLabels([...notes.flatMap((note) => note.labels), ...(plugin.settings.localLabels ?? [])]).sort((a, b) => a.localeCompare(b));
+  return readLabels([...notes.flatMap((note) => note.labels), ...plugin.labels.names()]).sort((a, b) => a.localeCompare(b));
 }
 
 type CreateInput = { title: string; text?: string; items?: string[]; color?: string; label?: string };
@@ -356,7 +356,8 @@ export function aiExecutor(plugin: JotDropPlugin, before: Map<string, string>, o
   const writeMeta = async (id: string, patch: Parameters<typeof updateMeta>[2], check?: (file: TFile) => void) => {
     const file = await current(id);
     check?.(file);
-    await updateMeta(app, file, patch);
+    // A label Ask JotDrop takes off stays in the list (R2).
+    await plugin.labels.keep(await updateMeta(app, file, patch));
     before.set(id, await app.vault.read(file));
     return "Done.";
   };
@@ -504,11 +505,12 @@ export async function applyReceipt(plugin: JotDropPlugin, path: string, before: 
     });
   }
   const changes = expiryChanges(await app.vault.read(file), fields.expires, fields.drawer || undefined);
-  await updateMeta(app, file, {
+  const left = await updateMeta(app, file, {
     expires: changes.expires,
     labels: changes.jotdrop_labels,
     ...(changes.reminder ? { reminder: changes.reminder, reminderRepeat: null, reminderUntil: null, reminderLimit: null } : {}),
   });
+  await plugin.labels.keep(left);
 }
 
 /** Today in words for the system prompt, with the time. */

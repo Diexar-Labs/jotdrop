@@ -751,11 +751,13 @@ export class EditNoteModal extends Modal {
         this.state.reminderLimit = null;
       }
       try {
-        await updateMeta(this.app, this.file, {
+        const left = await updateMeta(this.app, this.file, {
           expires,
           labels: withPaperDrawer(readMeta(this.app, this.file).labels),
           ...(reminder ? { reminder, reminderRepeat: null, reminderUntil: null, reminderLimit: null } : {}),
         });
+        // A small drawer the note leaves stays in the list (R2).
+        await this.plugin.labels.keep(left);
         // Shows the new reminder in its own field and resets the repeat picker.
         if (reminder) this.renderControls(parent);
         this.plugin.refreshViews();
