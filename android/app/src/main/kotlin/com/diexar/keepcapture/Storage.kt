@@ -10,10 +10,12 @@ import android.system.OsConstants
 import android.util.AtomicFile
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -392,7 +394,7 @@ object Storage {
         var content = FrontmatterWriter.applyLabels(body, listOf(drawer))
         if (expires != null) content = FrontmatterWriter.applyExpires(content, expires)
         if (reminder != null) content = FrontmatterWriter.apply(content, FrontmatterParser.parse(content).meta.copy(reminder = reminder))
-        return saveNote(context, content)
+        return saveNote(context, content).onSuccess { pickedDrawer(context, drawer) }
     }
 
     /**
@@ -902,6 +904,8 @@ object Storage {
             context.contentResolver.openOutputStream(file.uri, "wt").use { it!!.write(shared.toByteArray(Charsets.UTF_8)) }
             check(readNote(context, file.uri).getOrNull() == shared) { "Doelbestand verificatie mislukt." }
             check(source.delete()) { "Origineel bestand kon niet worden verwijderd." }
+            // Its labels stay behind in your own list (R2), unless it came from another group. Never a failed move.
+            runCatching { if (!inGroup(context, uri)) LabelList.keep(context, parsed.meta.labels) }
             CloudSyncManager.request(context)
         }
     }
@@ -1420,37 +1424,59 @@ object Storage {
 
     /**
      * Persistente labels geschaard per vault+subfolder via SharedPreferences.
-     * Geen SAF-IO op de hoofdthread.
+     * Geen SAF-IO op de hoofdthread. With JotDrop Cloud the register follows the cloud's list ([LabelList]), and the
+     * labels the last scan saw on notes are shown with it (they go into the list at a sync, R6).
      */
-    fun getLabels(context: Context): List<String> {
+    fun getLabels(context: Context): List<String> =
+        (labelRegister(context) + labelsOnNotes(context).values.flatten()).distinctBy { it.lowercase() }
+
+    /** The register alone. */
+    internal fun labelRegister(context: Context): List<String> {
         val key = labelsKey(context) ?: return emptyList()
         val raw = PreferenceManager.getDefaultSharedPreferences(context)
             .getString(key, null) ?: return emptyList()
         return raw.split("\n").filter { it.isNotBlank() }
     }
 
+    /** With JotDrop Cloud: the register follows the list ([LabelList], under its lock). */
+    internal fun mirrorLabels(context: Context, labels: List<String>) {
+        if (labels != labelRegister(context)) saveLabels(context, labels).getOrThrow()
+    }
+
+    /** With JotDrop Cloud: the labels the last scan saw per note in Notes, Archive and Mail, for one register. In memory only. */
+    @Volatile private var labelsSeen: Pair<String, Map<Uri, List<String>>>? = null
+
+    /** Shown with the register, and the notes R6 reads again after a sync ([LabelList.push]); never sent as they are. */
+    internal fun labelsOnNotes(context: Context): Map<Uri, List<String>> = labelsSeen?.takeIf { it.first == labelsKey(context) }?.second.orEmpty()
+
+    /** The folders a label lives in: Notes, Archive, Trash and Mail (only the notes right in them; a group's labels are not yours). */
+    private fun labelFolders(context: Context, trash: Boolean = true): List<String> =
+        NoteFolder.entries.filter { trash || it != NoteFolder.TRASH }.map { folderPath(context, it) } + "${folderPath(context, NoteFolder.NOTES)}/Mail"
+
     /**
-     * Discover only dedicated collection memberships, never ordinary tags. Call on IO.
+     * Discover only dedicated collection memberships, never ordinary tags, per note. Call on IO.
      * Runs without noteWriteMutex: a note being written reads as empty or as a beginning without the
-     * closing `---`, so it gives no labels, never a wrong one.
+     * closing `---`, so it gives no labels, never a wrong one. [cloud]: Notes, Archive and Mail without conflict
+     * copies, and a note that cannot be read is left out; without: Notes, Archive and Trash, as before.
      */
-    private suspend fun listLabels(context: Context): Result<List<String>> = runCatching {
+    private suspend fun listLabels(context: Context, cloud: Boolean): Result<Map<Uri, List<String>>> = runCatching {
         val vaultUri = getVaultUri(context) ?: error("Geen vault-map gekozen.")
         val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: error("Vault-map kan niet worden geopend.")
-        val labels = getLabels(context).toMutableList()
-        for (folder in NoteFolder.entries) {
-            val directory = traverseSubfolder(context, tree, folderPath(context, folder)) ?: continue
+        val labels = LinkedHashMap<Uri, List<String>>()
+        for (path in if (cloud) labelFolders(context, trash = false) else NoteFolder.entries.map { folderPath(context, it) }) {
+            val directory = traverseSubfolder(context, tree, path) ?: continue
             for (child in queryChildren(context, vaultUri, directory.uri, strict = true)) {
                 // A newer reload cancels this one; without the lock nothing else stops an outdated scan.
                 currentCoroutineContext().ensureActive()
                 if (child.name.startsWith(".") || !child.name.endsWith(".md", true)) continue
+                if (cloud && (child.name.contains(".cloud-conflict-") || child.name.contains(".cloud-recovery-"))) continue
                 val note = readNote(context, child.uri)
                 // Eén geparkeerde notitie mag het verversen niet blokkeren; bestaande labels blijven in het register.
-                if (note.exceptionOrNull() is ParkedSaveException) continue
-                labels.addAll(FrontmatterParser.parse(note.getOrThrow()).meta.labels)
+                if (note.exceptionOrNull() is ParkedSaveException || cloud && note.isFailure) continue
+                FrontmatterParser.parse(note.getOrThrow()).meta.labels.takeIf { it.isNotEmpty() }?.let { labels[child.uri] = it }
             }
         }
-        labels.distinctBy { it.lowercase() }
+        labels
     }
 
     /**
@@ -1471,9 +1497,12 @@ object Storage {
     }
 
     suspend fun addLabel(context: Context, label: String): Result<Unit> = noteWriteMutex.withLock {
-        runCatching {
-            require(LabelNames.validate(label)) { "Ongeldig label." }
-            saveLabels(context, getLabels(context) + label).getOrThrow()
+        // The Keystore is not for the main thread, and Ask JotDrop calls this from it.
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(LabelNames.validate(label)) { "Ongeldig label." }
+                if (!LabelList.made(context, label)) saveLabels(context, labelRegister(context) + label).getOrThrow()
+            }
         }
     }
 
@@ -1487,13 +1516,18 @@ object Storage {
     suspend fun refreshLabels(context: Context): Result<Unit> {
         val scopeKey = labelsKey(context)
         val removals = labelRemovals
-        val found = listLabels(context).getOrElse { return Result.failure(it) }
+        // With JotDrop Cloud the scan adds nothing to the register: a label deleted on another device would come back
+        // from notes that have not synced yet. What it sees is shown, and goes into the list at a sync (R6).
+        val cloud = runCatching { LabelList.connected(context) }.getOrElse { return Result.failure(it) }
+        val found = listLabels(context, cloud).getOrElse { return Result.failure(it) }
         return noteWriteMutex.withLock {
-            val current = getLabels(context)
+            val current = labelRegister(context)
             // A rename or delete during the scan: the scan may still hold the old label; skip, the next reload scans again.
             if (scopeKey != labelsKey(context) || removals != labelRemovals) return@withLock Result.success(Unit)
+            labelsSeen = if (cloud && scopeKey != null) scopeKey to found else null
+            if (cloud) return@withLock Result.success(Unit)
             // Labels added during the scan stay; the scan only adds.
-            val labels = (current + found).distinctBy { it.lowercase() }
+            val labels = (current + found.values.flatten()).distinctBy { it.lowercase() }
             if (labels == current) Result.success(Unit) else saveLabels(context, labels)
         }
     }
@@ -1529,13 +1563,31 @@ object Storage {
             val meta = FrontmatterParser.parse(current).meta
             val labels = LabelNames.applyChanges(meta.labels, added, removed)
             if (labels != meta.labels) updateNote(context, uri, FrontmatterWriter.applyLabels(current, labels)).getOrThrow()
+            // A label taken off its last card stays (R2); one on a group's note is not yours (V3 of PR #222).
+            runCatching { if (!inGroup(context, uri)) LabelList.keep(context, meta.labels.filter { old -> labels.none { it.equals(old, true) } }) }
             labels
         }
     }
 
+    /** A note in a shared group's folder: its labels are not in your own list. In doubt it counts as one: the list stays as it is. */
+    private fun inGroup(context: Context, uri: Uri): Boolean =
+        runCatching { CloudListLinks.cloudPath(context, uri, allowPreserved = true)?.let(CloudSyncEngine::isSpacePath) == true }.getOrDefault(true)
+
+    /**
+     * A small drawer picked for a note ([uri], null for a new own note) is made on purpose (5.4): a hard add when the list
+     * does not have it yet. Only with a cloud, and not for a group's note.
+     */
+    internal fun pickedDrawer(context: Context, label: String, uri: Uri? = null) {
+        try {
+            if (PaperDrawer.drawerName(label).isEmpty() || uri != null && inGroup(context, uri) ||
+                labelRegister(context).any { CloudLabels.key(it) == CloudLabels.key(label) }) return
+            LabelList.made(context, label)
+        } catch (_: Exception) { /* It goes into the list from its note at the next sync (R6). */ }
+    }
+
     /**
      * Hernoemt label [old] naar [new] in het register én in de metadata
-     * van alle notities in Notes/Archive/Trash onder [noteWriteMutex].
+     * van alle notities in Notes/Archive/Trash/Mail onder [noteWriteMutex].
      *
      * [new] = null → verwijdert het label uit het register én uit alle
      * notities (notities en hun tags blijven behouden).
@@ -1551,8 +1603,8 @@ object Storage {
                 val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: error("Vault-map kan niet worden geopend.")
                 // Failed reads/writes retain the old registry entry so the operation can be retried.
                 var parked: Throwable? = null
-                for (folder in NoteFolder.entries) {
-                    val folderDoc = traverseSubfolder(context, tree, folderPath(context, folder)) ?: continue
+                for (path in labelFolders(context)) {
+                    val folderDoc = traverseSubfolder(context, tree, path) ?: continue
                     for (child in queryChildren(context, vaultUri, folderDoc.uri, strict = true)) {
                         if (child.name.startsWith(".") || !child.name.endsWith(".md", true)) continue
                         val note = readNote(context, child.uri)
@@ -1571,8 +1623,14 @@ object Storage {
                     }
                 }
                 parked?.let { throw it }
-                val labels = getLabels(context).filterNot { it.equals(old, true) }
-                saveLabels(context, if (new == null) labels else labels + new).getOrThrow()
+                // Every note was changed: with JotDrop Cloud the list follows, on all your devices (R4, R5).
+                val change = LabelChange(java.util.UUID.randomUUID().toString(), if (new == null) "remove" else "rename", old, new)
+                if (LabelList.change(context, listOf(change))) {
+                    labelsSeen = labelsSeen?.let { (scope, notes) -> scope to notes.mapValues { (_, labels) -> labels.mapNotNull { if (it.equals(old, true)) new else it } } }
+                } else {
+                    val labels = labelRegister(context).filterNot { it.equals(old, true) }
+                    saveLabels(context, if (new == null) labels else labels + new).getOrThrow()
+                }
             }.also {
                 // Also after a partial failure: a label scan that read notes before or during this must not save.
                 labelRemovals++
@@ -1753,6 +1811,15 @@ object Storage {
         } catch (e: Exception) {
             newFile.delete()
             Result.failure(e)
+        }.also { moved ->
+            // Out of the notes the label round reads (into the trash, or another folder): its labels stay (R2). After
+            // the move and outside it: nothing about labels may ever cost the note.
+            if (moved.isSuccess && !keepSource) runCatching {
+                if (folderPath.trim('/') !in labelFolders(context, trash = false).map { it.trim('/') } && !inGroup(context, uri) &&
+                    !filename.contains(".cloud-conflict-") && !filename.contains(".cloud-recovery-")) {
+                    LabelList.keep(context, FrontmatterParser.parse(content).meta.labels)
+                }
+            }
         }
         }
     }

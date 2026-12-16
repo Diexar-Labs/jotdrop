@@ -80,6 +80,7 @@ object CloudSyncManager {
     fun openEditor(uri: Uri) = synchronized(editors) { val id = document(uri); editors[id] = (editors[id] ?: 0) + 1 }
     fun closeEditor(uri: Uri) = synchronized(editors) { val id = document(uri); if ((editors[id] ?: 0) <= 1) editors.remove(id) else editors[id] = editors.getValue(id) - 1 }
     fun isEditing(uri: Uri): Boolean = synchronized(editors) { editors.containsKey(document(uri)) }
+    private fun anyEditorOpen(): Boolean = synchronized(editors) { editors.isNotEmpty() }
 
     fun client(context: Context): CloudClient? = CloudPreviewStore(context).credentials()?.let(::CloudClient)
 
@@ -414,6 +415,8 @@ object CloudSyncManager {
         // A phone that synced before the cloud of its folders was kept: remember it now, for the next sign-in.
         if (client != null && store.notesCloud() == null) settings.optString("binding").takeIf { it.isNotEmpty() }?.let { store.saveNotesCloud(client.credentials.vaultId, it) }
         store.disconnect()
+        // The cloud's label list leaves with it; the register keeps the labels (signed in again, they go in soft).
+        client?.let { LabelList.forget(store, it.credentials) }
         CloudStartOverNotice.learn(context, null)
         cancel(context)
         if (!signOut || client == null) return@serialized message
@@ -948,6 +951,9 @@ object CloudSyncManager {
             val state = store.syncState(scope) ?: JSONObject()
             val uploadActive = { checkActive(); initial.validateBinding() }
             check(!store.hasUploads(client.credentials.deviceId) || store.upload(scope, client.credentials.deviceId) != null) { OLD_UPLOAD }
+            // Only label changes made before this sync go up at its end: the notes they changed were written before it
+            // read them (5.5). A label deleted while it runs waits for the next one, with its notes.
+            val labelsAsked = LabelList.asked(context, client)
             val pending = state.optJSONObject("pending")
             if (pending != null) {
                 phase = CloudDiagnostics.Phase.RECOVERY
@@ -969,6 +975,10 @@ object CloudSyncManager {
             val before = settings.toString()
             keepPlan(settings, plan)
             if (settings.toString() != before) { store.saveSettings(settings); changed.value++ }
+            // The label list first (5.5 step 1). An older server has no `labels` in its status: then the list stays on this
+            // phone, as without a cloud. Read exactly: optInt would make it "no list yet" and write to a route that is not there.
+            val labelsAt = cloudStatus.opt("labels")?.takeIf { (it is Int || it is Long) && (it as Number).toLong() >= 0 }
+            if (labelsAt != null && LabelList.pull(context, client, labelsAt)) changed.value++
             phase = CloudDiagnostics.Phase.REMOTE_WRITE
             try { finishUpload(store, scope, client, state, uploadActive, local = initial::read) }
             catch (error: CloudRequestException) {
@@ -1157,6 +1167,10 @@ object CloudSyncManager {
             store.saveSettings(settings)
             uploaded.value = report.uploadedPaths.toSet()
             changed.value++
+            // The label list last (5.5 step 3), only after a complete and clean sync of the own notes: every note here is
+            // as in the cloud, and nothing waits for an answer. A note open in the editor waits too, to be safe.
+            if (labelsAt != null && report.conflicts == 0 && report.missing.isEmpty() && report.removed.isEmpty() && report.waiting.isEmpty() &&
+                report.skipped.none { it.endsWith(".md", true) } && !folderGone && !anyEditorOpen() && LabelList.push(context, client, labelsAsked)) changed.value++
             // The own vault is done; a shared space that fails says so itself and never stops this.
             val groupsSaid = syncSpaces(context, store, client, checkActive, answer?.takeIf { it.space != null })
             if (groupsSaid.isNotEmpty()) {

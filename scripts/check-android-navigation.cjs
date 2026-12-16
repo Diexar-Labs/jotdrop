@@ -127,8 +127,9 @@ assert.match(storage, /suspend fun addLabel\([^\n]+noteWriteMutex\.withLock/);
 // The scan itself runs outside the mutex (check-android-startup.cjs); the registry merge and save stay inside it.
 const refreshOp = storage.slice(storage.indexOf('suspend fun refreshLabels('), storage.indexOf('fun setExpires('));
 const lockedRefresh = refreshOp.slice(refreshOp.indexOf('noteWriteMutex.withLock'));
-assert(lockedRefresh.includes('getLabels(context)') && lockedRefresh.includes('saveLabels(context, labels)'), 'Discovery must merge into a fresh registry read under the write mutex');
-assert(storage.includes('saveLabels(context, getLabels(context) + label)'), 'Creation must read the registry inside the locked operation');
+// getLabels also shows what the last scan saw on notes (with JotDrop Cloud); the registry alone is labelRegister.
+assert(lockedRefresh.includes('labelRegister(context)') && lockedRefresh.includes('saveLabels(context, labels)'), 'Discovery must merge into a fresh registry read under the write mutex');
+assert(storage.includes('saveLabels(context, labelRegister(context) + label)'), 'Creation must read the registry inside the locked operation');
 assert(list.includes('Storage.refreshLabels('), 'Discovery must use the coordinated registry operation');
 const restoreAction = list.slice(list.indexOf('val toRestore ='), list.indexOf('onDelete = { showBulkDeleteDialog'));
 assert(restoreAction.includes('ReminderScheduler.rescheduleAll(context)'), 'Restore must schedule Notes even while Archive or Trash is displayed');
