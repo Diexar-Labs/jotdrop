@@ -35,7 +35,8 @@ internal object LabelList {
     fun connected(context: Context): Boolean = CloudPreviewStore(context).credentials() != null
 
     /**
-     * Changes made on this phone: into the queue of its cloud (the next sync sends them), and the register follows.
+     * Changes made on this phone: into the queue of its cloud, and the register follows. A sync is asked at once, as a
+     * note's save does (V1 of PR #224: otherwise the other devices wait for the sync every 15 minutes).
      * False without a cloud: then the caller changes the register, as before.
      */
     fun change(context: Context, changes: List<LabelChange>): Boolean {
@@ -45,7 +46,22 @@ internal object LabelList {
             val state = current(context, store, credentials)
             if (changes.isNotEmpty()) save(context, store, credentials, LabelState(state.copy, state.queue + changes))
         }
+        if (changes.isNotEmpty()) CloudSyncManager.request(context)
         return true
+    }
+
+    /**
+     * Sync is turned on for these folders (V2 of PR #224): their register goes in soft, so a label deleted elsewhere
+     * stays deleted, and from here on it follows the list. For the same folders this adds nothing.
+     */
+    fun adopt(context: Context, credentials: CloudCredentials) {
+        try {
+            val store = CloudPreviewStore(context)
+            synchronized(lock) {
+                val state = current(context, store, credentials)
+                save(context, store, credentials, LabelState(state.copy, state.queue + CloudLabels.keeping(state, Storage.labelRegister(context))))
+            }
+        } catch (error: CancellationException) { throw error } catch (_: Exception) { /* The next change or list does it. */ }
     }
 
     /** A label the person made (5.4): a hard add, so it also comes back after a delete elsewhere. */

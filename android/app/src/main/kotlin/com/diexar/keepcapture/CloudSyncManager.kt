@@ -353,6 +353,8 @@ object CloudSyncManager {
             if (!upload && belongsElsewhere(store, client, adapter.binding, files)) throw CloudSyncException("The notes on this phone belong to another cloud. Turn on automatic sync on the JotDrop Cloud screen and choose there whether they go up.")
             // From here on these folders belong to this cloud.
             store.saveNotesCloud(client.credentials.vaultId, adapter.binding)
+            // Another folder may have a register of its own: it goes into this cloud's list before anything mirrors over it.
+            LabelList.adopt(context, client.credentials)
             settings.put("binding", adapter.binding)
         }
         // Sync starts again, perhaps for another folder: the card of an earlier sync goes, and the next sync says what waits.
@@ -953,7 +955,9 @@ object CloudSyncManager {
             check(!store.hasUploads(client.credentials.deviceId) || store.upload(scope, client.credentials.deviceId) != null) { OLD_UPLOAD }
             // Only label changes made before this sync go up at its end: the notes they changed were written before it
             // read them (5.5). A label deleted while it runs waits for the next one, with its notes.
-            val labelsAsked = LabelList.asked(context, client)
+            // Under the write lock (V1 of PR #224): a rename or delete still busy with its notes finishes first, so its
+            // change goes up in this sync with them.
+            val labelsAsked = Storage.noteWriteMutex.withLock { LabelList.asked(context, client) }
             val pending = state.optJSONObject("pending")
             if (pending != null) {
                 phase = CloudDiagnostics.Phase.RECOVERY
