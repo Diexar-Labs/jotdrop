@@ -387,6 +387,30 @@ tasks.register<JavaExec>("checkAiLocal") {
     mainClass.set("com.diexar.keepcapture.AiLocalCheckKt")
 }
 
+// Labels that stay: the same rules, cases and sealing as cloud/shared/labels.mjs (scripts/check-labels-android.mjs).
+// CloudLabels.kt reads and writes JSON with AiJson, which needs the Ask JotDrop sources to compile.
+val labelsClasses = layout.buildDirectory.dir("labels-check")
+val labelsSources = files((aiNames + "CloudLabels").map { "app/src/main/kotlin/com/diexar/keepcapture/$it.kt" } + "checks/LabelsCheck.kt")
+val labelsCompile = tasks.register<JavaExec>("labelsCompile") {
+    inputs.files(labelsSources)
+    outputs.dir(labelsClasses)
+    classpath(kotlinCompiler)
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    doFirst {
+        args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            "-d", labelsClasses.get().asFile.absolutePath)
+        args(labelsSources.files.map { it.absolutePath })
+    }
+}
+
+tasks.register<JavaExec>("checkLabels") {
+    dependsOn(labelsCompile)
+    classpath(labelsClasses)
+    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    mainClass.set("com.diexar.keepcapture.LabelsCheckKt")
+}
+
 val cloudAccountClasses = layout.buildDirectory.dir("cloud-account-check")
 val cloudAccountSources = files("app/src/main/kotlin/com/diexar/keepcapture/CloudCrypto.kt",
     "app/src/main/kotlin/com/diexar/keepcapture/CloudAccountCrypto.kt", "app/src/main/kotlin/com/diexar/keepcapture/CloudWords.kt",

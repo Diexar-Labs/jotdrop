@@ -379,7 +379,10 @@ class AiExecutor(private val context: Context, private val open: (Uri) -> Unit) 
             if (drawer.isNotEmpty()) {
                 val labels = withContext(Dispatchers.IO) { FrontmatterParser.parse(Storage.readNote(context, uri).getOrThrow()).meta.labels }
                 val target = PaperDrawer.drawerLabel(drawer)
-                withContext(Dispatchers.IO) { Storage.updateLabels(context, uri, setOf(target), labels.filter { PaperDrawer.isPaperDrawer(it) && !it.equals(target, true) }.toSet()).getOrThrow() }
+                withContext(Dispatchers.IO) {
+                    Storage.updateLabels(context, uri, setOf(target), labels.filter { PaperDrawer.isPaperDrawer(it) && !it.equals(target, true) }.toSet()).getOrThrow()
+                    Storage.pickedDrawer(context, target, uri)
+                }
             }
             if (reminder != null) ReminderScheduler.schedule(context, uri, reminder)
             "Done."
