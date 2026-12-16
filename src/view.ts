@@ -29,7 +29,6 @@ import {
   NoteMeta,
   parseReminderMs,
   readMeta,
-  readLabels,
   checklistBody,
   checklistToGlyphs,
   plainPreviewText,
@@ -223,7 +222,7 @@ class LabelPickerModal extends Modal {
       normalizePath(this.plugin.settings.notesFolder),
       normalizePath(this.plugin.settings.archiveFolder),
     );
-    const local = readLabels(this.plugin.settings.localLabels ?? []);
+    const local = this.plugin.labels.names();
     const seen = new Set<string>();
     const merged: { name: string; isLocal: boolean }[] = [];
     for (const name of local) {
@@ -295,16 +294,13 @@ class LabelPickerModal extends Modal {
       name,
       normalizePath(this.plugin.settings.notesFolder),
       normalizePath(this.plugin.settings.archiveFolder),
-      this.plugin.settings.localLabels ?? [],
+      this.plugin.labels.names(),
     );
     if (!result.success) {
       new Notice(result.error ?? t("notice_error", "Could not create label"));
       return;
     }
-    if (result.labels) {
-      this.plugin.settings.localLabels = readLabels([...(this.plugin.settings.localLabels ?? []), name]);
-      await this.plugin.saveSettings();
-    }
+    await this.plugin.labels.change([{ op: "add", name, hard: true }]);
     this.items.push({ name, isLocal: true });
     this.items.sort((a, b) => a.name.localeCompare(b.name));
     this.checked.add(name.toLowerCase());
@@ -334,6 +330,7 @@ class LabelPickerModal extends Modal {
     this.setBusy(true);
 
     let errorMsg: string | null = null;
+    const left: string[] = [];
     try {
       for (const name of this.checked) {
         if (!this.originalChecked.has(name)) {
@@ -355,7 +352,7 @@ class LabelPickerModal extends Modal {
           if (item) {
             for (const file of this.files) {
               try {
-                await removeLabel(this.app, file, item.name);
+                left.push(...await removeLabel(this.app, file, item.name));
               } catch (err) {
                 errorMsg = err instanceof Error ? err.message : String(err);
               }
@@ -363,6 +360,8 @@ class LabelPickerModal extends Modal {
           }
         }
       }
+      // A label taken off its last card stays in the list (R2).
+      await this.plugin.labels.keep(left);
     } finally {
       this.setBusy(false);
     }
@@ -1174,6 +1173,8 @@ export class JotDropView extends ItemView {
     } catch {
       // Cleanup failures must not block the note deletion.
     }
+    // Its labels stay in the list (R2).
+    await this.plugin.labels.keep(readMeta(this.app, file).labels);
     await this.app.fileManager.trashFile(file);
   }
 
@@ -1954,16 +1955,13 @@ export class JotDropView extends ItemView {
       label,
       normalizePath(this.plugin.settings.notesFolder),
       normalizePath(this.plugin.settings.archiveFolder),
-      this.plugin.settings.localLabels ?? [],
+      this.plugin.labels.names(),
     );
     if (!result.success) {
       new Notice(result.error ?? t("notice_error", "Could not create label"));
       return;
     }
-    if (result.labels) {
-      this.plugin.settings.localLabels = readLabels([...(this.plugin.settings.localLabels ?? []), label]);
-      await this.plugin.saveSettings();
-    }
+    await this.plugin.labels.change([{ op: "add", name: label, hard: true }]);
     await this.refreshLabels();
     this.selectPaper(label);
   }
@@ -2042,7 +2040,7 @@ export class JotDropView extends ItemView {
       normalizePath(this.plugin.settings.notesFolder),
       normalizePath(this.plugin.settings.archiveFolder),
     );
-    const local = readLabels(this.plugin.settings.localLabels);
+    const local = this.plugin.labels.names();
     const seen = new Set<string>(discovered.map((label) => label.name.toLowerCase()));
     const merged: LabelInfo[] = [];
     for (const name of local) {
@@ -2139,12 +2137,8 @@ export class JotDropView extends ItemView {
     }
     this.deleteLabelSelected(oldName);
     this.selectedLabels.add(input.trim());
-    if (this.plugin.settings.localLabels.some((l) => l.toLowerCase() === oldName.toLowerCase())) {
-      this.plugin.settings.localLabels = readLabels(this.plugin.settings.localLabels.map((l) =>
-        l.toLowerCase() === oldName.toLowerCase() ? input.trim() : l,
-      ));
-      await this.plugin.saveSettings();
-    }
+    // Every note was changed: the list follows, on all your devices (R5).
+    await this.plugin.labels.change([{ op: "rename", name: oldName, to: input.trim() }]);
     await this.refreshLabels();
     this.renderLimit = RENDER_CHUNK;
     void this.render();
@@ -2175,10 +2169,8 @@ export class JotDropView extends ItemView {
       return;
     }
     this.deleteLabelSelected(name);
-    this.plugin.settings.localLabels = (this.plugin.settings.localLabels ?? []).filter(
-      (l) => l.toLowerCase() !== name.toLowerCase(),
-    );
-    await this.plugin.saveSettings();
+    // Off every note: gone from the list, on all your devices (R4).
+    await this.plugin.labels.change([{ op: "remove", name }]);
     await this.refreshLabels();
     this.renderLimit = RENDER_CHUNK;
     void this.render();
@@ -2192,16 +2184,13 @@ export class JotDropView extends ItemView {
       input,
       normalizePath(this.plugin.settings.notesFolder),
       normalizePath(this.plugin.settings.archiveFolder),
-      this.plugin.settings.localLabels ?? [],
+      this.plugin.labels.names(),
     );
     if (!result.success) {
       new Notice(result.error ?? t("notice_error", "Could not create label"));
       return;
     }
-    if (result.labels) {
-      this.plugin.settings.localLabels = readLabels([...(this.plugin.settings.localLabels ?? []), input.trim()]);
-      await this.plugin.saveSettings();
-    }
+    await this.plugin.labels.change([{ op: "add", name: input.trim(), hard: true }]);
     await this.refreshLabels();
     this.deleteLabelSelected(input.trim());
     this.selectedLabels.add(input.trim());
@@ -3170,6 +3159,8 @@ export class JotDropView extends ItemView {
       return;
     }
     try {
+      // Out of the JotDrop folders: its labels stay in the list (R2).
+      await this.plugin.labels.keep(readMeta(this.app, file).labels);
       await this.app.fileManager.renameFile(file, target);
       new Notice(t("notice_moved", targetFolder || "/"));
     } catch (err) {
@@ -3213,6 +3204,8 @@ export class JotDropView extends ItemView {
     while (this.app.vault.getAbstractFileByPath(target)) {
       target = normalizePath(`${folder}/${file.basename} (${suffix++}).${file.extension}`);
     }
+    // To the trash: its labels stay in the list (R2); those of a group's note are not yours (R11).
+    if (folder === this.trashFolder() && !this.plugin.cloud?.spaceOf(file.path)) await this.plugin.labels.keep(readMeta(this.app, file).labels);
     await this.app.fileManager.renameFile(file, target);
   }
 

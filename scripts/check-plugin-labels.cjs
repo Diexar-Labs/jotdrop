@@ -11,6 +11,7 @@ const mockObsidianPath = path.join(__dirname, "mock-obsidian.cjs");
       contents: [
         `export { discoverLabels, createLabel, renameLabel, deleteLabel, assignLabel, removeLabel } from "./src/labelManager.ts";`,
         `export { readMeta, applyLabels, updateMeta } from "./src/metadata.ts";`,
+        `export { Labels } from "./src/labelList.ts";`,
       ].join("\n"),
       resolveDir: ROOT,
     },
@@ -23,7 +24,7 @@ const mockObsidianPath = path.join(__dirname, "mock-obsidian.cjs");
 
   const loaded = { exports: {} };
   new Function("module", "exports", "require", result.outputFiles[0].text)(loaded, loaded.exports, require);
-  const { discoverLabels, createLabel, renameLabel, deleteLabel, assignLabel, removeLabel, readMeta, applyLabels } = loaded.exports;
+  const { discoverLabels, createLabel, renameLabel, deleteLabel, assignLabel, removeLabel, readMeta, applyLabels, updateMeta, Labels } = loaded.exports;
 
   // --- Mock helpers ---
   function makeFile(filePath, frontmatter) {
@@ -332,6 +333,44 @@ const mockObsidianPath = path.join(__dirname, "mock-obsidian.cjs");
     const file = makeFile("Mini Notes/case.md", { jotdrop_labels: [" Work ", "work", "", "#Project"] });
     const meta = readMeta(makeApp([file]), file);
     if (meta.labels.join("|") !== "Work|#Project") throw new Error("Label normalization differs from Android");
+  }
+
+  // Labels that stay, without JotDrop Cloud (design R2 and R10): settings.localLabels is the list on this device.
+  {
+    const settings = { localLabels: [] };
+    let saved = 0;
+    const labels = new Labels({ settings, saveSettings: async () => { saved++; } });
+    const file = makeFile("Mini Notes/only.md", { jotdrop_labels: ["My Health", "Work"] });
+    const app = makeApp([file]);
+    // Unticking a label on its last card: the write says what left, and the label stays in the list with 0.
+    const left = await removeLabel(app, file, "my health");
+    if (JSON.stringify(left) !== JSON.stringify(["My Health"])) throw new Error(`removeLabel should name the label it took off: ${JSON.stringify(left)}`);
+    await labels.keep(left);
+    if (settings.localLabels.join("|") !== "My Health" || saved !== 1) throw new Error(`An unticked label must stay without cloud: ${settings.localLabels.join("|")}`);
+    // Unticking it again elsewhere changes nothing, in any spelling.
+    await labels.keep(["MY HEALTH"]);
+    if (settings.localLabels.join("|") !== "My Health" || saved !== 1) throw new Error("A label already in the list must not be added again");
+    // A write that sets new labels (Ask JotDrop, the Paper drawer) names the ones that left, not the ones that stayed.
+    const replaced = await updateMeta(app, file, { labels: ["Paper drawer/Bills"] });
+    if (JSON.stringify(replaced) !== JSON.stringify(["Work"])) throw new Error(`updateMeta should name the labels it took off: ${JSON.stringify(replaced)}`);
+    if ((await updateMeta(app, file, { color: "red" })).length) throw new Error("updateMeta without labels names no label");
+    await labels.keep(replaced);
+    // A note going to the trash: its labels stay too.
+    await labels.keep(readMeta(app, file).labels);
+    // A new label, made in the menu or on a card.
+    await labels.change([{ op: "add", name: "  Garden ", hard: true }]);
+    if (labels.names().join("|") !== "My Health|Work|Paper drawer/Bills|Garden") throw new Error(`Without cloud the list keeps every label: ${labels.names().join("|")}`);
+    // Rename and delete in the label menu change the list; a delete is gone, also when made again softly.
+    await labels.change([{ op: "rename", name: "work", to: "Job" }, { op: "remove", name: "garden" }]);
+    if (labels.names().join("|") !== "My Health|Paper drawer/Bills|Job") throw new Error(`Rename and delete should change the list: ${labels.names().join("|")}`);
+    if (settings.localLabels.join("|") !== labels.names().join("|")) throw new Error("Without cloud localLabels is the list");
+  }
+  // Keeping a label never stops what the person did: a save that fails leaves the trashing or unticking alone.
+  {
+    const broken = new Labels({ settings: { localLabels: [] }, saveSettings: async () => { throw new Error("disk full"); } });
+    await broken.keep(["Kept"]);
+    const offline = new Labels({ settings: { localLabels: [] }, saveSettings: async () => {}, cloud: { whenReady: async () => {}, labelState: () => ({ copy: null, queue: [] }), saveLabelState: async () => { throw new Error("storage gone"); } } });
+    await offline.keep(["Kept"]);
   }
 
   console.log("Plugin label checks passed");
