@@ -1,5 +1,6 @@
 import { addItem, guestName, openList, readListLinkAddress, reportList, tickItem } from '/shared/list-links.mjs';
 import { changedAgo } from '/note.mjs';
+import { lineDirections, textDirection } from '/shared/format.mjs';
 
 // The page for a shared list. What the owner wrote is only ever put on the page as text; ticks and new items go
 // back sealed with the key after the #. The only thing this browser keeps is the guest's own name.
@@ -13,15 +14,17 @@ const when = (at) => changedAgo(new Date(at).toISOString());
 const storedName = () => { try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; } };
 const name = () => guestName($('list-name').value);
 
-function item(line) {
+function item(line, dir) {
   if (!line.task) {
     const element = document.createElement('p');
+    if (dir) element.dir = dir;
     element.textContent = line.text;
     element.hidden = image.test(line.text);
     return element;
   }
   const row = document.createElement('label');
   row.className = `list-link-task${line.ticked ? ' done' : ''}`;
+  if (dir) row.dir = dir;
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.checked = line.ticked;
@@ -45,7 +48,12 @@ function show(opened) {
   $('list-title').textContent = list.title;
   $('list-title').hidden = !list.title;
   document.title = list.title ? `${list.title} - JotDrop` : 'A list shared with JotDrop';
-  $('list-body').replaceChildren(...list.lines.filter((line) => line.task || line.text.trim()).map(item));
+  // Every line from its own side when the list has right-to-left letters (design rtl-per-regel, part 7).
+  const titleSide = textDirection(list.title);
+  if (titleSide === 'rtl') $('list-title').dir = 'rtl'; else $('list-title').removeAttribute('dir');
+  const sides = lineDirections(list.lines.map((line) => line.line).join('\n'), titleSide || 'ltr');
+  const sided = sides.includes('rtl');
+  $('list-body').replaceChildren(...list.lines.filter((line) => line.task || line.text.trim()).map((line) => item(line, sided ? sides[line.index] : undefined)));
   const latest = list.marks.reduce((best, mark) => Math.max(best, mark.at), 0);
   $('list-updated').textContent = latest ? `Updated ${when(latest)}.` : '';
   $('list-until').textContent = list.expiresAt ? `This link ends on ${new Date(list.expiresAt).toLocaleDateString()}.` : '';

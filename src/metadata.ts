@@ -1,7 +1,7 @@
 import { App, TFile } from "obsidian";
 import { parseRepeat } from "./recurrence";
 import { expiresBadge, shortDate, validExpires } from "../cloud/shared/paper.mjs";
-import { blocks, cellText, listLevels, parseTable, tickEdit } from "../cloud/shared/format.mjs";
+import { blocks, cellText, lineDirections, listLevels, parseTable, tickEdit } from "../cloud/shared/format.mjs";
 
 export type ColorName =
   | "default"
@@ -592,15 +592,22 @@ export function previewPlain(text: string): string {
 
 export type CardTable = ReturnType<typeof parseTable>;
 
-export type PreviewRow = { text: string; index?: number; checked?: boolean; table?: CardTable; level?: number };
+export type Side = "ltr" | "rtl";
+
+export type PreviewRow = { text: string; index?: number; checked?: boolean; table?: CardTable; level?: number; dir?: Side };
 
 /**
  * A display row retains the index used by the existing writer, including its code-fence counting. A table is one row.
  * A task, bullet or numbered line carries its level (0 to 2: the card shows 3 levels) instead of its indent.
+ * Every row also carries its side (`dir`, design rtl-per-regel, part 3 and 7): the first letter of its line decides,
+ * the first lines take `start` (the title's side, else the app's). Only when the note has right-to-left letters or the
+ * app reads right to left; any other card stays as it was. A table always reads left to right.
  */
-export function checklistPreviewRows(content: string): PreviewRow[] {
+export function checklistPreviewRows(content: string, start: Side = "ltr", app: Side = "ltr"): PreviewRow[] {
   const body = stripFrontmatter(content);
   const lines = body.split("\n");
+  const sides = lineDirections(body, start);
+  const sided = app === "rtl" || sides.includes("rtl");
   const levels = listLevels(body);
   const first = lines.findIndex((line) => line.trim() && !/^\s*(?:!\[\[|!\[|<!--)/.test(line));
   // Count exactly the writer's matches before any display normalization removes rows.
@@ -619,7 +626,7 @@ export function checklistPreviewRows(content: string): PreviewRow[] {
       const table = parseTable(lines.slice(i, tableEnd + 1));
       // The text is the table in words, as plain text showed it before: cells joined with " · ".
       const text = [table.header, ...table.rows].map((cells) => cells.map((cell) => previewPlain(cellText(cell)).trim()).filter(Boolean).join(" · ")).join("\n");
-      rows.push({ text, table });
+      rows.push(sided ? { text, table, dir: "ltr" } : { text, table });
       i = tableEnd;
       continue;
     }
@@ -633,8 +640,26 @@ export function checklistPreviewRows(content: string): PreviewRow[] {
     if (!text.trim()) continue;
     const level = !fence && levels[i] >= 0 ? Math.min(levels[i], 2) : undefined;
     const shown = checklistToGlyphs(level === undefined ? text : text.replace(/^[ \t]+/, ""));
-    rows.push(task && indices.has(i) ? { text: shown, index: indices.get(i), checked: task[1] !== " ", level } : { text: shown, level });
+    const row: PreviewRow = task && indices.has(i) ? { text: shown, index: indices.get(i), checked: task[1] !== " ", level } : { text: shown, level };
+    if (sided) row.dir = sides[i];
+    rows.push(row);
   }
+  return rows;
+}
+
+/**
+ * The plain card text (a card without tasks or a table) as rows of one side each: one row, as before, while no line
+ * reads right to left and the app does not either.
+ */
+export function plainPreviewRows(text: string, start: Side = "ltr", app: Side = "ltr"): PreviewRow[] {
+  const sides = lineDirections(text, start);
+  if (app !== "rtl" && !sides.includes("rtl")) return [{ text }];
+  const rows: PreviewRow[] = [];
+  text.split("\n").forEach((line, i) => {
+    const last = rows[rows.length - 1];
+    if (last?.dir === sides[i]) last.text += `\n${line}`;
+    else rows.push({ text: line, dir: sides[i] });
+  });
   return rows;
 }
 

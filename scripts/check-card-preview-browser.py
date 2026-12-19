@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = """
-require('esbuild').build({stdin:{contents:'export {checklistPreviewRows,previewPlain,renderInlinePreview,wrapTaskText} from "./src/metadata.ts"; export {cardPreview,tagOnly} from "./cloud/shared/card-preview.mjs"; export {cardTable} from "./cloud/shared/format-dom.mjs";',resolveDir:process.cwd()},bundle:true,write:false,format:'iife',globalName:'Preview',plugins:[{name:'obsidian-stub',setup(build){build.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'stub'}));build.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:'export const getLanguage=()=>"en";'}));}}]}).then(r=>process.stdout.write(r.outputFiles[0].text));
+require('esbuild').build({stdin:{contents:'export {checklistPreviewRows,plainPreviewRows,previewPlain,renderInlinePreview,wrapTaskText} from "./src/metadata.ts"; export {cardPreview,tagOnly} from "./cloud/shared/card-preview.mjs"; export {cardTable} from "./cloud/shared/format-dom.mjs"; export {textDirection} from "./cloud/shared/format.mjs";',resolveDir:process.cwd()},bundle:true,write:false,format:'iife',globalName:'Preview',plugins:[{name:'obsidian-stub',setup(build){build.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'stub'}));build.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:'export const getLanguage=()=>"en";'}));}}]}).then(r=>process.stdout.write(r.outputFiles[0].text));
 """
 bundle = subprocess.check_output(["node", "-e", BUILD], cwd=ROOT, text=True, encoding="utf-8")
 css = (ROOT / "styles.css").read_text(encoding="utf-8")
@@ -26,16 +26,22 @@ with sync_playwright() as p:
           Node.prototype.instanceOf=function(type){return this instanceof type;};
           Element.prototype.createSvg=function(tag,opts){const el=make(tag,opts,'http://www.w3.org/2000/svg');this.append(el);return el;};
           window.createSpan=opts=>make('span',opts);
-          window.showPreview=(name,body)=>{
+          // As view.ts: the title's side, else the app's (o.app; Obsidian's mod-rtl), starts the card; o.plain: a card
+          // without tasks or a table shows its text as plain rows (o.plain is that text without the title).
+          window.showPreview=(name,body,o={})=>{
             const card=make('article',{cls:'jotdrop-card'}); card.dataset.name=name;
             card.append(make('span',{cls:'jotdrop-card-paper'}));
-            card.append(make('h3',{cls:'jotdrop-card-title',text:`Synthetic ${name}`}));
-            const host=make('div',{cls:'jotdrop-card-preview'});card.append(host);document.querySelector('main').append(card);
-            const rows=Preview.checklistPreviewRows(body);
+            const app=o.app||'ltr', title=o.title||`Synthetic ${name}`, titleSide=Preview.textDirection(title);
+            const h3=make('h3',{cls:'jotdrop-card-title',text:title});if(titleSide==='rtl'||app==='rtl')h3.dir=titleSide||app;card.append(h3);
+            const host=make('div',{cls:'jotdrop-card-preview'});card.append(host);
+            const box=app==='rtl'?make('div',{attr:{style:'direction:rtl'}}):document.querySelector('main');if(app==='rtl'){box.append(card);document.querySelector('main').append(box);}else box.append(card);
+            const rows=Preview.checklistPreviewRows(body,titleSide||app,app);
+            if(o.plain!==undefined)rows.splice(0,rows.length,...Preview.plainPreviewRows(o.plain,titleSide||app,app));
             Preview.cardPreview(host,rows,{isTask:r=>r.index!==undefined,isChecked:r=>Boolean(r.checked),isMeta:r=>Preview.tagOnly(r.text),level:r=>r.level??0,atomic:r=>Boolean(r.table),render:(r,asText)=>{
-              if(r.table)return Preview.cardTable(document,r.table,{plain:Preview.previewPlain});
+              if(r.table){const t=Preview.cardTable(document,r.table,{plain:Preview.previewPlain});if(r.dir)t.dir=r.dir;return t;}
               const el=make('div',{cls:r.index===undefined||asText?'jotdrop-preview-line':'jotdrop-preview-task'});
               if(r.level)el.classList.add(`jotdrop-level-${r.level}`);
+              if(r.dir)el.dir=r.dir;
               if(r.index===undefined||asText)el.textContent=r.text;else{Preview.renderInlinePreview(el,r.text,r.index);Preview.wrapTaskText(el);el.querySelector('.jotdrop-task-text').dataset.previewTaskText='';el.querySelector('button').setAttribute('aria-label',r.text.slice(2));}
               return el;
             },countLabel:(more,checked)=>more&&checked?`+${more+checked} more (${checked} checked)`:more?`+${more} more`:`+${checked} checked ${checked===1?'item':'items'}`});
@@ -141,6 +147,60 @@ with sync_playwright() as p:
         aftertasks = page.locator('[data-name="aftertasks"]')
         assert state(aftertasks) == {"mode": "mixed", "visible-tasks": "2", "hidden-tasks": "0", "checked-tasks": "0"}, state(aftertasks)
         assert aftertasks.locator(".jd-card-table").count() == 0 and sign(aftertasks) == "…" and no_buttons(aftertasks), sign(aftertasks)
+        # Arabic per line (design rtl-per-regel, part 7, fase 3): every row reads from its own side, its box and the pen's
+        # stroke with it. A Latin card in a left-to-right app stays exactly as it was (checklist point 12): no dir at all.
+        for name in ["levels", "mixed", "heads", "table54", "fits", "article"]:
+            assert page.locator(f'[data-name="{name}"] [dir]').count() == 0, name
+
+        def sides(card):
+            return card.locator(".jotdrop-card-preview > *").evaluate_all("els=>els.map(el=>el.getAttribute('dir'))")
+
+        def geo(card, n):
+            # In view first: elementFromPoint only sees the window.
+            return card.locator(".jotdrop-card-preview > *").nth(n).evaluate("""el=>{el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect(),b=el.querySelector('button'),t=el.querySelector('.jotdrop-task-text')||el,range=document.createRange();range.selectNodeContents(t);const x=range.getBoundingClientRect(),bx=b&&b.getBoundingClientRect();
+              const hit=bx&&document.elementFromPoint(el.getAttribute('dir')==='rtl'?bx.right-3:bx.left+3,bx.top+bx.height/2);
+              return {dir:getComputedStyle(el).direction,left:r.left,right:r.right,boxLeft:bx&&bx.left,boxRight:bx&&bx.right,boxHit:Boolean(hit&&b.contains(hit)),textLeft:x.left,textRight:x.right,strike:el.querySelector('.jotdrop-strike')&&getComputedStyle(el.querySelector('.jotdrop-strike')).scale}}""")
+
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-tasks", "# قائمة التسوق\n- [ ] حليب طازج\n- [ ] Milk for the cat\n\t- [ ] طماطم وخيار\n- [x] خبز", {"title": "قائمة التسوق"}])
+        rtl_tasks = page.locator('[data-name="rtl-tasks"]')
+        assert rtl_tasks.locator("h3").get_attribute("dir") == "rtl"
+        assert state(rtl_tasks) == {"mode": "checklist", "visible-tasks": "3", "hidden-tasks": "0", "checked-tasks": "1"}, state(rtl_tasks)
+        assert sides(rtl_tasks) == ["rtl", "ltr", "rtl"], sides(rtl_tasks)
+        arabic, latin, sub = geo(rtl_tasks, 0), geo(rtl_tasks, 1), geo(rtl_tasks, 2)
+        # The box on the right of an Arabic task, on the left of a Latin one, and whole (not cut off by the card).
+        assert arabic["dir"] == "rtl" and arabic["boxLeft"] >= arabic["textRight"] - 1 and arabic["boxRight"] >= arabic["right"] - 3 and arabic["boxHit"], arabic
+        assert latin["dir"] == "ltr" and latin["boxRight"] <= latin["textLeft"] + 1 and latin["boxLeft"] <= latin["left"] + 3 and latin["boxHit"], latin
+        # An Arabic sub-task is indented from the right.
+        assert sub["dir"] == "rtl" and arabic["right"] - sub["right"] > 15 and abs(sub["left"] - arabic["left"]) < 1, (arabic, sub)
+        # Mixed: a line without letters takes the side of the line above; the pen strikes an Arabic task from the right.
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-mixed", "# ملاحظة\nمقدمة قصيرة\n- [x] خبز أسمر\n- [x] Brown bread\n123\nخاتمة", {"title": "ملاحظة"}])
+        rtl_mixed = page.locator('[data-name="rtl-mixed"]')
+        assert state(rtl_mixed)["mode"] == "mixed" and sides(rtl_mixed) == ["rtl", "rtl", "ltr", "ltr", "rtl"], sides(rtl_mixed)
+        assert geo(rtl_mixed, 1)["strike"] == "-1 1" and geo(rtl_mixed, 2)["strike"] in ("none", "1 1", "1"), (geo(rtl_mixed, 1), geo(rtl_mixed, 2))
+        # A table reads left to right on an Arabic card; an Arabic cell reads from the right.
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-table", "# جدول\n| الاسم | Count |\n|---|---|\n| تفاح | 3 |\n\nسطر تحت الجدول", {"title": "جدول"}])
+        rtl_table = page.locator('[data-name="rtl-table"]')
+        assert sides(rtl_table) == ["ltr", "rtl"], sides(rtl_table)
+        assert rtl_table.locator(".jd-card-table th").first.get_attribute("dir") == "rtl" and rtl_table.locator(".jd-card-table th").nth(1).get_attribute("dir") is None
+        # A plain card: a row per run of one side, no more; an Arabic run aligned right.
+        plain = "سطر أول\nسطر ثان\nEnglish line\n456\nسطر أخير"
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-plain", "# ملاحظة\n" + plain, {"title": "ملاحظة", "plain": plain}])
+        rtl_plain = page.locator('[data-name="rtl-plain"]')
+        assert sides(rtl_plain) == ["rtl", "ltr", "rtl"] and card_rows(rtl_plain) == ["سطر أول\nسطر ثان", "English line\n456", "سطر أخير"], card_rows(rtl_plain)
+        first, english = geo(rtl_plain, 0), geo(rtl_plain, 1)
+        assert first["textRight"] >= first["right"] - 2 and first["textLeft"] > first["left"] + 20 and english["textLeft"] <= english["left"] + 2, (first, english)
+        # A Latin title over an Arabic body: the first lines follow the title until a letter says otherwise.
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-latin-title", "# Shopping\n- [ ] حليب\n- [ ] 2", {"title": "Shopping"}])
+        assert page.locator('[data-name="rtl-latin-title"] h3').get_attribute("dir") is None and sides(page.locator('[data-name="rtl-latin-title"]')) == ["rtl", "rtl"]
+        # A right-to-left app (Obsidian's mod-rtl): a Latin card says it reads left to right, so it stays on the left.
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-app", "# Groceries\n- [ ] milk\n- [ ] bread", {"title": "Groceries", "app": "rtl"}])
+        rtl_app = page.locator('[data-name="rtl-app"]')
+        assert rtl_app.locator("h3").get_attribute("dir") == "ltr" and sides(rtl_app) == ["ltr", "ltr"], sides(rtl_app)
+        milk = geo(rtl_app, 0)
+        assert milk["dir"] == "ltr" and milk["boxLeft"] <= milk["left"] + 3 and milk["boxHit"], milk
+        # A Latin plain card in that app: one row, as before, with its side.
+        page.evaluate("([name,body,o])=>showPreview(name,body,o)", ["rtl-app-plain", "# Note\nFirst\nSecond", {"title": "Note", "app": "rtl", "plain": "First\nSecond"}])
+        assert sides(page.locator('[data-name="rtl-app-plain"]')) == ["ltr"]
         # The sizes are fixed (choice 1 = A): a low window shows the same card (#54).
         page.set_viewport_size({"width": 800, "height": 900})
         page.locator("body").evaluate("el=>dispatchEvent(new Event('resize'))")
@@ -167,6 +227,6 @@ with sync_playwright() as p:
                 assert all(bottom <= 1 for bottom in sizes["rows"]), sizes
             if width == 390:
                 page.screenshot(path=str(shots / "obsidian-mobile.png"), full_page=True)
-        print("Obsidian synthetic DOM (Keep model, lower cards #41/#54): 1/5/10/11/12/100, no buttons, count line, open and checked, original indices, mixed with boxes and checked count, levels, open sub-task, tag line, article, short last line, table first and late, text after tasks, fixed sizes in a low window, small viewport and 200% text PASS")
+        print("Obsidian synthetic DOM (Keep model, lower cards #41/#54): 1/5/10/11/12/100, no buttons, count line, open and checked, original indices, mixed with boxes and checked count, levels, open sub-task, tag line, article, short last line, table first and late, text after tasks, Arabic per line (box, sub-task, pen, table, plain runs, title side, right-to-left app; Latin without dir), fixed sizes in a low window, small viewport and 200% text PASS")
     finally:
         browser.close()

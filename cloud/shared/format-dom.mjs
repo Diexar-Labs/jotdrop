@@ -1,6 +1,6 @@
 // Tables drawn from the formatting core (format.mjs), for the web app, Obsidian and Joplin. Built with
 // createElement and textContent only: what a note says never becomes markup.
-import { cellText } from './format.mjs';
+import { cellText, textDirection } from './format.mjs';
 
 // On a card a table is small (16 Nov 2026, Eric's decision): 3 columns, the header and 3 rows, the rest in words.
 export const CARD_COLUMNS = 3;
@@ -24,6 +24,9 @@ function tableElement(doc, table, columns, rows, fill) {
       const cell = doc.createElement(tag);
       if (table.align[i]) cell.className = `jd-align-${table.align[i]}`;
       fill(cell, source);
+      // The table reads left to right; a cell whose first letter is right-to-left reads from the right (design
+      // rtl-per-regel, part 7).
+      if (textDirection(cell.textContent) === 'rtl') cell.dir = 'rtl';
       tr.append(cell);
     });
     return tr;
