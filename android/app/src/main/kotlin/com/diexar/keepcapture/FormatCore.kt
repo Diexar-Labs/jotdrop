@@ -896,6 +896,67 @@ internal object FormatCore {
         return structure.map { it?.level ?: -1 } to structure.indices.map { itemOf(structure, it) }
     }
 
+    // --- The side of a line: left-to-right or right-to-left (design rtl-per-regel, part 3) -------------------------
+
+    /** Hebrew, Arabic and the scripts next to them, with their presentation forms, and the right-to-left scripts above U+FFFF. */
+    private fun isRightToLeft(point: Int) =
+        point in 0x0590..0x08FF || point in 0xFB1D..0xFDFF || point in 0xFE70..0xFEFF || point in 0x10800..0x10FFF || point in 0x1E800..0x1EFFF
+
+    /**
+     * Whether a text holds a sign of a right-to-left script at all (the scripts above U+FFFF by their first half).
+     * Without one, in a left-to-right app, every line reads left-to-right and nothing has to be worked out.
+     */
+    fun hasRightToLeft(text: CharSequence): Boolean = text.any {
+        it.code in 0x0590..0x08FF || it.code in 0xFB1D..0xFDFF || it.code in 0xFE70..0xFEFF || it.code in 0xD802..0xD803 || it.code in 0xD83A..0xD83B
+    }
+
+    // What a link shows: an embedded file nothing, a link its words, not its address.
+    private val linked = Regex("""!\[\[[^\]\n]*\]\]|!\[[^\]\n]*\]\([^()$SP]*\)|\[\[[^\]\n|]+\|([^\]\n]+)\]\]|\[([^\]\n]+)\]\([^()$SP]+\)""")
+    private val bareUrl = Regex("""(?:https?://|www\.)[^$SP]*""")
+
+    /**
+     * The side a piece of text reads from: "rtl" when its first letter is of a right-to-left script, "ltr" for any
+     * other first letter, "" when it has no letter. Digits, punctuation, emoji and symbols are no letters. A link does
+     * not count: a bare address and an embedded file are skipped, of `[words](address)` and `[[note|words]]` only the
+     * words are read. As textDirection in format.mjs.
+     */
+    fun textDirection(text: String): String {
+        var seen = text
+        if ('[' in seen || "://" in seen || "www." in seen) seen = bareUrl.replace(linked.replace(seen) { it.groupValues[1] + it.groupValues[2] }, "")
+        var at = 0
+        while (at < seen.length) {
+            val point = seen.codePointAt(at)
+            if (Character.isLetter(point)) return if (isRightToLeft(point)) "rtl" else "ltr"
+            at += Character.charCount(point)
+        }
+        return ""
+    }
+
+    /**
+     * The side of every line: "ltr" or "rtl". The first letter of a line decides, with its signs left out (the indent,
+     * a list sign, a task's box, the `#` of a heading, the `>` of a quote, also those behind a `>`) and links as in
+     * [textDirection]. A line without a letter takes the side of the line above it; the first lines take [start] (the
+     * side of the title, or else of the app). Code and tables are always "ltr" and do not pass their side on. As
+     * lineDirections in format.mjs.
+     */
+    fun lineDirections(text: String, start: String = "ltr"): List<String> {
+        val lines = text.split('\n')
+        var side = if (start == "rtl") "rtl" else "ltr"
+        if (side == "ltr" && !hasRightToLeft(text)) return List(lines.size) { "ltr" }
+        val kinds = lineKinds(text)
+        return lines.mapIndexed { index, line ->
+            if (kinds[index] != "text") return@mapIndexed "ltr"
+            var words = withoutCr(line)
+            while (true) {
+                val prefix = linePrefix(words)
+                words = words.substring(prefix.markTo)
+                if (prefix.kind != "quote") break
+            }
+            side = textDirection(words).ifEmpty { side }
+            side
+        }
+    }
+
     /** A tick as one replacement, plus the line the task is on now. */
     data class Tick(val edit: Edit, val line: Int)
 

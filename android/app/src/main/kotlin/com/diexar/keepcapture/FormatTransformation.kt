@@ -12,6 +12,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
@@ -48,7 +49,7 @@ internal class ListMetrics(val taskLine: TextUnit, val toPx: (Float) -> Float, v
  * meanwhile, so `****` is no rule and `~~~~` no code fence. -1 when there is none.
  *
  * With [lists] a list stands in paragraphs of its own (see [layoutBody]). Then one character without width follows the
- * note; every place in the note still has its own number.
+ * note; every place in the note still has its own number. With [sides] every line reads from its own side.
  */
 internal data class FormatTransformation(
     val formatted: Boolean,
@@ -56,14 +57,15 @@ internal data class FormatTransformation(
     val pairFrom: Int = -1,
     val pairTo: Int = -1,
     val lists: ListMetrics? = null,
+    val sides: Sides? = null,
 ) : VisualTransformation {
     private var last: kotlin.Pair<String, Laid>? = null
 
     /** The body as drawn. The field asks for it and so does the editor (for the boxes): it is laid out once. */
     fun laid(source: String): Laid =
         last?.takeIf { it.first == source }?.second ?: run {
-            val laid = if (!formatted || source.length > FORMAT_RAW_ABOVE) Laid(AnnotatedString(renderListBullets(source)), emptyList(), emptyList(), false, IntArray(0))
-                else layoutBody(source, foreground, pairFrom, pairTo, true, lists)
+            val laid = if (!formatted || source.length > FORMAT_RAW_ABOVE) rawBody(source, lists, sides)
+                else layoutBody(source, foreground, pairFrom, pairTo, true, lists, sides)
             last = source to laid
             laid
         }
@@ -78,6 +80,27 @@ internal data class FormatTransformation(
 private class TailMapping(private val length: Int) : OffsetMapping {
     override fun originalToTransformed(offset: Int) = offset
     override fun transformedToOriginal(offset: Int) = minOf(offset, length)
+}
+
+/**
+ * The side every line of a text reads from, "ltr" or "rtl" (design rtl-per-regel, parts 3 and 6.2), and whether the app
+ * itself reads from the right: a line that reads as the app does needs nothing of its own.
+ */
+internal data class Sides(val lines: List<String>, val mirrored: Boolean) {
+    /** The [count] lines from line [from] on, for a piece of the body. Null when the body has no such lines. */
+    fun part(from: Int, count: Int): Sides? =
+        if (from == 0 && count == lines.size) this else if (from >= 0 && count >= 0 && from + count <= lines.size) Sides(lines.subList(from, from + count), mirrored) else null
+}
+
+/**
+ * The sides of the lines of a note's [body] under its [title]: the first letter of a line decides, a line without a
+ * letter reads as the line above it, the first lines as the title, and without a title as the app. Null when nothing
+ * reads from the right, and for a note that shows raw: the body is then laid out as it always was.
+ */
+internal fun bodySides(body: String, title: String, mirrored: Boolean): Sides? {
+    if (body.length > FORMAT_RAW_ABOVE) return null
+    if (!mirrored && !FormatCore.hasRightToLeft(body) && !FormatCore.hasRightToLeft(title)) return null
+    return Sides(FormatCore.lineDirections(body, FormatCore.textDirection(title).ifEmpty { if (mirrored) "rtl" else "ltr" }), mirrored)
 }
 
 /**
@@ -105,27 +128,28 @@ private const val TAIL = "​"
 
 internal fun formatBody(source: String, formatted: Boolean, foreground: Color, pairFrom: Int = -1, pairTo: Int = -1): AnnotatedString =
     if (!formatted || source.length > FORMAT_RAW_ABOVE) AnnotatedString(renderListBullets(source))
-    else layoutBody(source, foreground, pairFrom, pairTo, false, null).text
+    else layoutBody(source, foreground, pairFrom, pairTo, false, null, null).text
 
 /**
  * The ranges the formatted view of the body hides (signs that take no room), for Backspace: see [deletingIntoSigns].
  * The spaces and tabs in front of a list line are among them.
  */
 internal fun hiddenSigns(source: String): List<IntRange> =
-    if (source.length > FORMAT_RAW_ABOVE) emptyList() else layoutBody(source, Color.Black, -1, -1, true, null).hidden
+    if (source.length > FORMAT_RAW_ABOVE) emptyList() else layoutBody(source, Color.Black, -1, -1, true, null, null).hidden
 
 /** A task's box in an open note: its line, where the box stands in the text, and what TalkBack reads. */
 internal data class TaskBox(val line: Int, val at: Int, val checked: Boolean, val label: String)
 
 /** The boxes [layoutBody] draws, as places to tap (#77). */
 internal fun taskBoxes(source: String): List<TaskBox> =
-    if (source.length > FORMAT_RAW_ABOVE || '[' !in source) emptyList() else layoutBody(source, Color.Black, -1, -1, false, null).boxes
+    if (source.length > FORMAT_RAW_ABOVE || '[' !in source) emptyList() else layoutBody(source, Color.Black, -1, -1, false, null, null).boxes
 
 /**
  * [body]: the text is a note's body, where a list line stands where its level puts it and the spaces and tabs in front
- * of it take no room (a table's cell is no body). With [lists] the lists of a body also get their paragraphs.
+ * of it take no room (a table's cell is no body). With [lists] the lists of a body also get their paragraphs, and with
+ * [sides] every line of it reads from its own side.
  */
-private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo: Int, body: Boolean, lists: ListMetrics?): Laid {
+private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo: Int, body: Boolean, lists: ListMetrics?, sides: Sides?): Laid {
     val dark = foreground.luminance() > 0.5f
     val muted = foreground.copy(alpha = 0.55f)
     val link = SpanStyle(textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)
@@ -188,8 +212,13 @@ private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo:
                     style(SpanStyle(fontSize = size, fontWeight = FontWeight.Bold), at(prefix.markTo), lineEnd)
                 }
                 "quote" -> {
-                    shown[at(prefix.markFrom)] = '▎'
-                    style(SpanStyle(color = muted, fontWeight = FontWeight.Bold), at(prefix.markFrom), at(prefix.markFrom) + 1)
+                    // On a line that reads from the right the bar stands against the right edge: a half block drawn half as
+                    // wide has its ink on that side and is as thick as the quarter block (design rtl-per-regel, 6.2). The
+                    // space behind it is drawn wider, for the room the quarter block leaves beside itself on the left.
+                    val fromRight = sides?.lines?.getOrNull(number) == "rtl"
+                    shown[at(prefix.markFrom)] = if (fromRight) '▐' else '▎'
+                    style(SpanStyle(color = muted, fontWeight = FontWeight.Bold, textGeometricTransform = if (fromRight) TextGeometricTransform(scaleX = 0.5f) else null), at(prefix.markFrom), at(prefix.markFrom) + 1)
+                    if (fromRight) style(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 3f)), at(prefix.markFrom) + 1, at(prefix.markTo))
                     style(SpanStyle(fontStyle = FontStyle.Italic), at(prefix.markTo), lineEnd)
                 }
                 "rule" -> {
@@ -205,6 +234,9 @@ private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo:
                     shown[at(open)] = if (prefix.checked) '☑' else '☐'
                     style(boxStyle, at(open), at(open) + 1)
                     hide(at(open) + 1, at(open) + 3)
+                    // On a line that reads from the right the letter in the box would turn around what follows it (an
+                    // address, a number): it shows as the space an open task has there (design rtl-per-regel, 6.2).
+                    if (prefix.checked && sides?.lines?.getOrNull(number) == "rtl") shown[at(open) + 1] = ' '
                     if (prefix.checked) style(SpanStyle(textDecoration = TextDecoration.LineThrough, color = muted), at(prefix.markTo), lineEnd)
                     boxes += TaskBox(number, at(open), prefix.checked, line.substring(prefix.markTo).trim())
                 }
@@ -220,7 +252,7 @@ private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo:
         }
     }
 
-    val paragraphs = if (lists == null) emptyList() else listParagraphs(rows, starts, text.length, lists) { _, row -> row.marker }
+    val paragraphs = if (lists == null) emptyList() else listParagraphs(rows, starts, text.length, lists, sides) { _, row -> row.marker }
     showEdges(paragraphs, text, shown, styles)
     // Hidden signs last: a later style wins, so nothing a span adds (a bigger heading letter) gives them room again.
     for (range in hidden) style(hiddenStyle, range.first, range.last + 1)
@@ -229,15 +261,35 @@ private fun layoutBody(source: String, foreground: Color, pairFrom: Int, pairTo:
 }
 
 /**
+ * The body with the Markdown switch on, and of a note too long to format: the source as it is written. With [sides] a
+ * line that reads from the other side than the app stands in a paragraph that says so, as in the formatted view (design
+ * rtl-per-regel, 18.4); a note without such a line is the one text it always was.
+ */
+private fun rawBody(source: String, lists: ListMetrics?, sides: Sides?): Laid {
+    val text = renderListBullets(source)
+    val paragraphs = if (lists == null || sides == null || source.length > FORMAT_RAW_ABOVE) emptyList()
+        else listParagraphs(emptyList(), lineStarts(source), source.length, lists, sides) { _, row -> row.marker }
+    if (paragraphs.isEmpty()) return Laid(AnnotatedString(text), emptyList(), emptyList(), false, IntArray(0))
+    val shown = text.toCharArray()
+    val styles = mutableListOf<AnnotatedString.Range<SpanStyle>>()
+    showEdges(paragraphs, source, shown, styles)
+    return Laid(AnnotatedString(String(shown) + TAIL, spanStyles = styles, paragraphStyles = paragraphs), emptyList(), emptyList(), true, IntArray(0))
+}
+
+/**
  * Lists in paragraphs of their own (design checklists-77, parts 5 and 6.3): each level stands further to the right, a
  * list with a task leaves the margin to the handles, a long line goes on under its own words, and a task's line is
  * higher. Lines that stand the same way share a paragraph, so a long list is still a few paragraphs. [rows] says what
  * each line is, [starts] where it starts in the text of [length] characters, and [marker] what stands in front of the
  * words of a list line as it is shown.
+ *
+ * With [sides] (design rtl-per-regel, 6.2) a paragraph also says which side its lines read from, so lines next to each
+ * other that read from another side stand in paragraphs of their own. A line that is no list has a paragraph only when
+ * it reads from the other side than the app: the text around the paragraphs reads as the app does.
  */
-private fun listParagraphs(rows: List<ListRow?>, starts: IntArray, length: Int, lists: ListMetrics, marker: (Int, ListRow) -> String): List<AnnotatedString.Range<ParagraphStyle>> {
+private fun listParagraphs(rows: List<ListRow?>, starts: IntArray, length: Int, lists: ListMetrics, sides: Sides?, marker: (Int, ListRow) -> String): List<AnnotatedString.Range<ParagraphStyle>> {
     val paragraphs = mutableListOf<AnnotatedString.Range<ParagraphStyle>>()
-    if (rows.isEmpty()) return paragraphs
+    if (rows.isEmpty() && sides == null) return paragraphs
     // In pixels: where the line starts, and where its words start (lines that wrap go on there).
     val first = FloatArray(rows.size)
     val rest = FloatArray(rows.size)
@@ -249,18 +301,29 @@ private fun listParagraphs(rows: List<ListRow?>, starts: IntArray, length: Int, 
         first[number] = (if (row.shifted) shift else 0f) + step * row.level
         rest[number] = first[number] + lists.width(marker(number, row))
     }
-    fun same(a: Int, b: Int) = first[a] == first[b] && rest[a] == rest[b] && (rows[a]!!.kind == "task") == (rows[b]!!.kind == "task")
+    val app = if (sides?.mirrored == true) "rtl" else "ltr"
+    fun side(number: Int) = sides?.lines?.getOrNull(number)
+    fun stands(number: Int) = rows.getOrNull(number) != null || side(number).let { it != null && it != app }
+    fun same(a: Int, b: Int): Boolean {
+        if (side(a) != side(b)) return false
+        val one = rows.getOrNull(a)
+        val other = rows.getOrNull(b)
+        if (one == null || other == null) return one == null && other == null
+        return first[a] == first[b] && rest[a] == rest[b] && (one.kind == "task") == (other.kind == "task")
+    }
     var number = 0
-    while (number < rows.size) {
-        if (rows[number] == null) { number++; continue }
+    while (number < starts.size) {
+        if (!stands(number)) { number++; continue }
         var end = number
-        while (end + 1 < rows.size && rows[end + 1] != null && same(number, end + 1)) end++
+        while (end + 1 < starts.size && stands(end + 1) && same(number, end + 1)) end++
         // The note's last line takes the character after the note along, so that one starts no line of its own.
-        val to = if (end + 1 < rows.size) starts[end + 1] else length + 1
+        val to = if (end + 1 < starts.size) starts[end + 1] else length + 1
+        val row = rows.getOrNull(number)
         paragraphs += AnnotatedString.Range(
             ParagraphStyle(
-                textIndent = TextIndent(lists.toSp(first[number]), lists.toSp(rest[number])),
-                lineHeight = if (rows[number]!!.kind == "task") lists.taskLine else TextUnit.Unspecified,
+                textDirection = when (side(number)) { "rtl" -> TextDirection.Rtl; "ltr" -> TextDirection.Ltr; else -> TextDirection.Unspecified },
+                textIndent = row?.let { TextIndent(lists.toSp(first[number]), lists.toSp(rest[number])) },
+                lineHeight = if (row?.kind == "task") lists.taskLine else TextUnit.Unspecified,
             ),
             starts[number], to,
         )
@@ -281,8 +344,11 @@ private fun showEdges(paragraphs: List<AnnotatedString.Range<ParagraphStyle>>, t
     }
 }
 
-/** The read view of a note with its lists placed as in the open note: the text as shown, and where each line starts in it. */
-internal class LaidPreview(val text: AnnotatedString, val starts: IntArray)
+/**
+ * The read view of a note with its lists placed as in the open note: the text as shown, and where each line starts in
+ * it. [sided]: every line in it reads from its own side (see [Sides]); else the text is as it came.
+ */
+internal class LaidPreview(val text: AnnotatedString, val starts: IntArray, val sided: Boolean = false)
 
 // What stands in front of the words of a list line in the read view: its box, bullet or number, with the spaces behind it.
 private val previewMarker = Regex("^(?:[☐☑][ \\t]*|•[ \\t]+|\\d{1,9}\\.[ \\t]+)")
@@ -291,15 +357,19 @@ private val previewMarker = Regex("^(?:[☐☑][ \\t]*|•[ \\t]+|\\d{1,9}\\.[ \
  * The read view of a note with links ([preview], from renderPreviewAnnotated on [source]) with its lists in the same
  * paragraphs as the open note (design checklists-77, part 5): the handle of a task then has its margin there too. The
  * read view writes every line of the note on a line of its own; the spaces and tabs in front of a list line take no
- * room, as in the open note. Without [lists], or when the lines do not match, the read view stays as it came.
+ * room, as in the open note. Without [lists], or when the lines do not match, the read view stays as it came. With
+ * [sides], the sides of the lines of [source], every line reads from its own side as in the open note. Not [listed]
+ * (the Markdown switch is on): the lists stay as they came, and only the sides of the lines get their paragraphs.
  */
-internal fun previewInParagraphs(preview: AnnotatedString, source: String, lists: ListMetrics?): LaidPreview {
+internal fun previewInParagraphs(preview: AnnotatedString, source: String, lists: ListMetrics?, sides: Sides? = null, listed: Boolean = true): LaidPreview {
     val shownLines = preview.text.split('\n')
     val starts = IntArray(shownLines.size)
     var offset = 0
     for ((number, line) in shownLines.withIndex()) { starts[number] = offset; offset += line.length + 1 }
-    val rows = if (lists == null || source.length > FORMAT_RAW_ABOVE) emptyList() else listRows(source)
-    if (lists == null || rows.size != shownLines.size) return LaidPreview(preview, starts)
+    val rows = if (!listed || lists == null || source.length > FORMAT_RAW_ABOVE) emptyList() else listRows(source)
+    val sided = sides?.takeIf { it.lines.size == shownLines.size }
+    // A note without a list has no rows: it is laid out here only for the sides of its lines.
+    if (lists == null || (if (rows.isEmpty()) sided == null else rows.size != shownLines.size)) return LaidPreview(preview, starts)
     val shown = preview.text.toCharArray()
     val styles = mutableListOf<AnnotatedString.Range<SpanStyle>>()
     val hidden = mutableListOf<AnnotatedString.Range<SpanStyle>>()
@@ -312,13 +382,15 @@ internal fun previewInParagraphs(preview: AnnotatedString, source: String, lists
         for (index in starts[number] until starts[number] + indent) if (shown[index] == '\t') shown[index] = ' '
         if (indent > 0) hidden += AnnotatedString.Range(hiddenStyle, starts[number], starts[number] + indent)
     }
-    val paragraphs = listParagraphs(rows, starts, shown.size, lists) { number, _ ->
+    val paragraphs = listParagraphs(rows, starts, shown.size, lists, sided) { number, _ ->
         previewMarker.find(shownLines[number].substring(indents[number]))?.value.orEmpty()
     }
+    // Sides that ask nothing of a note without a list: the read view stays as it came.
+    if (paragraphs.isEmpty()) return LaidPreview(preview, starts, sided != null)
     showEdges(paragraphs, preview.text, shown, styles)
     val builder = AnnotatedString.Builder(String(shown) + TAIL)
     for (range in preview.spanStyles + styles + hidden) builder.addStyle(range.item, range.start, range.end)
     for (range in preview.getStringAnnotations(0, preview.length)) builder.addStringAnnotation(range.tag, range.item, range.start, range.end)
     for (range in paragraphs) builder.addStyle(range.item, range.start, range.end)
-    return LaidPreview(builder.toAnnotatedString(), starts)
+    return LaidPreview(builder.toAnnotatedString(), starts, sided != null)
 }

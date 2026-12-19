@@ -74,6 +74,9 @@ fun main(arguments: Array<String>) {
             // The ticked end of a list and "+ List item" (design checklists-77-v2, part 6). Fields of addItem: the line.
             "tail" -> FormatCore.checkedTail(input).joinToString(",") { "${it.from}:${it.to}:${it.count}" }
             "addItem" -> placed(FormatCore.addItemEdit(input, fields[2].toInt()))
+            // The side of a line (design rtl-per-regel, part 3). Field of directions: the side the note starts with.
+            "directions" -> FormatCore.lineDirections(input, fields[2]).joinToString(",")
+            "direction" -> FormatCore.textDirection(input)
             else -> error("Unknown case ${fields[0]}")
         }
     }

@@ -107,9 +107,6 @@ private val CROSS_REACH = 36.dp
 private val DRAG_SCROLL_EDGE = 56.dp
 private val DRAG_SCROLL_SPEED = 900.dp
 
-// Hebrew, Arabic and the scripts next to them, with their presentation forms.
-private fun CharSequence.hasRightToLeft() = any { it.code in 0x0590..0x08FF || it.code in 0xFB1D..0xFDFF || it.code in 0xFE70..0xFEFF }
-
 /**
  * The grips on the tasks of an open note, laid over its text (design checklists-77, parts 5 and 6): a handle of six
  * dots in the margin in front of every task, and a cross in the other margin on the task with the caret (not while
@@ -136,7 +133,8 @@ private fun CharSequence.hasRightToLeft() = any { it.code in 0x0590..0x08FF || i
  * of the ticked items, and with [bounded] it is not drawn outside its own piece either). [caret] is the line with the
  * caret, or -1: no cross (the read view has no caret). With [raw] the text shows its Markdown signs: a list is not moved
  * aside there, so the handle is as wide as the margin, and a tap on it ticks nothing. A screen reader does not see the
- * handles (it cannot drag): the box has the same moves as actions.
+ * handles (it cannot drag): the box has the same moves as actions. [sided]: the lines of this text were given the side
+ * they read from, so a line can read from the right without a letter that does (it reads as the line above it).
  */
 @Composable
 internal fun ListGrips(
@@ -155,6 +153,7 @@ internal fun ListGrips(
     raw: Boolean = false,
     place: PiecePlace = PiecePlace.FREE,
     bounded: Boolean = false,
+    sided: Boolean = false,
     onTick: (Int) -> Unit,
 ) {
     DisposableEffect(bands) { onDispose { bands.clear() } }
@@ -167,7 +166,7 @@ internal fun ListGrips(
     val scope = rememberCoroutineScope()
     // On a phone that reads right to left every line starts at the right; else only a line of such words can.
     val mirrored = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val mayRtl = remember(layout, mirrored) { mirrored || layout.layoutInput.text.hasRightToLeft() }
+    val mayRtl = remember(layout, mirrored, sided) { mirrored || sided || FormatCore.hasRightToLeft(layout.layoutInput.text) }
     val byLine = remember(boxes) { boxes.associateBy { it.line } }
     val margin = with(density) { BODY_MARGIN.roundToPx() }
     // The handle's place to touch: from the screen's edge to where the box of a task that is not a sub-item starts

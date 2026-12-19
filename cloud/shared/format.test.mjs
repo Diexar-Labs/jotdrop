@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { activeFormats, addItemEdit, applyFormat, backspaceEdit, blocks, cellSource, cellText, checkedTail, checklistEdit, deleteCheckedEdit, deleteItemEdit, dropItemEdit, dropSlots, emptyPair, indentEdit, inlineSpans, insertTable, itemBackspaceEdit, itemSpan, linePrefix, listEnterEdit, listItems, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tableCells, tableEdit, tickEdit, uncheckAllEdit } from './format.mjs';
+import { activeFormats, addItemEdit, applyFormat, backspaceEdit, blocks, cellSource, cellText, checkedTail, checklistEdit, deleteCheckedEdit, deleteItemEdit, dropItemEdit, dropSlots, emptyPair, indentEdit, inlineSpans, insertTable, itemBackspaceEdit, itemSpan, lineDirections, linePrefix, listEnterEdit, listItems, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tableCells, tableEdit, textDirection, tickEdit, uncheckAllEdit } from './format.mjs';
 
 // The same cases run on Android (scripts/check-format-android.mjs), so every app sees the same tables.
 const vectors = JSON.parse(readFileSync(new URL('./format-vectors.json', import.meta.url), 'utf8'));
@@ -239,6 +239,54 @@ test('the item a line belongs to', () => {
     });
   }
   assert.ok(more >= 8, `the texts hold enough lines of more text (${more})`);
+});
+
+test('the side of a line: its first letter decides, signs and addresses do not', () => {
+  for (const vector of vectors.direction) assert.equal(textDirection(vector.text), vector.expect, vector.name);
+  for (const vector of vectors.directions) assert.deepEqual(lineDirections(vector.text, vector.start), vector.expect, vector.name);
+  // Every sign a line can start with, in front of a word from the vectors: the word decides, never the sign.
+  const words = { rtl: vectors.direction[0].text, ltr: 'English' };
+  assert.equal(textDirection(words.rtl), 'rtl');
+  for (const sign of ['', '- ', '* ', '+ ', '1. ', '12) ', '- [ ] ', '- [x] ', '* [X] ', '+ [x] ', '# ', '### ', '> ', '> > ', '>> ', '\t- [x] ', '    - [ ] ', '> - [x] ', '> 1. ', '  > # ']) {
+    for (const start of ['ltr', 'rtl']) {
+      for (const side of ['rtl', 'ltr']) assert.deepEqual(lineDirections(sign + words[side], start), [side], `${JSON.stringify(sign)} in front of a ${side} word`);
+      // The sign alone has no letter that decides: it takes the side it starts with.
+      assert.deepEqual(lineDirections(`${sign}\n${sign}`, start), [start, start], `${JSON.stringify(sign)} alone`);
+    }
+  }
+});
+
+test('every line has a side, code and tables read from the left, and the start only reaches the lines above the first letter', () => {
+  const fixed = readdirSync(fixtures).map((name) => readFileSync(new URL(name, fixtures), 'utf8'));
+  const texts = [...vectors.directions.map((vector) => vector.text), ...vectors.levels.map((vector) => vector.text), ...vectors.blocks.map((vector) => vector.text), ...fixed];
+  let mixed = 0;
+  for (const text of texts) {
+    const fromLeft = lineDirections(text, 'ltr'), fromRight = lineDirections(text, 'rtl'), count = text.split('\n').length;
+    assert.equal(fromLeft.length, count, 'one answer per line');
+    assert.equal(fromRight.length, count, 'one answer per line');
+    assert.deepEqual(lineDirections(text), fromLeft, 'a note starts from the left unless told otherwise');
+    for (const side of [...fromLeft, ...fromRight]) assert.ok(side === 'ltr' || side === 'rtl');
+    const plain = Array.from({ length: count }, () => true);
+    for (const run of blocks(text)) {
+      if (run.kind === 'text') continue;
+      for (let line = run.fromLine; line <= run.toLine; line++) {
+        plain[line] = false;
+        assert.equal(fromLeft[line], 'ltr', 'code and tables read from the left');
+        assert.equal(fromRight[line], 'ltr', 'code and tables read from the left');
+      }
+    }
+    // Above the first line with a letter every line of text has the side the note starts with; from that line on the
+    // start makes no difference.
+    const first = fromLeft.findIndex((side, line) => plain[line] && side === fromRight[line]);
+    fromLeft.forEach((side, line) => {
+      if (first >= 0 && line >= first) return assert.equal(side, fromRight[line], 'the start does not reach past the first letter');
+      if (plain[line]) assert.deepEqual([side, fromRight[line]], ['ltr', 'rtl'], 'a line above the first letter takes the start');
+    });
+    if (new Set(fromLeft).size === 2) mixed++;
+  }
+  assert.ok(mixed >= 15, `the texts hold enough notes with both sides (${mixed})`);
+  // A note without a right-to-left letter is all left-to-right: nothing changes for it.
+  for (const text of [...fixed, ...vectors.levels.map((vector) => vector.text)]) assert.ok(lineDirections(text).every((side) => side === 'ltr'));
 });
 
 test('ticking a task, with and without moving it', () => {
