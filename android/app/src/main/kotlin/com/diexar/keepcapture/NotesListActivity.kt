@@ -178,6 +178,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
@@ -185,6 +186,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -2409,6 +2411,9 @@ private fun NotesGrid(
         }
     }
 
+    // In a right-to-left app the grid counts a card's x from its right edge (the start), a finger's x still from the
+    // left. The finger is mirrored into the grid's terms, else a tap, press or drag took the card in the other column.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val handleDragStart: (NoteSummary, Offset) -> Unit = { note, localOffset ->
         draggingUri = note.uri
         pendingOrder = ordered
@@ -2424,7 +2429,7 @@ private fun NotesGrid(
         startAutoScrollLoop()
     }
     val handleDragMove: (NoteSummary, Offset) -> Unit = { _, total ->
-        dragOffset = total
+        dragOffset = if (rtl) Offset(-total.x, total.y) else total
         recompute()
     }
     val handleDragEnd: (NoteSummary) -> Unit = { note ->
@@ -2452,13 +2457,14 @@ private fun NotesGrid(
     val density = LocalDensity.current
     val placementSpec = remember { tween<IntOffset>(220, easing = FastOutSlowInEasing) }
     val hitTest: (Offset) -> Pair<NoteSummary, Offset>? = { position ->
+        val x = if (rtl) gridState.layoutInfo.viewportSize.width - position.x else position.x
         val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
             info.key is String && (info.key as String).startsWith("note:") &&
-                position.x >= info.offset.x && position.x <= info.offset.x + info.size.width &&
+                x >= info.offset.x && x <= info.offset.x + info.size.width &&
                 position.y >= info.offset.y && position.y <= info.offset.y + info.size.height
         }
         val note = ordered.firstOrNull { item?.key == noteKey(it) }
-        if (item != null && note != null) note to (position - Offset(item.offset.x.toFloat(), item.offset.y.toFloat()))
+        if (item != null && note != null) note to Offset(x - item.offset.x, position.y - item.offset.y)
         else null
     }
     // The long press itself turns selection on or off; the detector must keep running through that, so it reads these
