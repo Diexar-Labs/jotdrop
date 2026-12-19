@@ -811,6 +811,58 @@ export function listItems(text) {
   return structure.map((_, index) => itemOf(structure, index));
 }
 
+// --- The side of a line: left-to-right or right-to-left (design rtl-per-regel, part 3) -----------------------------
+
+// Hebrew, Arabic and the scripts next to them, with their presentation forms, and the right-to-left scripts above U+FFFF.
+const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+const LETTER = /\p{L}/u;
+// What a link shows: an embedded file nothing, a link its words, not its address.
+const LINKED = /!\[\[[^\]\n]*\]\]|!\[[^\]\n]*\]\([^()\s]*\)|\[\[[^\]\n|]+\|([^\]\n]+)\]\]|\[([^\]\n]+)\]\([^()\s]+\)/g;
+const BARE_URL = /(?:https?:\/\/|www\.)\S*/g;
+
+/**
+ * The side a piece of text reads from: 'rtl' when its first letter is of a right-to-left script, 'ltr' for any other
+ * first letter, '' when it has no letter. Digits, punctuation, emoji and symbols are no letters. A link does not
+ * count: a bare address and an embedded file are skipped, of `[words](address)` and `[[note|words]]` only the words
+ * are read. For a title, a table cell, or the words of a line behind its signs.
+ * @param {string} text
+ * @returns {'ltr' | 'rtl' | ''}
+ */
+export function textDirection(text) {
+  let seen = String(text);
+  if (/\[|:\/\/|www\./.test(seen)) seen = seen.replace(LINKED, '$1$2').replace(BARE_URL, '');
+  const letter = LETTER.exec(seen);
+  return letter ? (RTL.test(letter[0]) ? 'rtl' : 'ltr') : '';
+}
+
+/**
+ * The side of every line: 'ltr' or 'rtl'. The first letter of a line decides, with its signs left out (the indent,
+ * a list sign, a task's box, the `#` of a heading, the `>` of a quote, also those behind a `>`) and links as in
+ * textDirection. A line without a letter takes the side of the line above it; the first lines take `start` (the side
+ * of the title, or else of the app). Code and tables are always 'ltr' and do not pass their side on. The text itself
+ * never changes: the side is worked out anew each time.
+ * @param {string} text
+ * @param {'ltr' | 'rtl'} [start]
+ * @returns {('ltr' | 'rtl')[]}
+ */
+export function lineDirections(text, start = 'ltr') {
+  const source = String(text), lines = source.split('\n');
+  let side = start === 'rtl' ? 'rtl' : 'ltr';
+  if (side === 'ltr' && !RTL.test(source)) return lines.map(() => 'ltr');
+  const kinds = lineKinds(source);
+  return lines.map((line, index) => {
+    if (kinds[index] !== 'text') return 'ltr';
+    let words = withoutCr(line);
+    for (;;) {
+      const prefix = linePrefix(words);
+      words = words.slice(prefix.markTo);
+      if (prefix.kind !== 'quote') break;
+    }
+    side = textDirection(words) || side;
+    return side;
+  });
+}
+
 /** The task on a list line (its linePrefix), or null: a bullet, a numbered line, more text, a line outside a list. */
 function taskAt(lines, structure, line) {
   if (!(structure[line]?.level >= 0)) return null;

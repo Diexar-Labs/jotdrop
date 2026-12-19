@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
@@ -50,9 +51,13 @@ object HomeWidgets {
     }
 }
 
-/** What a note looks like on a widget: its title and rows, where a checklist row knows its place in the note. */
+/**
+ * What a note looks like on a widget: its title and rows, where a checklist row knows its place in the note. A row
+ * has the [Row.side] of its line ("rtl" or "ltr", design 3), or none when the note has no letter from the right and
+ * the phone reads from the left.
+ */
 object NoteWidgetContent {
-    data class Row(val text: String, val checklistIndex: Int?, val checked: Boolean)
+    data class Row(val text: String, val checklistIndex: Int?, val checked: Boolean, val side: String? = null)
     data class Content(val title: String?, val rows: List<Row>)
 
     private const val MAX_ROWS = 100
@@ -61,16 +66,18 @@ object NoteWidgetContent {
     private val attachment = Regex("^!\\[\\[.*\\]\\]$|^!\\[.*\\]\\(.*\\)$")
 
     fun parse(note: String): Content {
-        val lines = FrontmatterParser.parse(note).body.split(Regex("\\r?\\n"))
+        val body = FrontmatterParser.parse(note).body
+        val lines = body.split(Regex("\\r?\\n"))
         var title: String? = null
         var index = 0
         var first = true
         val rows = mutableListOf<Row>()
-        for (line in lines) {
+        val from = mutableListOf<Int>()
+        for ((at, line) in lines.withIndex()) {
             val match = item.find(line)
             if (match != null) {
                 val text = match.groupValues[2].trim()
-                if (rows.size < MAX_ROWS) rows += Row(text, index, match.groupValues[1] != " ")
+                if (rows.size < MAX_ROWS) { rows += Row(text, index, match.groupValues[1] != " "); from += at }
                 index++
                 first = false
                 continue
@@ -79,10 +86,14 @@ object NoteWidgetContent {
             if (trimmed.isEmpty() || attachment.matches(trimmed)) continue
             val title1 = heading.find(trimmed)?.groupValues?.get(1)?.trim()
             if (first && title1 != null) title = title1
-            else if (rows.size < MAX_ROWS) rows += Row(title1 ?: trimmed, null, false)
+            else if (rows.size < MAX_ROWS) { rows += Row(title1 ?: trimmed, null, false); from += at }
             first = false
         }
-        return Content(title, rows)
+        // The home screen follows the language of the phone, not that of the app. Without a heading the first lines
+        // take the side of the phone.
+        val mirrored = Resources.getSystem().configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val sides = bodySides(body, title ?: "", mirrored)?.lines?.takeIf { it.size == lines.size } ?: return Content(title, rows)
+        return Content(title, rows.mapIndexed { i, row -> row.copy(side = sides[from[i]]) })
     }
 }
 
@@ -213,8 +224,10 @@ private class NoteWidgetRows(private val context: Context, private val id: Int) 
     }
 
     override fun getViewAt(position: Int): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_note_item)
-        val row = rows.getOrNull(position) ?: return views
+        val row = rows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_note_item)
+        // A row with a side has a layout that reads from that side, the box included; the views in it are the same.
+        val layout = when (row.side) { "rtl" -> R.layout.widget_note_item_rtl; "ltr" -> R.layout.widget_note_item_ltr; else -> R.layout.widget_note_item }
+        val views = RemoteViews(context.packageName, layout)
         views.setTextViewText(R.id.widget_note_item_text, row.text)
         val strike = if (row.checked) Paint.STRIKE_THRU_TEXT_FLAG else 0
         views.setInt(R.id.widget_note_item_text, "setPaintFlags", strike or Paint.ANTI_ALIAS_FLAG)
@@ -233,7 +246,7 @@ private class NoteWidgetRows(private val context: Context, private val id: Int) 
 
     override fun getCount() = rows.size
     override fun getLoadingView(): RemoteViews? = null
-    override fun getViewTypeCount() = 1
+    override fun getViewTypeCount() = 3
     override fun getItemId(position: Int) = position.toLong()
     override fun hasStableIds() = false
     override fun onCreate() = Unit

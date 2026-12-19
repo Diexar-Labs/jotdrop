@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activeFormats, addItemEdit, applyFormat, backspaceEdit, blocks, cellSource, cellText, checkedTail, checklistEdit, deleteCheckedEdit, deleteItemEdit, dropItemEdit, dropSlots, emptyPair, indentEdit, inlineSpans, itemBackspaceEdit, itemSpan, linePrefix, listEnterEdit, listItems, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tableCells, tableEdit, tickEdit, uncheckAllEdit } from '../cloud/shared/format.mjs';
+import { activeFormats, addItemEdit, applyFormat, backspaceEdit, blocks, cellSource, cellText, checkedTail, checklistEdit, deleteCheckedEdit, deleteItemEdit, dropItemEdit, dropSlots, emptyPair, indentEdit, inlineSpans, itemBackspaceEdit, itemSpan, lineDirections, linePrefix, listEnterEdit, listItems, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tableCells, tableEdit, textDirection, tickEdit, uncheckAllEdit } from '../cloud/shared/format.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const code = (value) => Buffer.from(value, 'utf8').toString('base64');
@@ -58,6 +58,9 @@ const answer = {
   // The ticked end of a list and "+ List item" (design checklists-77-v2, part 6).
   tail: (text) => checkedTail(text).map((tail) => [tail.from, tail.to, tail.count].join(':')).join(','),
   addItem: (text, line) => placed(addItemEdit(text, Number(line))),
+  // The side of a line (design rtl-per-regel, part 3): of every line of a note, and of one piece of text.
+  directions: (text, start) => lineDirections(text, start).join(','),
+  direction: (text) => textDirection(text),
 };
 // The inserted text as UTF-16 units: a random selection can cut an emoji in half, which UTF-8 cannot carry.
 const units = (value) => Array.from({ length: value.length }, (_, i) => value.charCodeAt(i).toString(16)).join('.');
@@ -308,6 +311,29 @@ const signs = (kind) => tally('itemBackspace', (text, from, to, hidden = '') => 
 });
 const joining = signs('join'), first = signs('first');
 assert.ok(joining > 3000 && first > 1000, `the lists give enough items that join the line above (${joining}) and first lines that lose their sign (${first})`);
+
+// The side of a line (design rtl-per-regel, part 3): the cases of the vectors, every line of them and of the pools
+// above on its own, and random notes of those lines, so Arabic, Hebrew and Latin lines stand between signs, links,
+// code, tables, empty lines and CRLF. Every note starts once from the left and once from the right. A space that only
+// JavaScript calls whitespace ends an address in both.
+for (const vector of vectors.direction) cases.push(['direction', vector.text]);
+for (const vector of vectors.directions) cases.push(['directions', vector.text, vector.start ?? 'ltr']);
+const address = vectors.direction.find((vector) => /^https?:\/\/\S+$/.test(vector.text)).text, word = vectors.direction[0].text.split(' ')[0];
+const spaced = [160, 0x2003, 0x3000, 0xFEFF, 0x85, 0x1C].map((space) => address + String.fromCharCode(space) + word);
+assert.deepEqual(spaced.map(textDirection), ['rtl', 'rtl', 'rtl', 'rtl', '', ''], 'the first four end an address, the last two are part of it');
+// Such a space inside the brackets of a link: no link at all, so its own letters are read.
+spaced.push(`![x](${address}${String.fromCharCode(160)}c) ${word}`, `[12](${address}${String.fromCharCode(0x2003)}c) ${word}`);
+assert.deepEqual(spaced.slice(-2).map(textDirection), ['ltr', 'ltr']);
+const sidePool =[...new Set([...vectors.direction.map((vector) => vector.text), ...vectors.directions.flatMap((vector) => vector.text.split('\n')),
+  ...spaced, ...listPool, ...lines, ...pool])];
+for (const line of sidePool) cases.push(['direction', line], ['directions', line, 'ltr'], ['directions', line, 'rtl']);
+for (let i = 0; i < 1500; i++) {
+  const text = Array.from({ length: 1 + Math.floor(random() * 9) }, () => pick(sidePool)).join('\n');
+  cases.push(['directions', text, 'ltr'], ['directions', text, 'rtl']);
+}
+for (const text of listTexts) cases.push(['directions', text, 'rtl']);
+const twoSided = cases.filter(([kind, text, start]) => kind === 'directions' && new Set(lineDirections(text, start)).size === 2).length;
+assert.ok(twoSided > 1500, `the notes give enough texts with both sides (${twoSided})`);
 
 const temporary = mkdtempSync(path.join(tmpdir(), 'jotdrop-android-format-'));
 try {

@@ -47,6 +47,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -214,18 +215,30 @@ fun DrawScope.drawPenLines(layout: TextLayoutResult, tasks: Map<Int, IntRange>, 
         if (start >= visibleEnd || start > range.last) continue
         val end = minOf(range.last + 1, visibleEnd)
         val pen = progress(index)
+        // A task that reads from the right is struck from its right end to its left, as it is read (design rtl-per-regel, 6.4).
+        val rtl = layout.getParagraphDirection(start) == ResolvedTextDirection.Rtl
         for (line in layout.getLineForOffset(start)..layout.getLineForOffset(end - 1)) {
-            val left = if (line == layout.getLineForOffset(start)) layout.getHorizontalPosition(start, true) else layout.getLineLeft(line)
-            val right = if (line == layout.getLineForOffset(end - 1)) layout.getHorizontalPosition(end, true) else layout.getLineRight(line)
+            val left: Float
+            val right: Float
+            if (rtl) {
+                // On its first line the words start where the sign before them (a space, or the box) ends; not at the
+                // place of their first character, which is on the far side of a first word from the left.
+                left = layout.getLineLeft(line)
+                right = if (line == layout.getLineForOffset(start)) layout.getBoundingBox(start - 1).left else layout.getLineRight(line)
+            } else {
+                left = if (line == layout.getLineForOffset(start)) layout.getHorizontalPosition(start, true) else layout.getLineLeft(line)
+                right = if (line == layout.getLineForOffset(end - 1)) layout.getHorizontalPosition(end, true) else layout.getLineRight(line)
+            }
             if (right <= left) continue
             val y = (layout.getLineTop(line) + layout.getLineBottom(line)) / 2
             val width = right - left + 4.dp.toPx()
+            val run = if (rtl) -width else width
             val lift = 2.dp.toPx()
             // The same slightly wavy stroke as on the website (viewBox 100 x 10).
             val path = Path().apply {
-                moveTo(left - 2.dp.toPx(), y + lift * 0.2f)
-                relativeCubicTo(width * 0.17f, -lift, width * 0.29f, lift * 0.5f, width * 0.49f, -lift * 0.25f)
-                relativeCubicTo(width * 0.2f, -lift * 0.5f, width * 0.32f, -lift * 0.5f, width * 0.49f, lift * 0.25f)
+                moveTo(if (rtl) right + 2.dp.toPx() else left - 2.dp.toPx(), y + lift * 0.2f)
+                relativeCubicTo(run * 0.17f, -lift, run * 0.29f, lift * 0.5f, run * 0.49f, -lift * 0.25f)
+                relativeCubicTo(run * 0.2f, -lift * 0.5f, run * 0.32f, -lift * 0.5f, run * 0.49f, lift * 0.25f)
             }
             if (pen < 1f) {
                 val measure = PathMeasure().apply { setPath(path, false) }

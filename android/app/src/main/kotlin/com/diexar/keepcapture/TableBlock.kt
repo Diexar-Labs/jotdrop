@@ -7,13 +7,16 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 
@@ -122,53 +127,57 @@ internal fun TableGrid(
 
     val shape = RoundedCornerShape(8.dp)
     val scroll = rememberScrollState()
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(background)
-            .border(1.dp, foreground.copy(alpha = 0.2f), shape)
-            .then(if (editable) Modifier else Modifier.clickable(onClick = onTap))
-            .horizontalScroll(scroll),
-    ) {
-        Layout(content = {
-            for (row in 0 until rows) for (column in 0 until columns) key(row, column) {
-                val cellSource = if (row == 0) table.header[column] else table.rows[row - 1][column]
-                TableCellBox(
-                    source = cellSource,
-                    row = row,
-                    column = column,
-                    align = table.align.getOrElse(column) { "" },
-                    shape = Triple(rows, columns, table.align),
-                    foreground = foreground,
-                    background = background,
-                    editable = editable,
-                    requester = requester(row, column),
-                    onCommit = { text -> onEdit(FormatCore.TableOp("setCell", row = row, column = column, text = text)) },
-                    onNext = { next(row, column) },
-                    onFocus = { cell -> onCell(cell?.let { TableCell(index, row, column, rows, columns, table.align.getOrElse(column) { "" }, it.first, it.second) }) },
-                )
-            }
-        }) { measurables, _ ->
-            val minWidth = 56.dp.roundToPx()
-            val maxWidth = 220.dp.roundToPx()
-            val widths = IntArray(columns) { column ->
-                (0 until rows).maxOf { measurables[it * columns + column].maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(minWidth, maxWidth)
-            }
-            val heights = IntArray(rows) { row -> (0 until columns).maxOf { measurables[row * columns + it].minIntrinsicHeight(widths[it]) } }
-            val placeables = measurables.mapIndexed { i, cell -> cell.measure(Constraints.fixed(widths[i % columns], heights[i / columns])) }
-            val width = widths.sum()
-            layout(width, heights.sum()) {
-                // The first column stands still: placed where the visible part of the frame starts, over the others.
-                val fixed = if (columns > 1) scroll.value.coerceIn(0, maxOf(0, width - widths[0])) else 0
-                var y = 0
-                for (row in 0 until rows) {
-                    var x = 0
-                    for (column in 0 until columns) {
-                        val cell = placeables[row * columns + column]
-                        if (column == 0) cell.place(fixed, y, zIndex = 1f) else cell.place(x, y)
-                        x += widths[column]
+    // A table is always laid out from the left (design 3): its columns, the sideways scroll and the first column
+    // that stands still at scroll.value only agree with each other in Ltr, also in an app that is mirrored.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(background)
+                .border(1.dp, foreground.copy(alpha = 0.2f), shape)
+                .then(if (editable) Modifier else Modifier.clickable(onClick = onTap))
+                .horizontalScroll(scroll),
+        ) {
+            Layout(content = {
+                for (row in 0 until rows) for (column in 0 until columns) key(row, column) {
+                    val cellSource = if (row == 0) table.header[column] else table.rows[row - 1][column]
+                    TableCellBox(
+                        source = cellSource,
+                        row = row,
+                        column = column,
+                        align = table.align.getOrElse(column) { "" },
+                        shape = Triple(rows, columns, table.align),
+                        foreground = foreground,
+                        background = background,
+                        editable = editable,
+                        requester = requester(row, column),
+                        onCommit = { text -> onEdit(FormatCore.TableOp("setCell", row = row, column = column, text = text)) },
+                        onNext = { next(row, column) },
+                        onFocus = { cell -> onCell(cell?.let { TableCell(index, row, column, rows, columns, table.align.getOrElse(column) { "" }, it.first, it.second) }) },
+                    )
+                }
+            }) { measurables, _ ->
+                val minWidth = 56.dp.roundToPx()
+                val maxWidth = 220.dp.roundToPx()
+                val widths = IntArray(columns) { column ->
+                    (0 until rows).maxOf { measurables[it * columns + column].maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(minWidth, maxWidth)
+                }
+                val heights = IntArray(rows) { row -> (0 until columns).maxOf { measurables[row * columns + it].minIntrinsicHeight(widths[it]) } }
+                val placeables = measurables.mapIndexed { i, cell -> cell.measure(Constraints.fixed(widths[i % columns], heights[i / columns])) }
+                val width = widths.sum()
+                layout(width, heights.sum()) {
+                    // The first column stands still: placed where the visible part of the frame starts, over the others.
+                    val fixed = if (columns > 1) scroll.value.coerceIn(0, maxOf(0, width - widths[0])) else 0
+                    var y = 0
+                    for (row in 0 until rows) {
+                        var x = 0
+                        for (column in 0 until columns) {
+                            val cell = placeables[row * columns + column]
+                            if (column == 0) cell.place(fixed, y, zIndex = 1f) else cell.place(x, y)
+                            x += widths[column]
+                        }
+                        y += heights[row]
                     }
-                    y += heights[row]
                 }
             }
         }
@@ -197,7 +206,9 @@ private fun TableCellBox(
         TextStyle(
             color = foreground,
             fontWeight = if (row == 0) FontWeight.Bold else null,
-            textAlign = when (align) { "center" -> TextAlign.Center; "right" -> TextAlign.End; else -> TextAlign.Start },
+            textAlign = when (align) { "center" -> TextAlign.Center; "right" -> TextAlign.Right; "left" -> TextAlign.Left; else -> TextAlign.Start },
+            // Each cell takes its side from its first letter: an Arabic cell reads from the right.
+            textDirection = TextDirection.Content,
         ),
     )
     val tint = when {
@@ -216,7 +227,7 @@ private fun TableCellBox(
         }
         .padding(horizontal = 8.dp, vertical = 6.dp)
     if (!editable) {
-        Box(frame) { Text(formatBody(FormatCore.cellText(source), true, foreground), style = style) }
+        Box(frame) { Text(formatBody(FormatCore.cellText(source), true, foreground), style = style, modifier = if (FormatCore.hasRightToLeft(source)) Modifier.fillMaxWidth() else Modifier) }
         return
     }
 
@@ -268,7 +279,7 @@ private fun TableCellBox(
                 take(next)
                 if (enter) onNext()
             },
-            modifier = Modifier
+            modifier = (if (FormatCore.hasRightToLeft(shown.text)) Modifier.fillMaxWidth() else Modifier)
                 .focusRequester(requester)
                 .onFocusChanged { state ->
                     if (state.isFocused == focused) return@onFocusChanged

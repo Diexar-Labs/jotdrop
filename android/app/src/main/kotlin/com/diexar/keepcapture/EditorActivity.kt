@@ -200,6 +200,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -2217,6 +2218,11 @@ private fun EditorBody(
     // The piece that holds the caret should get the focus: "+ List item" puts the caret in its new task.
     var focusCaret by remember { mutableStateOf(caretOnOpen) }
     val laidOut = formatted && value.text.length <= FORMAT_RAW_ABOVE
+    // The side every line of the body reads from (design rtl-per-regel, 6.2): its first letter decides, and the first
+    // lines read as the title does. Null when nothing reads from the right: the body is then laid out as it always was.
+    // With the Markdown switch on the lines read from the same sides (Eric, 18 Dec); a note too long to format has none.
+    val mirrored = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val sides = remember(value.text, title, mirrored, bodyTooTall) { if (bodyTooTall) null else bodySides(value.text, title, mirrored) }
     val pieces = when {
         bodyTooTall -> emptyList()
         laidOut -> pieceLayout.update(value.text, listOf(layoutKey, relayout, checkedParts), checkedParts, value.selection.min, acts)
@@ -2405,7 +2411,8 @@ private fun EditorBody(
             enabled = !bodyTooTall,
             singleLine = true,
             placeholder = { Text(stringResource(R.string.editor_title_hint), color = foreground.copy(alpha = 0.5f)) },
-            textStyle = MaterialTheme.typography.titleLarge,
+            // The first letter of the title decides which side it reads from (design rtl-per-regel, 6.3).
+            textStyle = MaterialTheme.typography.titleLarge.copy(textDirection = TextDirection.Content),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.Transparent,
@@ -2432,7 +2439,7 @@ private fun EditorBody(
             TextButton(onClick = onEditBody) {
                 Text(stringResource(R.string.editor_title_edit), color = foreground)
             }
-            if (!split) PreviewText(preview, value.text, value.text, 0, 0, places, taskLine, formatted, onTick, items, gripScroll, foreground, tableBackground, openLinkLabel, ::openLink, onEditBody, Modifier.fillMaxWidth().then(if (addAtEnd < 0) Modifier.heightIn(min = 200.dp) else Modifier).padding(16.dp), bounded = addAtEnd >= 0)
+            if (!split) PreviewText(preview, value.text, value.text, 0, 0, places, taskLine, formatted, onTick, items, gripScroll, foreground, tableBackground, openLinkLabel, ::openLink, onEditBody, Modifier.fillMaxWidth().then(if (addAtEnd < 0) Modifier.heightIn(min = 200.dp) else Modifier).padding(16.dp), bounded = addAtEnd >= 0, sides = sides)
             else Column(Modifier.fillMaxWidth().then(if (addAtEnd < 0 && pieces.last().kind != "checked") Modifier.heightIn(min = 200.dp) else Modifier).padding(16.dp)) {
                 // The same pieces as when editing: text as text with its links, a table as a grid; a tap edits. The
                 // ticked items of a list stand under their header here too.
@@ -2446,7 +2453,7 @@ private fun EditorBody(
                     ) else if (piece.kind != "checked" || !folded) {
                         val shown = remember(part, foreground) { renderPreviewAnnotated(part, foreground, underlineLinks = false) }
                         val linesAbove = value.text.substring(0, piece.from).count { it == '\n' }
-                        PreviewText(shown, part, value.text, linesAbove, piece.from, places, taskLine, formatted, { onTick(linesAbove + it) }, items, gripScroll, foreground, tableBackground, openLinkLabel, ::openLink, onEditBody, Modifier.fillMaxWidth(), placeOf(pieces, i), bounded = true)
+                        PreviewText(shown, part, value.text, linesAbove, piece.from, places, taskLine, formatted, { onTick(linesAbove + it) }, items, gripScroll, foreground, tableBackground, openLinkLabel, ::openLink, onEditBody, Modifier.fillMaxWidth(), placeOf(pieces, i), bounded = true, sides = remember(sides, linesAbove, part) { sides?.part(linesAbove, part.count { it == '\n' } + 1) })
                     }
                 }
             }
@@ -2502,6 +2509,8 @@ private fun EditorBody(
                 }
                 DisposableEffect(Unit) { onDispose { if (had) { pieceLayout.focused = -1; onBodyFocus(false) } } }
                 val linesAbove = remember(whole, prefix) { lineOf(whole, prefix) }
+                // This piece's own lines among the sides of the whole body.
+                val ownSides = remember(sides, linesAbove, part) { sides?.part(linesAbove, part.count { it == '\n' } + 1) }
                 BodyTextField(
                     value = pieceValue,
                     onValueChange = { field ->
@@ -2527,6 +2536,7 @@ private fun EditorBody(
                     quiet = quiet,
                     scroll = gripScroll,
                     items = quietItems,
+                    sides = ownSides,
                     place = placeOf(pieces, i),
                     // Only a text that is the whole body, with no row of the editor under it, lets an item go past its edge.
                     bounded = !alone || checked || addAtEnd >= 0,
@@ -2614,6 +2624,8 @@ private fun BodyTextField(
     quiet: Int,
     scroll: GripScroll?,
     items: ItemActions,
+    // The side each line of this field's text reads from, or null: nothing in the note reads from the right.
+    sides: Sides? = null,
     // How this field lies among the pieces of the body when the ticked end of a list is one, whether it is one of
     // several pieces (an item that is dragged then stays inside it), and the room above and under its text: none on
     // the side where the rows around the ticked items stand.
@@ -2638,9 +2650,17 @@ private fun BodyTextField(
     val bodyStyle = LocalTextStyle.current
     val metrics = rememberListMetrics(bodyStyle, taskLine, boxStyle)
     // Formatting drawn over the source; the signs stay in the text but take no room (FormatTransformation).
-    val transformation = remember(formatted, foreground, value.text, value.selection, metrics) {
+    val transformation = remember(formatted, foreground, value.text, value.selection, metrics, sides) {
         val pair = if (formatted) FormatCore.emptyPair(value.text, value.selection.min, value.selection.max) else null
-        FormatTransformation(formatted, foreground, pair?.from ?: -1, pair?.to ?: -1, if (formatted) metrics else null)
+        FormatTransformation(formatted, foreground, pair?.from ?: -1, pair?.to ?: -1, if (formatted || sides != null) metrics else null, sides)
+    }
+    // The field reads as the app does; a line that reads from the other side has a paragraph that says so (design
+    // rtl-per-regel, 6.2), with the Markdown switch on as well. A note that shows raw and has no sides has no
+    // paragraphs: there the first letter of a line decides, as the phone itself has it.
+    val direction = when {
+        sides == null && (!formatted || value.text.length > FORMAT_RAW_ABOVE) -> TextDirection.Content
+        androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl -> TextDirection.Rtl
+        else -> TextDirection.Ltr
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -2702,7 +2722,7 @@ private fun BodyTextField(
             else if (event.type == KeyEventType.KeyDown) onIndent(if (event.isShiftPressed) "out" else "in").also { tabTaken = it }
             else tabTaken.also { tabTaken = false }
         },
-        textStyle = bodyStyle.merge(TextStyle(color = foreground)),
+        textStyle = bodyStyle.merge(TextStyle(color = foreground, textDirection = direction)),
         cursorBrush = SolidColor(foreground),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         interactionSource = interaction,
@@ -2710,7 +2730,9 @@ private fun BodyTextField(
         decorationBox = { innerTextField ->
             TextFieldDefaults.DecorationBox(
                 value = value.text,
-                innerTextField = { Box(Modifier.bringIntoViewRequester(caretView).then(bands.modifier)) { innerTextField() } },
+                // As wide as the note, as the read view is: a line that reads from the right stands against the right edge
+                // of the note, not of its widest line (design rtl-per-regel, 6.2).
+                innerTextField = { Box(Modifier.bringIntoViewRequester(caretView).then(bands.modifier), propagateMinConstraints = true) { innerTextField() } },
                 enabled = true,
                 singleLine = false,
                 visualTransformation = transformation,
@@ -2727,8 +2749,8 @@ private fun BodyTextField(
     Box(Modifier.matchParentSize().padding(room)) {
         if (formatted) {
             TaskBoxes(boxes, bodyLayout, onAction = { line, action -> items.act(above + line, action) }, onTick = onTick)
-            ListGrips(bands, boxes, laid.starts, bodyLayout, metrics, whole, above, caretLine, foreground, background, scroll, items, place = place, bounded = bounded, onTick = onTick)
-        } else ListGrips(bands, rawTasks, rawStarts, bodyLayout, metrics, whole, above, caretLine, foreground, background, scroll, items, raw = true) {}
+            ListGrips(bands, boxes, laid.starts, bodyLayout, metrics, whole, above, caretLine, foreground, background, scroll, items, place = place, bounded = bounded, sided = sides != null, onTick = onTick)
+        } else ListGrips(bands, rawTasks, rawStarts, bodyLayout, metrics, whole, above, caretLine, foreground, background, scroll, items, raw = true, sided = sides != null) {}
     }
     }
 }
@@ -2857,6 +2879,8 @@ private fun PreviewText(
     modifier: Modifier,
     place: PiecePlace = PiecePlace.FREE,
     bounded: Boolean = false,
+    // The side each line of [source] reads from, or null: nothing in the note reads from the right.
+    sides: Sides? = null,
 ) {
     val links = preview.getStringAnnotations("URL", 0, preview.length)
     var previewLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -2868,7 +2892,15 @@ private fun PreviewText(
     }
     val style = MaterialTheme.typography.bodyLarge
     val metrics = rememberListMetrics(style, taskLine, previewBoxStyle)
-    val laid = remember(preview, source, metrics, lists) { previewInParagraphs(preview, source, if (lists) metrics else null) }
+    // With the Markdown switch on the lists have no paragraphs; the sides of the lines still have theirs.
+    val laid = remember(preview, source, metrics, lists, sides) { previewInParagraphs(preview, source, if (lists || sides != null) metrics else null, sides, lists) }
+    // As in the open note: with the sides in its paragraphs the text reads as the app does, else the first letter of a
+    // line decides, as the phone itself has it (design rtl-per-regel, 6.2).
+    val direction = when {
+        !laid.sided -> TextDirection.Content
+        androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl -> TextDirection.Rtl
+        else -> TextDirection.Ltr
+    }
     val textView = remember { BringIntoViewRequester() }
     val bands = remember { ItemBands() }
     // The read view drops signs, so a place stands elsewhere in it; it is on the same line.
@@ -2876,7 +2908,7 @@ private fun PreviewText(
     Box(modifier, propagateMinConstraints = true) {
         ClickableText(
             text = laid.text,
-            style = style.copy(color = foreground),
+            style = style.copy(color = foreground, textDirection = direction),
             onTextLayout = { previewLayout = it; bands.layout = it },
             modifier = Modifier.fillMaxWidth().bringIntoViewRequester(textView).then(bands.modifier).semantics {
                 customActions = links.map { link ->
@@ -2894,7 +2926,7 @@ private fun PreviewText(
                 }
             },
         )
-        if (lists) Box(Modifier.matchParentSize()) { ListGrips(bands, boxes, laid.starts, previewLayout, metrics, whole, above, -1, foreground, background, scroll, items, place = place, bounded = bounded, onTick = onTick) }
+        if (lists) Box(Modifier.matchParentSize()) { ListGrips(bands, boxes, laid.starts, previewLayout, metrics, whole, above, -1, foreground, background, scroll, items, place = place, bounded = bounded, sided = laid.sided, onTick = onTick) }
         Box(Modifier.matchParentSize()) { TaskBoxes(boxes, previewLayout, onAction = { line, action -> items.act(above + line, action) }, onTick = onTick) }
     }
 }
