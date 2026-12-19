@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
@@ -62,7 +63,7 @@ internal fun JotDropDrawer(
                 )
                 for (drawer in labels.filter { PaperDrawer.drawerName(it).isNotEmpty() }) {
                     NavigationDrawerItem(
-                        label = { Text(PaperDrawer.drawerName(drawer), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = { Text(PaperDrawer.drawerName(drawer), maxLines = 1, overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content)) },
                         icon = { Icon(Icons.Filled.FolderOpen, null) },
                         selected = folder == NoteFolder.NOTES && drawer.equals(selectedLabel, true),
                         onClick = { onNavigate(NoteFolder.NOTES, false, drawer) },
@@ -78,7 +79,7 @@ internal fun JotDropDrawer(
             }
             items(labels.filterNot { PaperDrawer.isPaperDrawer(it) }, key = { it }) { label ->
                 NavigationDrawerItem(
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content)) },
                     icon = { Icon(Icons.Filled.Label, null) },
                     selected = folder == NoteFolder.NOTES && label.equals(selectedLabel, true),
                     onClick = { onNavigate(NoteFolder.NOTES, false, label) },

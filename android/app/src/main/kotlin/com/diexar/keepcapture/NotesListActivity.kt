@@ -172,12 +172,14 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
@@ -185,6 +187,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -224,6 +227,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
@@ -2832,6 +2836,8 @@ private fun SearchAndFilterBar(
                 }
             },
             singleLine = true,
+            // What the user types reads from the side of its own first letter (design rtl-per-regel, 6.6).
+            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -2875,7 +2881,7 @@ private fun SearchAndFilterBar(
                                 )
                             }
                         } else null,
-                        label = { Text("#$tag") },
+                        label = { Text("#$tag", style = LocalTextStyle.current.copy(textDirection = TextDirection.Content)) },
                     )
                 }
                 if (overflowCount > 0) {
@@ -3099,8 +3105,9 @@ private fun repeatIndicatorLabel(repeat: String?): String? {
 /** [choosing]: the phone's version is being kept first, as a sync, which cannot stop halfway (#156). */
 private data class DeleteProgress(val done: Int, val total: Int, val choosing: Boolean)
 
+/** [dir]: the side the row reads from, when the card works sides out (design rtl-per-regel, 6.4); null: as the app. */
 private data class PreviewLayoutRow(val source: PreviewTaskRow, val text: AnnotatedString, val lines: Int, val height: Int,
-                                    val table: FormatCore.Table? = null, val indent: Int = 0)
+                                    val table: FormatCore.Table? = null, val indent: Int = 0, val dir: LayoutDirection? = null)
 /** [dots]: the card leaves something out that its last row cannot show, so a line with only "…" goes under it. */
 private data class PreviewLayout(val rows: List<PreviewLayoutRow>, val tasks: Int, val more: Int, val checked: Int, val dots: Boolean)
 
@@ -3154,11 +3161,21 @@ private fun PreviewTaskRow.cardLevel() = level.coerceIn(0, CARD_LEVELS - 1)
 private const val CARD_TABLE_COLUMNS = 3
 private const val CARD_TABLE_ROWS = 3
 
-/** The card rows with each table as one row (its text: the table in words), and the tables by row. */
-private fun previewRowsWithTables(snippet: String): Pair<List<PreviewTaskRow>, Map<Int, FormatCore.Table>> {
+/**
+ * The card rows with each table as one row (its text: the table in words), the tables by row, and with [lineSides] (the
+ * side of every line of the snippet) the side of each row, the side of its own line. A table comes after its row, so
+ * a row is found by itself, not by its place; the rows are equal data, so by identity.
+ */
+private fun previewRowsWithTables(snippet: String, lineSides: List<String>?): Triple<List<PreviewTaskRow>, Map<Int, FormatCore.Table>, Map<PreviewTaskRow, LayoutDirection>?> {
     val rows = previewTaskRows(snippet)
+    // Should the two ways of splitting the snippet into lines ever count differently, the card reads as it always did.
+    val sides = lineSides?.takeIf { it.size == rows.size }?.let { lines ->
+        java.util.IdentityHashMap<PreviewTaskRow, LayoutDirection>().apply {
+            rows.forEachIndexed { line, row -> put(row, if (lines[line] == "rtl") LayoutDirection.Rtl else LayoutDirection.Ltr) }
+        }
+    }
     val runs = if ('|' in snippet) FormatCore.blocks(snippet).filter { it.kind == "table" } else emptyList()
-    if (runs.isEmpty()) return rows to emptyMap()
+    if (runs.isEmpty()) return Triple(rows, emptyMap(), sides)
     val lines = snippet.split("\n")
     val out = mutableListOf<PreviewTaskRow>()
     val tables = HashMap<Int, FormatCore.Table>()
@@ -3171,15 +3188,21 @@ private fun previewRowsWithTables(snippet: String): Pair<List<PreviewTaskRow>, M
         line = run.toLine + 1
     }
     while (line < rows.size) out += rows[line++]
-    return out to tables
+    return Triple(out, tables, sides)
 }
+
+/** The style for a row that reads from [dir], or the style itself without one. */
+private fun TextStyle.along(dir: LayoutDirection?): TextStyle =
+    if (dir == null) this else copy(textDirection = if (dir == LayoutDirection.Rtl) TextDirection.Rtl else TextDirection.Ltr)
 
 @Composable
 private fun CardTable(table: FormatCore.Table, style: TextStyle, foreground: Color, rowHeight: Dp, moreHeight: Dp) {
     val columns = minOf(CARD_TABLE_COLUMNS, table.header.size)
     val line = foreground.copy(alpha = 0.14f)
+    // The columns keep their order in an app that reads from the right; each cell reads from its own first letter, and a
+    // column set to the right or the left stays there (design rtl-per-regel, part 3 point 8).
     @Composable
-    fun cells(sources: List<String>, header: Boolean, shade: Boolean) {
+    fun cells(sources: List<String>, header: Boolean, shade: Boolean) = CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(Modifier.fillMaxWidth().height(rowHeight)
             .then(if (shade) Modifier.background(foreground.copy(alpha = 0.06f)) else Modifier)
             .drawBehind {
@@ -3188,9 +3211,9 @@ private fun CardTable(table: FormatCore.Table, style: TextStyle, foreground: Col
             },
             verticalAlignment = Alignment.CenterVertically) {
             for (i in 0 until columns) {
-                Text(Storage.cardCellText(sources[i]), style = if (header) style.copy(fontWeight = FontWeight.Bold) else style,
+                Text(Storage.cardCellText(sources[i]), style = (if (header) style.copy(fontWeight = FontWeight.Bold) else style).copy(textDirection = TextDirection.Content),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                    textAlign = when (table.align[i]) { "center" -> TextAlign.Center; "right" -> TextAlign.End; else -> TextAlign.Start })
+                    textAlign = when (table.align[i]) { "center" -> TextAlign.Center; "right" -> TextAlign.Right; "left" -> TextAlign.Left; else -> TextAlign.Start })
             }
         }
     }
@@ -3218,12 +3241,18 @@ private fun CardTable(table: FormatCore.Table, style: TextStyle, foreground: Col
  */
 @Composable
 private fun CompactNotePreview(
-    snippet: String, accent: Color, foreground: Color, style: TextStyle,
+    snippet: String, title: String, accent: Color, foreground: Color, style: TextStyle,
     onOpen: () -> Unit, onTask: (Int) -> Unit, onUrl: (String) -> Unit,
 ) {
-    val withTables = remember(snippet) { previewRowsWithTables(snippet) }
+    // A row reads from the side of its first letter, as in the editor (design rtl-per-regel, 6.4). Without a letter
+    // from the right, in an app that reads from the left, there are no sides and the card is laid out as it always was.
+    val appDirection = LocalLayoutDirection.current
+    val withTables = remember(snippet, title, appDirection) {
+        previewRowsWithTables(snippet, bodySides(snippet, title, appDirection == LayoutDirection.Rtl)?.lines)
+    }
     val rows = withTables.first
     val tables = withTables.second
+    val sides = withTables.third
     val mode = remember(rows) { previewMode(rows) }
     // A task keeps its key when it moves in the note, so its stroke and its row go along with it.
     val keys = remember(rows) { previewTaskKeys(rows) }
@@ -3253,17 +3282,19 @@ private fun CompactNotePreview(
         /** A task row, up to 2 lines with a touch area of at least 32 dp; a longer task ends in its own "…". */
         fun taskRow(row: PreviewTaskRow): PreviewLayoutRow {
             val indent = indentOf(row)
+            val dir = sides?.get(row)
             val annotated = renderPreviewAnnotated(row.shown(), accent, firstChecklistIndex = row.checklistIndex ?: 0, checklists = true)
-            val layout = measurer.measure(annotated, taskStyle, overflow = TextOverflow.Ellipsis, maxLines = 2,
-                constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)))
-            return PreviewLayoutRow(row, annotated, 2, maxOf(touchHeight, layout.size.height), indent = indent)
+            val layout = measurer.measure(annotated, taskStyle.along(dir), overflow = TextOverflow.Ellipsis, maxLines = 2,
+                constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)), layoutDirection = dir ?: appDirection)
+            return PreviewLayoutRow(row, annotated, 2, maxOf(touchHeight, layout.size.height), indent = indent, dir = dir)
         }
         /** A text row of at most [maxLines] lines; true when it is cut off (it then ends in "…" itself). */
         fun textRow(row: PreviewTaskRow, maxLines: Int, text: AnnotatedString = renderPreviewAnnotated(row.shown(), accent, checklists = false)): Pair<PreviewLayoutRow, Boolean> {
             val indent = indentOf(row)
-            val layout = measurer.measure(text, style, overflow = TextOverflow.Ellipsis, maxLines = maxLines,
-                constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)))
-            return PreviewLayoutRow(row, text, maxLines, layout.size.height, indent = indent) to layout.hasVisualOverflow
+            val dir = sides?.get(row)
+            val layout = measurer.measure(text, style.along(dir), overflow = TextOverflow.Ellipsis, maxLines = maxLines,
+                constraints = Constraints(maxWidth = (width - indent).coerceAtLeast(1)), layoutDirection = dir ?: appDirection)
+            return PreviewLayoutRow(row, text, maxLines, layout.size.height, indent = indent, dir = dir) to layout.hasVisualOverflow
         }
         /** A table is on the card whole or not at all; its height is known before it is drawn. */
         fun tableHeight(table: FormatCore.Table): Int {
@@ -3390,23 +3421,26 @@ private fun CompactNotePreview(
                     }
                     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                     val taskModifier = if (index == null) Modifier else Modifier.heightIn(min = 32.dp)
-                    Box(Modifier.fillMaxWidth().then(taskModifier).padding(start = with(density) { row.indent.toDp() })) {
-                        ClickableText(text = row.text, style = if (index == null) style else taskStyle,
-                            maxLines = row.lines, overflow = TextOverflow.Ellipsis, onTextLayout = { textLayout = it },
-                            modifier = Modifier.fillMaxWidth().drawWithContent {
-                                drawContent()
-                                val layout = textLayout ?: return@drawWithContent
-                                if (ticked.isNotEmpty()) drawPenLines(layout, ticked, foreground) { pen.value }
-                            },
-                            onClick = { offset ->
-                                val link = row.text.getStringAnnotations("URL", offset, offset).firstOrNull()
-                                if (link != null) onUrl(link.item) else onOpen()
-                            })
-                        // Only the box ticks (#81): 48 dp wide, reaching into the card's padding, and as high as the row.
-                        if (index != null) Box(Modifier.matchParentSize()) {
-                            Box(Modifier.offset(x = (-14).dp).width(48.dp).fillMaxHeight()
-                                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onTask(index) })
-                                .semantics { contentDescription = row.source.text.replace(taskBoxSign, "") })
+                    // A row with a side of its own takes it along: its indent, the place its box ticks, and its text.
+                    CompositionLocalProvider(LocalLayoutDirection provides (row.dir ?: appDirection)) {
+                        Box(Modifier.fillMaxWidth().then(taskModifier).padding(start = with(density) { row.indent.toDp() })) {
+                            ClickableText(text = row.text, style = (if (index == null) style else taskStyle).along(row.dir),
+                                maxLines = row.lines, overflow = TextOverflow.Ellipsis, onTextLayout = { textLayout = it },
+                                modifier = Modifier.fillMaxWidth().drawWithContent {
+                                    drawContent()
+                                    val layout = textLayout ?: return@drawWithContent
+                                    if (ticked.isNotEmpty()) drawPenLines(layout, ticked, foreground) { pen.value }
+                                },
+                                onClick = { offset ->
+                                    val link = row.text.getStringAnnotations("URL", offset, offset).firstOrNull()
+                                    if (link != null) onUrl(link.item) else onOpen()
+                                })
+                            // Only the box ticks (#81): 48 dp wide, reaching into the card's padding, and as high as the row.
+                            if (index != null) Box(Modifier.matchParentSize()) {
+                                Box(Modifier.offset(x = (-14).dp).width(48.dp).fillMaxHeight()
+                                    .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onTask(index) })
+                                    .semantics { contentDescription = row.source.text.replace(taskBoxSign, "") })
+                            }
                         }
                     }
                 }
@@ -3584,15 +3618,18 @@ private fun NoteCard(
                     )
                 }
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    // A title reads from the side of its first letter (design rtl-per-regel, 6.4), which needs the
+                    // card's width to show; a title from the left in an app that reads from the left stays as it was.
+                    val ownSide = LocalLayoutDirection.current == LayoutDirection.Rtl || FormatCore.hasRightToLeft(note.title)
                     Text(
                         text = note.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (ownSide) MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content) else MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = fg,
                         // Room for the pin in the corner.
-                        modifier = Modifier.padding(end = 22.dp),
+                        modifier = if (ownSide) Modifier.fillMaxWidth().padding(end = 22.dp) else Modifier.padding(end = 22.dp),
                     )
                     val reminderAt = remember(note.meta.reminder) {
                         note.meta.reminder?.takeIf { it.isNotBlank() }?.let(ReminderScheduler::parseToEpochMillis)
@@ -3626,7 +3663,7 @@ private fun NoteCard(
                     }
                     if (note.snippet.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        CompactNotePreview(note.snippet, accent, fg, snippetStyle,
+                        CompactNotePreview(note.snippet, note.title, accent, fg, snippetStyle,
                             onClick, if (selectionMode || note.space?.frozen == true || note.space?.gone == true || note.filename.contains(CLOUD_CONFLICT_MARK)) ({ _: Int -> onClick() }) else onChecklistClick,
                             if (selectionMode) ({ _: String -> onClick() }) else onUrlClick)
                     }
@@ -4121,7 +4158,7 @@ private fun TagChip(tag: String, foreground: Color, onClick: () -> Unit) {
     ) {
         Text(
             text = "#$tag",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -4148,7 +4185,7 @@ private fun LabelChip(label: String, foreground: Color, onClick: () -> Unit) {
             Spacer(Modifier.size(3.dp))
             Text(
                 text = PaperDrawer.drawerName(label).ifEmpty { label },
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
