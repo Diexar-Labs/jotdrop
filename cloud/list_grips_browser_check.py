@@ -2,8 +2,8 @@
 formatted note editor (design checklists-77-v2, part 24): the handle and the cross on a task line, dragging with a mouse
 and with a finger while the lines in between make room, levels by going sideways, letting go on the item's own place,
 Escape, Undo and Redo as buttons and keys, Alt+arrows, pasting lines as items, the checklist actions under More, a note
-with a table, a long list that scrolls along, the shape without formatting, the Markdown view, less motion, and the
-strict CSP (no violations)."""
+with a table, a long list that scrolls along, the shape without formatting, the Markdown view, less motion, lines that
+stand elsewhere a moment after a drop, and the strict CSP (no violations)."""
 import os
 import sys
 from pathlib import Path
@@ -596,6 +596,62 @@ def check_less_motion(page):
     return {"less_motion": True}
 
 
+# A moment after the drop the first line grows a row, as a host that draws lines anew does: Joplin measures a long task
+# again and wraps it on another number of rows (joplin-plugin-jotdrop #85). From the release on, every frame notes where
+# the copy, the frame and the line of `word` stand.
+GROWS_LATER = """([word, ms]) => {
+  const root = document.querySelector('#note-editor .jd-editor-host').shadowRoot, seen = window.__seen = [];
+  const sheet = window.__grows = new CSSStyleSheet();
+  addEventListener('pointerup', () => {
+    const start = performance.now();
+    setTimeout(() => {
+      sheet.replaceSync('.cm-content > .cm-line:first-child { padding-bottom: 40px; }');
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    }, ms);
+    const look = () => {
+      const carry = root.querySelector('.cm-jd-carry'), frame = root.querySelector('.cm-jd-frame');
+      const line = [...root.querySelectorAll('.cm-content > .cm-line')].find((one) => one.textContent.includes(word));
+      seen.push({ t: performance.now() - start, carry: carry ? carry.getBoundingClientRect().top : null, frame: frame ? frame.getBoundingClientRect().top : null, line: line.getBoundingClientRect().top });
+      if (performance.now() - start < 700) requestAnimationFrame(look);
+    };
+    look();
+  }, { once: true });
+}"""
+GROWN_BACK = """() => {
+  const root = document.querySelector('#note-editor .jd-editor-host').shadowRoot;
+  root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== window.__grows);
+}"""
+
+
+def check_follows_its_place(page):
+    """Lines that stand elsewhere a moment after the drop: the copy slides to where the item really is, not to where it
+    stood at the release, and the frame stands around it (joplin-plugin-jotdrop #85). With less motion too."""
+    landed = "- [ ] bread\n\t- [ ] rye\n- [ ] cheese\n- [ ] milk\n- [x] tea"
+    result = {}
+    for motion in ["no-preference", "reduce"]:
+        page.emulate_media(reduced_motion=motion)
+        new_note(page, LIST)
+        to = row(page, "tea")["top"]
+        page.evaluate(GROWS_LATER, ["milk", 40])
+        drag(page, "milk", to)
+        page.wait_for_timeout(800)
+        assert body_text(page) == landed, body_text(page)
+        seen = page.evaluate("window.__seen")
+        assert seen[-1]["line"] - seen[0]["line"] > 35, ("the first line grew", seen[0], seen[-1])
+        carried = [one for one in seen if one["carry"] is not None]
+        framed = [one for one in seen if one["frame"] is not None]
+        assert framed and all(abs(one["frame"] - one["line"]) < 1.5 for one in framed if one["t"] > 100), (motion, framed)
+        if motion == "no-preference":
+            assert carried and abs(carried[-1]["carry"] - carried[-1]["line"]) < 1.5, ("the copy ends on its line", carried)
+            result["follow_copy_end"] = round(carried[-1]["carry"] - carried[-1]["line"], 1)
+        else:
+            assert not carried, ("nothing slides with less motion", carried)
+        page.evaluate(GROWN_BACK)
+        close_note(page)
+    page.emulate_media(reduced_motion="no-preference")
+    return {**result, "follows_its_place": True}
+
+
 def check_touch(browser, url, token):
     """A finger on a phone: the handle is 40 px wide, a drag moves the item while the lines make room, the page does not
     scroll, no keyboard opens, and a tap on a handle does nothing. Touches are sent through the debugger, so this part
@@ -711,7 +767,7 @@ def check_list_grips(browser, url, token):
     result = {}
     try:
         sign_in(page, url, token)
-        for check in [check_shape, check_mouse, check_levels_and_no_drop, check_cross_and_keys, check_nothing_behind_words, check_menu, check_tick_is_a_step, check_table_and_scroll, check_table_bar, check_raw_shape, check_markdown_view, check_less_motion]:
+        for check in [check_shape, check_mouse, check_levels_and_no_drop, check_cross_and_keys, check_nothing_behind_words, check_menu, check_tick_is_a_step, check_table_and_scroll, check_table_bar, check_raw_shape, check_markdown_view, check_less_motion, check_follows_its_place]:
             result.update(check(page))
             # After every part, so a violation names the part it came from.
             assert page.evaluate("window.__csp || []") == [], (check.__name__, page.evaluate("window.__csp"))
