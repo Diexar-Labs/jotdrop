@@ -470,7 +470,10 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
   class Cross extends WidgetType {
     eq() { return true; }
     toDOM(view) {
-      const cross = view.dom.ownerDocument.createElement('button');
+      // The cross is drawn on the other side of the line, but what holds it stands at the start (crossMark) and has no box
+      // there of its own: a point by the cross is a point behind the words for CodeMirror, for End and for a pointer.
+      const holder = view.dom.ownerDocument.createElement('span'), cross = view.dom.ownerDocument.createElement('button');
+      holder.append(cross);
       cross.type = 'button';
       cross.className = 'cm-jd-cross';
       cross.tabIndex = -1;
@@ -482,12 +485,15 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
         event.preventDefault();
         view.plugin(plugin)?.remove(view.state.doc.lineAt(view.posAtDOM(cross)).number - 1);
       });
-      return cross;
+      return holder;
     }
     ignoreEvent() { return true; }
   }
 
-  const gripMark = Decoration.widget({ widget: new Grip(), side: -1 }), crossMark = Decoration.widget({ widget: new Cross(), side: 1 });
+  // The cross stands at the start of its line, in front of the handle. Behind the words a long press on a phone selected
+  // it, or the room CodeMirror keeps for a caret next to it; the editor put that selection back to the caret while the
+  // finger was still down, and the menu with Paste went away (joplin-plugin-jotdrop #82). So nothing stands behind the words.
+  const gripMark = Decoration.widget({ widget: new Grip(), side: -1 }), crossMark = Decoration.widget({ widget: new Cross(), side: -2 });
 
   function build(view) {
     const { state } = view, found = rows(state), drag = state.field(dragField), part = state.field(partField), out = [];
@@ -501,7 +507,7 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
       if (name) out.push(Decoration.line({ class: name.trim() }).range(line.from));
       if (kind === 'task' && !state.readOnly) {
         out.push(gripMark.range(line.from));
-        if (index === caret) out.push(crossMark.range(line.to));
+        if (index === caret) out.push(crossMark.range(line.from));
       }
       pos = line.to + 1;
     }
