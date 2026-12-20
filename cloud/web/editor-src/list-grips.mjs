@@ -21,6 +21,8 @@ import { addItemEdit, checkedTail, deleteItemEdit, dropItemEdit, dropSlots, item
 const GRIPS_UNTIL = 50000;
 /** A line an item is dragged past takes this long to make room, and an item that is let go this long to reach its place. */
 const SLIDE_MS = 120;
+/** An item that was let go follows its place at most this long: then the copy goes, also when the lines still move. */
+const SETTLE_MS = 500;
 /** How long the frame around an item that landed takes to fade. */
 const GLOW_MS = 600;
 /** While an item is dragged, the pointer going this far sideways, in px, is one level in or out. */
@@ -524,6 +526,8 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
       this.wait = 0;
       this.timers = new Set();
       this.glowing = null;
+      // The copy of an item that was let go, on its way to its place.
+      this.settling = null;
       this.onMove = (event) => this.move(event);
       this.onUp = (event) => this.up(event);
       this.onKey = (event) => this.key(event);
@@ -548,6 +552,7 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
       this.stop();
       for (const timer of this.timers) clearTimeout(timer);
       this.glowing?.remove();
+      this.settling?.remove();
     }
 
     /** The place on the screen of the scroller's own top left corner, scrolled along: what its children are placed from. */
@@ -559,6 +564,16 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
     later(run, ms) {
       const timer = setTimeout(() => { this.timers.delete(timer); run(); }, ms);
       this.timers.add(timer);
+    }
+
+    /**
+     * `put()` now and again in every frame, while `element` is in the page and `put` does not say false. After a drop
+     * the lines may still move a moment: a host that measures them anew draws a long task on another number of rows
+     * (joplin-plugin-jotdrop #85), and what stands on a line has to go along.
+     */
+    keep(element, put) {
+      const step = () => { if (element.isConnected && put() !== false) requestAnimationFrame(step); };
+      step();
     }
 
     /** Sets the drag in the editor's state: which lines make room. Not a change to the text. */
@@ -733,7 +748,8 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
     /**
      * The pointer let go (`drop`), or the drag was broken off. A drop is one replacement, at once: a note that is
      * saved or closed in the next moment has it. The copy then slides to where the item stands in the new text; the
-     * item's own lines stay undrawn until it is there.
+     * item's own lines stay undrawn until it is there. Where it stands is measured again in every frame: a host may
+     * draw the lines anew a moment after the drop, and the copy goes there, not to where the line stood at first.
      */
     release(drop) {
       const { view } = this;
@@ -748,37 +764,63 @@ export function listGrips({ labels: given = {}, onDeleted, levelWidth, checkedPa
         this.own = true;
         try { act(view, edit, 'move.item', { effects: setDrag.of(rest) }); } finally { this.own = false; }
       } else this.show(rest);
-      const first = lineElement(view, rest.line), base = this.base();
       const done = () => {
         held.carry.remove();
-        if (view.state.field(dragField) === rest) this.show(null);
+        if (this.settling === held.carry) this.settling = null;
+        // Another change came first (someone typed, another drag): the item's line may be another one now.
+        if (view.state.field(dragField) !== rest) return;
+        this.show(null);
         if (edit) this.glow(rest);
       };
-      if (!first || !held.motion) { done(); return; }
-      const box = first.getBoundingClientRect();
+      if (!held.motion) { done(); return; }
       held.carry.classList.add('cm-jd-settle');
-      held.carry.style.setProperty('--jd-x', `${box.left - base.left + (edit ? (target.level - held.level) * held.step : 0)}px`);
-      held.carry.style.setProperty('--jd-y', `${box.top - base.top}px`);
-      this.later(done, SLIDE_MS + 20);
+      this.settling = held.carry;
+      const shift = edit ? (target.level - held.level) * held.step : 0, start = performance.now();
+      let x = null, y = null, still = start;
+      // The copy goes when it stood still for a slide, or after SETTLE_MS; at once when its line is not drawn.
+      this.keep(held.carry, () => {
+        const now = performance.now(), line = view.state.field(dragField) === rest && lineElement(view, rest.line);
+        if (line) {
+          const box = line.getBoundingClientRect(), base = this.base(), left = box.left - base.left + shift, top = box.top - base.top;
+          // Less than half a pixel is no move: a host that keeps shifting a little does not hold the copy.
+          if (x === null || Math.abs(left - x) > 0.5 || Math.abs(top - y) > 0.5) {
+            x = left;
+            y = top;
+            still = now;
+            held.carry.style.setProperty('--jd-x', `${x}px`);
+            held.carry.style.setProperty('--jd-y', `${y}px`);
+          }
+          if (now - still < SLIDE_MS + 20 && now - start < SETTLE_MS) return true;
+        }
+        done();
+        return false;
+      });
     }
 
     /** A frame around the item that landed, which fades: where it went shows, also between lines that look alike. */
     glow(rest) {
-      const { view } = this, first = lineElement(view, rest.line);
-      if (!first) return;
-      let last = first;
-      for (let index = rest.line + 1; index <= rest.end; index++) last = lineElement(view, index) ?? last;
-      const base = this.base(), box = first.getBoundingClientRect();
+      const { view } = this;
+      if (!lineElement(view, rest.line)) return;
       const frame = view.dom.ownerDocument.createElement('div');
       frame.className = 'cm-jd-frame';
       frame.setAttribute('aria-hidden', 'true');
-      frame.style.setProperty('--jd-x', `${box.left - base.left}px`);
-      frame.style.setProperty('--jd-y', `${box.top - base.top}px`);
-      frame.style.setProperty('--jd-w', `${box.width}px`);
-      frame.style.setProperty('--jd-h', `${last.getBoundingClientRect().bottom - box.top}px`);
       this.glowing?.remove();
       this.glowing = frame;
       view.scrollDOM.append(frame);
+      // It stands around the item's lines as long as it shows, also when they move a moment after the drop. Any other
+      // change to the text takes it away (update).
+      let was = '';
+      this.keep(frame, () => {
+        const first = lineElement(view, rest.line);
+        if (!first) return;
+        let last = first;
+        for (let index = rest.line + 1; index <= rest.end; index++) last = lineElement(view, index) ?? last;
+        const base = this.base(), box = first.getBoundingClientRect();
+        const values = [box.left - base.left, box.top - base.top, box.width, last.getBoundingClientRect().bottom - box.top], now = values.join();
+        if (now === was) return;
+        was = now;
+        ['--jd-x', '--jd-y', '--jd-w', '--jd-h'].forEach((name, index) => frame.style.setProperty(name, `${values[index]}px`));
+      });
       // Drawn once as it is, so the fade has something to start from.
       frame.getBoundingClientRect();
       frame.classList.add('cm-jd-fade');
