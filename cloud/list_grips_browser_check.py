@@ -43,6 +43,26 @@ PASTE = """(text) => {
   // Firefox fills the event's clipboard from `data` and `dataType`, the others from `clipboardData`.
   content.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, dataType: 'text/plain', data: text, bubbles: true, cancelable: true }));
 }"""
+# What stands behind the words of the task with the cross, a BR left out (joplin-plugin-jotdrop #82).
+BEHIND = """(root) => {
+  const line = [...root.querySelectorAll('.cm-content > .cm-line')].find((one) => one.querySelector('.cm-jd-cross'));
+  if (!line) return null;
+  const kids = [...line.childNodes], words = kids.findLastIndex((kid) => kid.nodeType === 3 || (kid.contentEditable !== 'false' && kid.textContent));
+  return kids.slice(words + 1).filter((kid) => kid.nodeName !== 'BR').map((kid) => `${kid.nodeName}.${kid.className}`);
+}"""
+# Where the letter `index` of `word` starts, and the middle of the cross on that line.
+LETTER = """([word, index]) => {
+  const root = document.querySelector('#note-editor .jd-editor-host').shadowRoot;
+  const line = [...root.querySelectorAll('.cm-content > .cm-line')].find((one) => one.textContent.includes(word));
+  const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode()) && !node.data.includes(word));
+  const at = node.data.indexOf(word) + index, range = document.createRange();
+  range.setStart(node, at);
+  range.setEnd(node, at + 1);
+  const letter = range.getBoundingClientRect(), cross = line.querySelector('.cm-jd-cross')?.getBoundingClientRect();
+  return { x: letter.left + 1, y: (letter.top + letter.bottom) / 2, cross: cross ? { x: cross.left + cross.width / 2, y: cross.top + cross.height / 2 } : null };
+}"""
 
 
 def shot(page, name):
@@ -315,6 +335,52 @@ def check_cross_and_keys(page):
     return {"cross": True}
 
 
+def check_nothing_behind_words(page):
+    """The cross stands at the start of its line and is drawn at the end (joplin-plugin-jotdrop #82): End, Shift+End and
+    a mouse that selects as far as the cross reach the end of the words, and the item stays. Behind the words of the task
+    with the caret stands nothing: a long press there on a phone selected what stood there, the editor put that back to
+    the caret while the finger was still down, and the menu with Paste went away."""
+    new_note(page, LIST)
+    letter = page.evaluate(LETTER, ["rye", 1])
+    page.mouse.click(letter["x"], letter["y"])
+    page.keyboard.press("End")
+    page.keyboard.type("1")
+    assert "\t- [ ] rye1\n" in body_text(page), body_text(page)
+    page.keyboard.press("Backspace")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Shift+End")
+    page.keyboard.type("2")
+    assert "\t- [ ] r2\n" in body_text(page), body_text(page)
+    # Home goes where it went before #82, to the end of the indentation: the cross at the start of the line does not
+    # change it.
+    page.keyboard.press("Home")
+    page.keyboard.type("3")
+    home = body_text(page).split("\n")[2]
+    assert home == "\t3- [ ] r2", repr(home)
+    close_note(page)
+
+    new_note(page, LIST)
+    letter = page.evaluate(LETTER, ["milk", 2])
+    page.mouse.click(letter["x"], letter["y"])
+    cross = page.evaluate(LETTER, ["milk", 2])["cross"]
+    assert cross, "the cross stands on the task with the caret"
+    page.mouse.move(letter["x"], letter["y"])
+    page.mouse.down()
+    page.mouse.move(cross["x"], cross["y"], steps=6)
+    page.mouse.up()
+    page.keyboard.type("Z")
+    assert body_text(page) == LIST.replace("milk", "miZ"), body_text(page)
+    page.keyboard.press("ControlOrMeta+z")
+    assert body_text(page) == LIST, body_text(page)
+
+    page.locator(LINES, has_text="bread").first.click()
+    root = "document.querySelector('#note-editor .jd-editor-host').shadowRoot"
+    assert page.evaluate(f"({BEHIND})({root})") == [], page.evaluate(f"({BEHIND})({root})")
+    close_note(page)
+    return {"nothing_behind": True}
+
+
 def check_menu(page):
     """Under More: the item with the caret up, down and gone; the whole note unticked, and its ticked tasks gone."""
     new_note(page, LIST + "\n- [x] jam")
@@ -466,6 +532,7 @@ def check_raw_shape(page):
     page.evaluate("window.rawEditor.focus()")
     page.wait_for_timeout(150)
     assert page.evaluate("window.rawEditor.element.shadowRoot.querySelectorAll('.cm-jd-cross').length") == 1
+    assert page.evaluate(f"({BEHIND})(window.rawEditor.element.shadowRoot)") == [], page.evaluate(f"({BEHIND})(window.rawEditor.element.shadowRoot)")
     page.evaluate("window.rawEditor.element.shadowRoot.querySelector('.cm-jd-cross').click()")
     # The caret was in "milk" and went along with it: that is the line the cross stands on.
     assert page.evaluate("window.rawEditor.getValue()") == "- [ ] bread\n- [x] tea", page.evaluate("window.rawEditor.getValue()")
@@ -644,7 +711,7 @@ def check_list_grips(browser, url, token):
     result = {}
     try:
         sign_in(page, url, token)
-        for check in [check_shape, check_mouse, check_levels_and_no_drop, check_cross_and_keys, check_menu, check_tick_is_a_step, check_table_and_scroll, check_table_bar, check_raw_shape, check_markdown_view, check_less_motion]:
+        for check in [check_shape, check_mouse, check_levels_and_no_drop, check_cross_and_keys, check_nothing_behind_words, check_menu, check_tick_is_a_step, check_table_and_scroll, check_table_bar, check_raw_shape, check_markdown_view, check_less_motion]:
             result.update(check(page))
             # After every part, so a violation names the part it came from.
             assert page.evaluate("window.__csp || []") == [], (check.__name__, page.evaluate("window.__csp"))
