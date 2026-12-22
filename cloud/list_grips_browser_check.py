@@ -352,12 +352,11 @@ def check_nothing_behind_words(page):
     page.keyboard.press("Shift+End")
     page.keyboard.type("2")
     assert "\t- [ ] r2\n" in body_text(page), body_text(page)
-    # Home goes where it went before #82, to the end of the indentation: the cross at the start of the line does not
-    # change it.
+    # Home goes to the start of the words, behind the box: the cross at the start of the line does not change that.
     page.keyboard.press("Home")
     page.keyboard.type("3")
     home = body_text(page).split("\n")[2]
-    assert home == "\t3- [ ] r2", repr(home)
+    assert home == "\t- [ ] 3r2", repr(home)
     close_note(page)
 
     new_note(page, LIST)
