@@ -298,6 +298,24 @@ def check_rules(page):
     assert "yolkcheese" in body_text(page), body_text(page)
     history(page, "undo").click()
     assert body_text(page) == UNDER, body_text(page)
+    # Delete at the end of the open item above them does nothing either, folded or not: the first checked item has no line
+    # above it in its part to join. What is typed over the break stays above the header.
+    for folded in (False, True):
+        if folded:
+            press(page, "fold")
+        for keys in (["Delete"], ["Shift+ArrowRight", "Delete"], ["Shift+ArrowRight", "Backspace"]):
+            caret_at_end_of(page, "bread")
+            for key in keys:
+                page.keyboard.press(key)
+            assert body_text(page) == UNDER, (folded, keys, body_text(page))
+        caret_at_end_of(page, "bread")
+        page.keyboard.press("Shift+ArrowRight")
+        page.keyboard.type("Z")
+        assert body_text(page) == UNDER.replace("bread", "breadZ"), (folded, body_text(page))
+        history(page, "undo").click()
+        assert body_text(page) == UNDER, (folded, body_text(page))
+    if shape(page)[2].startswith("[▸"):
+        press(page, "fold")
     # Lines pasted in a checked item are checked items; in an open item they are open ones.
     caret_at_end_of(page, "cheese")
     page.evaluate(PASTE, "ham\njam")
@@ -558,6 +576,21 @@ def check_crlf(page):
     page.mouse.click(x, y)
     page.keyboard.type("under")
     assert value() == crlf(LIST + "\nunder"), value()
+    # Delete at the end of a line, and a line chosen whole and typed over: no `\r` stays behind in the middle of a line.
+    two = "above\n- [ ] milk\n- [ ] eggs\nunder"
+    for word, keys, after in [
+        ("above", ["Delete"], "aboveXmilk\n- [ ] eggs\nunder"),
+        ("milk", ["Delete"], "above\n- [ ] milkXeggs\nunder"),
+        ("milk", ["Home", "Shift+ArrowDown"], "above\n- [ ] X\n- [ ] eggs\nunder"),
+        ("above", ["Home", "Shift+ArrowDown"], "X\n- [ ] milk\n- [ ] eggs\nunder"),
+        ("milk", ["Home", "Shift+ArrowDown", "Delete"], "above\n- [ ] Xeggs\nunder"),
+    ]:
+        open_probe(two)
+        end_of(word)
+        for key in keys:
+            page.keyboard.press(key)
+        page.keyboard.type("X")
+        assert value() == crlf(after), (word, keys, value())
     page.evaluate("document.getElementById('crlf-probe').remove(); delete window.__probe;")
     return {"crlf": True}
 

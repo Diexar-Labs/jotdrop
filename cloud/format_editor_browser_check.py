@@ -383,6 +383,153 @@ def check_beside_sign(page):
     assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(repr, wrong))
 
 
+def check_over_sign(page):
+    """Deleting or typing over a selection, and Delete at the end of a line, never leave half a hidden sign or a sign in
+    the middle of a line (`above- [ ] milk`). A line that is chosen whole is replaced or deleted as a line, and from
+    inside a line the words of the next one join it, as with Backspace."""
+    lines = page.locator("#note-editor .cm-content .cm-line")
+    wrong = []
+
+    def press(keys):
+        for key in keys:
+            if callable(key):
+                key()
+            elif key.startswith("="):
+                page.keyboard.type(key[1:])
+            else:
+                page.keyboard.press(key)
+
+    def judge(name, keys, expected):
+        if body_text(page) != expected:
+            wrong.append((name, [key if isinstance(key, str) else "..." for key in keys], body_text(page), expected))
+
+    def case(name, source, line, keys, expected):
+        fill_body(page, source)
+        lines.nth(line).click()
+        page.keyboard.press("End")
+        press(keys)
+        judge(name, keys, expected)
+
+    def drag(name, source, start, end, keys, expected):
+        """The mouse from `start` to `end`, each (word, its side, pixels further to the right)."""
+        fill_body(page, source)
+        spots = [page.evaluate("""([word, side]) => {
+          const walk = document.createTreeWalker(document.querySelector('#note-editor .jd-editor-host').shadowRoot.querySelector('.cm-content'), 4);
+          for (let node; (node = walk.nextNode());) {
+            const at = node.data.indexOf(word);
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + word.length);
+            const box = range.getBoundingClientRect();
+            return [side === 'left' ? box.left : box.right, (box.top + box.bottom) / 2];
+          }
+        }""", [word, side]) for word, side, _ in (start, end)]
+        page.mouse.move(spots[0][0] + start[2], spots[0][1])
+        page.mouse.down()
+        page.mouse.move(spots[1][0] + end[2], spots[1][1], steps=5)
+        page.mouse.up()
+        press(keys)
+        judge(name, keys, expected)
+
+    def triple(name, source, line, keys, expected):
+        fill_body(page, source)
+        lines.nth(line).click(click_count=3)
+        press(keys)
+        judge(name, keys, expected)
+
+    def paste(text):
+        return lambda: page.locator("#note-editor .cm-content").evaluate("""(content, text) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          // Firefox fills the event's clipboard from `data` and `dataType`.
+          content.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, dataType: 'text/plain', data: text, bubbles: true, cancelable: true }));
+        }""", text)
+
+    def emoji():
+        button(page, "emoji").click()
+        page.locator("#emoji-panel").get_by_role("button", name="thumbs up").first.click()
+
+    signs = ("- [ ] ", "- [x] ", "\t- [ ] ", "- ", "## ", "> ", "1. ")
+    # Delete at the end of the line above: the words join it, without their sign, and Undo brings the line back whole.
+    for sign in signs:
+        above = "- [ ] bread" if sign.startswith("\t") else "above"
+        text = f"{above}\n{sign}milk\nunder"
+        for keys in (["Delete"], ["Control+Delete"], ["Shift+ArrowRight", "Delete"], ["Shift+ArrowRight", "Backspace"]):
+            case(f"join {sign}", text, 0, [*keys, "=X"], f"{above}Xmilk\nunder")
+        case(f"join {sign}", text, 0, ["Delete", "ControlOrMeta+z"], text)
+        case(f"typed over the break {sign}", text, 0, ["Shift+ArrowRight", "=X"], f"{above}Xmilk\nunder")
+        case(f"part of the line {sign}", text, 0, ["ArrowLeft", "ArrowLeft", *["Shift+ArrowRight"] * 3, "Delete"], f"{above[:-2]}milk\nunder")
+        # A line chosen whole and typed over: the next line stays as it is, on a line of its own.
+        triple(f"three clicks above {sign}", f"above\n{sign}milk\nunder", 0, ["=X"], f"X\n{sign}milk\nunder")
+        triple(f"three clicks above {sign}", f"above\n{sign}milk\nunder", 0, ["Delete"], f"{sign}milk\nunder")
+        triple(f"three clicks on {sign}", f"{text}\n- [ ] eggs", 1, ["=X"], f"{above}\n{sign}X\nunder\n- [ ] eggs")
+        triple(f"three clicks on {sign}", f"{text}\n- [ ] eggs", 1, ["Delete"], f"{above}\nunder\n- [ ] eggs")
+        triple(f"three clicks and Undo {sign}", text, 1, ["=X", "ControlOrMeta+z"], text)
+        # The mouse from just left of the first letter.
+        front = {"\t- [ ] ": "- [ ] bread\n"}.get(sign, "")
+        if sign != "1. ":
+            drag(f"from left of the letter {sign}", f"{front}{sign}milk\n- [ ] eggs", ("milk", "left", -2), ("milk", "right", 6), ["=X"], f"{front}{sign}X\n- [ ] eggs")
+            drag(f"from left of the letter, part {sign}", f"{front}{sign}milk butter\n- [ ] eggs", ("milk", "left", -2), ("milk", "right", 0), ["Delete"], f"{front}{sign} butter\n- [ ] eggs")
+            drag(f"from left of the letter, one line {sign}", f"{front}{sign}milk", ("milk", "left", -2), ("milk", "right", 6), ["=X"], f"{front}{sign}X")
+            drag(f"from left of the letter to the next line {sign}", f"{front}{sign}milk\n- [ ] eggs\nunder", ("milk", "left", -2), ("eggs", "right", 6), ["=X"], f"{front}{sign}X\nunder")
+    two = "- [ ] milk\n- [x] eggs"
+    # With the keyboard from the start of the words to the start of the next line: that line goes or is replaced.
+    case("line down", f"{two}\nunder", 0, ["Home", "Shift+ArrowDown", "=X"], "- [ ] X\n- [x] eggs\nunder")
+    case("line down", f"{two}\nunder", 0, ["Home", "Shift+ArrowDown", "Delete"], "- [x] eggs\nunder")
+    case("two lines down", f"{two}\n- [ ] jam", 0, ["Home", "Shift+ArrowDown", "Shift+ArrowDown", "=X"], "- [ ] X\n- [ ] jam")
+    case("line up", f"{two}\nunder", 1, ["Home", "Shift+ArrowUp", "=X"], "- [ ] X\n- [x] eggs\nunder")
+    case("from a line of text", "above\n- [ ] milk", 0, ["Home", "Shift+ArrowDown", "=X"], "X\n- [ ] milk")
+    # An empty line or an empty task above goes as a line: the task under it keeps its own box.
+    case("empty line above", "above\n\n- [x] milk", 1, ["Delete", "=X"], "above\n- [x] Xmilk")
+    case("empty task above", "above\n- [ ] \n- [x] milk", 1, ["Delete", "=X"], "above\n- [x] Xmilk")
+    # Holding Delete: the words of the line under it join, and then go one by one.
+    case("held", "- [ ] milk\n- [ ] eggs", 0, ["Delete"] * 3, "- [ ] milkgs")
+    # A line of text, a number and more text under an item.
+    case("more text", "- [ ] milk\n  fresh", 0, ["Delete"], "- [ ] milkfresh")
+    case("text under a task", "- [ ] milk\nunder", 0, ["Delete"], "- [ ] milkunder")
+    # Pasted lines bring their own sign and their own line break; one word goes behind the sign that is there.
+    triple("paste a word", f"{two}\nunder", 0, [paste("tea")], "- [ ] tea\n- [x] eggs\nunder")
+    triple("paste a line", f"{two}\nunder", 0, [paste("- [x] tea\n")], "- [x] tea\n- [x] eggs\nunder")
+    triple("paste a line without its break", f"{two}\nunder", 0, [paste("- [x] tea")], "- [x] tea\n- [x] eggs\nunder")
+    triple("paste two lines", f"{two}\nunder", 0, [paste("- [x] tea\n- [ ] jam\n")], "- [x] tea\n- [ ] jam\n- [x] eggs\nunder")
+    triple("emoji", f"{two}\nunder", 0, [emoji], "- [ ] \U0001f44d\n- [x] eggs\nunder")
+    triple("Enter", f"{two}\nunder", 0, ["Enter"], "- [ ] \n- [x] eggs\nunder")
+    triple("paste words with a break", f"{two}\nunder", 0, [paste("tea\n")], "- [ ] tea\n- [x] eggs\nunder")
+    case("paste over the break", f"{two}\nunder", 0, ["ArrowLeft", "Shift+ArrowRight", "Shift+ArrowRight", paste("tea\n")], "- [ ] miltea\n- [x] eggs\nunder")
+    # A line keeps its sign through the clipboard, chosen with the mouse or the keyboard, and stays on its own line.
+    three, cut, copy, put = "- [x] milk\n- [ ] eggs\n- [ ] jam", "ControlOrMeta+x", "ControlOrMeta+c", "ControlOrMeta+v"
+    triple("cut and paste", three, 0, [cut, put], three)
+    triple("cut and paste lower", three, 0, [cut, "ArrowDown", put], "- [ ] eggs\n- [x] milk\n- [ ] jam")
+    triple("copy and paste over", three, 0, [copy, "ArrowRight", "Home", "Shift+ArrowDown", put], "- [x] milk\n- [x] milk\n- [ ] jam")
+    case("cut and paste, keyboard", three, 0, ["Home", "Shift+ArrowDown", cut, put], three)
+    case("cut and paste two, keyboard", three, 0, ["Home", "Shift+ArrowDown", "Shift+ArrowDown", cut, put, "=X"], three.replace("jam", "Xjam"))
+    case("cut and paste a heading", "## Shop\n- [ ] eggs", 0, ["Home", "Shift+ArrowDown", cut, put], "## Shop\n- [ ] eggs")
+    case("cut and paste words", three, 0, ["Shift+Home", cut, put], three)
+    case("cut and paste without a selection", three, 0, [cut, put], three)
+    # A sign someone types first is what they typed, not a sign that takes the place of the box.
+    triple("typed sign", f"{two}\nunder", 0, ["=> a"], "- [ ] > a\n- [x] eggs\nunder")
+    # The whole note is all of it, with the first box; a note of one line chosen with three clicks keeps its sign.
+    case("whole note", two, 0, ["ControlOrMeta+a", "=X"], "X")
+    case("whole note", two, 0, ["ControlOrMeta+a", "Delete"], "")
+    case("whole note of one line", "- [ ] milk", 0, ["ControlOrMeta+a", "=X"], "X")
+    triple("note of one line", "- [ ] milk", 0, ["=X"], "- [ ] X")
+    triple("last line", two, 1, ["=X"], "- [ ] milk\n- [x] X")
+    # An input method (the keyboard of a phone) starts its word over a selection: the same rules.
+    if page.context.browser.browser_type.name == "chromium":
+        cdp = page.context.new_cdp_session(page)
+
+        def compose():
+            for text in ("t", "te", "tea"):
+                cdp.send("Input.imeSetComposition", {"text": text, "selectionStart": len(text), "selectionEnd": len(text)})
+            cdp.send("Input.insertText", {"text": "tea"})
+        triple("composed", f"{two}\nunder", 0, [compose], "- [ ] tea\n- [x] eggs\nunder")
+        case("composed over the break", f"{two}\nunder", 0, ["Shift+ArrowRight", compose], "- [ ] milkteaeggs\nunder")
+        drag("composed from left of the letter", two, ("milk", "left", -2), ("milk", "right", 6), [compose], "- [ ] tea\n- [x] eggs")
+        cdp.detach()
+    assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(ascii, wrong))
+
+
 def check_format_editor(browser, url, token):
     context = new_context(browser)
     page = context.new_page()
@@ -518,6 +665,7 @@ def check_format_editor(browser, url, token):
         check_levels(page)
         check_item_backspace(page)
         check_beside_sign(page)
+        check_over_sign(page)
         fill_body(page, "very important")
         page.keyboard.press("Shift+Control+ArrowLeft")
         button(page, "highlight").click()
@@ -714,12 +862,78 @@ def check_format_editor(browser, url, token):
         result = {"buttons": True, "signs_at_caret": True, "numbered_enter": True, "markdown_switch": True, "table_grid": True, "table_bar": True,
                   "emoji": True, "unchanged_open_close": True, "phone_wide_table": True, "long_note_raw": True, "csp_clean": True, "saved_source": saved.startswith("Intro")}
         result.update(check_safety_net(context, url))
+        result.update(check_android_keyboard(context, url))
         return result
     finally:
         if sys.exc_info()[0]:
             print({"body": page.evaluate("document.getElementById('note-content')?.value"), "errors": errors, "dialogs": dialogs, "csp": page.evaluate("window.__csp || []")})
             shot(page, "failure")
         context.close()
+
+
+def check_android_keyboard(context, url):
+    """On Android the keyboard writes to an edit context: the page gets no composition events, only the difference with what
+    was selected comes in, and the next letter goes where the keyboard thinks the last one is. So a word is typed letter by
+    letter over a selection, and after each the keyboard has to hold the same text as the note."""
+    if context.browser.browser_type.name != "chromium":
+        return {}
+    page = context.new_page()
+    page.add_init_script("Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });")
+    page.goto(url, wait_until="networkidle")
+    three = "- [ ] melk\n- [ ] brood\n- [ ] kaas\nx"
+    assert page.evaluate("""async () => {
+      const { createBodyEditor } = await import('/editor.mjs'), parent = document.createElement('div');
+      document.body.prepend(parent);
+      window.__probe = createBodyEditor({ parent, value: '' });
+      const content = parent.querySelector('.jd-editor-host').shadowRoot.querySelector('.cm-content');
+      window.__view = content.cmView.rootView.view;
+      return Boolean(content.editContext);
+    }"""), "no edit context: this check tests nothing"
+    cdp, wrong = context.new_cdp_session(page), []
+    texts = lambda: page.evaluate("[window.__view.state.doc.toString(), window.__view.contentDOM.editContext.text]")
+    # What is selected (`|` where it starts and ends), the word, and what is left; `b`, `d` and `s` are also in the selected words.
+    for marked, word, expected in [
+        ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "bier", "- [ ] melk\n- [ ] bier\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ ] |brood\n- [ ] |kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ ] |brood|\n- [ ] kaas\nx", "bier", "- [ ] melk\n- [ ] bier\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ ] |brood|\n- [ ] kaas\nx", "dag", "- [ ] melk\n- [ ] dag\n- [ ] kaas\nx"),
+        ("- [ ] melk\n|- [ ] brood|\n- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ |] brood|\n- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n|- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] |melk\n- [ ] brood|\n- [ ] kaas\nx", "sap", "- [ ] sap\n- [ ] kaas\nx"),
+        ("|- [ ] melk\n- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] me|lk\n|- [ ] brood\n- [ ] kaas\nx", "sap", "- [ ] mesapbrood\n- [ ] kaas\nx"),
+        ("- [ ] me|lk\n|- [ ] brood\n- [ ] kaas\nx", "lap", "- [ ] melapbrood\n- [ ] kaas\nx"),
+        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas|\nx", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx"),
+        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas\n|x", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx"),
+        ("- [ ] melk\n|- [ ] brood\n- [ ] kaas\nx|", "sap", "- [ ] melk\n- [ ] sap"),
+    ]:
+        start, end = marked.index("|"), marked.rindex("|") - 1
+        for composed in (True, False):
+            page.evaluate("""([text, anchor, head]) => {
+              window.__view.dispatch({ changes: { from: 0, to: window.__view.state.doc.length, insert: text } });
+              window.__view.focus();
+              window.__view.dispatch({ selection: { anchor, head } });
+            }""", [three, start, end])
+            page.wait_for_timeout(50)
+            steps = []
+            for size in range(1, len(word) + 1):
+                if composed:
+                    cdp.send("Input.imeSetComposition", {"text": word[:size], "selectionStart": size, "selectionEnd": size})
+                else:
+                    cdp.send("Input.insertText", {"text": word[size - 1]})
+                page.wait_for_timeout(10)
+                steps.append(texts())
+            if composed:
+                cdp.send("Input.insertText", {"text": word})
+                page.wait_for_timeout(10)
+            text, keyboard = texts()
+            if text != expected or keyboard != expected:
+                wrong.append((marked, word, composed, text, keyboard, steps))
+    page.close()
+    assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(ascii, wrong))
+    return {"android_keyboard": True}
 
 
 def check_safety_net(context, url):
