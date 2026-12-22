@@ -2,9 +2,10 @@ import { App, ItemView, Menu, Modal, Notice, Scope, TFile, WorkspaceLeaf, normal
 import { PAPER_DRAWER, drawerLabel, drawerName, inDrawer, isPaperDrawer } from "../cloud/shared/paper.mjs";
 import { cardPreview, tagOnly } from "../cloud/shared/card-preview.mjs";
 import { cardTable } from "../cloud/shared/format-dom.mjs";
+import { textDirection } from "../cloud/shared/format.mjs";
 import { cardDrag } from "../cloud/shared/card-drag.mjs";
 import { watchFocusRing } from "./focusRing";
-import { type PreviewRow, checklistPreviewRows, previewPlain, wrapTaskText } from "./metadata";
+import { type PreviewRow, type Side, checklistPreviewRows, plainPreviewRows, previewPlain, wrapTaskText } from "./metadata";
 import type JotDropPlugin from "./main";
 import { QuickCaptureModal } from "./capture";
 import { AttachmentPreviewHint, EditNoteModal } from "./edit";
@@ -2415,13 +2416,17 @@ export class JotDropView extends ItemView {
     const isDrawing = Boolean(card.isDrawing);
     const titleText = isDrawing ? drawingTitle(file.basename) : extractTitle(content, file.basename);
     const previewText = isDrawing ? "" : extractPreview(content);
-    const previewRows = isDrawing ? [] : checklistPreviewRows(content);
+    // Every line reads from its own side (design rtl-per-regel, part 3 and 7): the title's side, else the app's, is where
+    // the card starts. Obsidian marks a right-to-left interface with mod-rtl on the body.
+    const appSide: Side = cardEl.ownerDocument.body.classList.contains("mod-rtl") ? "rtl" : "ltr";
+    const titleSide = textDirection(titleText);
+    const previewRows = isDrawing ? [] : checklistPreviewRows(content, titleSide || appSide, appSide);
     const fullPreview = previewRows.map((row) => row.text).join("\n");
     // Only a card that shows the plain preview instead of its rows can miss text the rows do not see; a table already
     // has its own sign ("+1 column · +8 rows"), so it must not add a second "…" (#41, R4).
     const plainRows = !previewRows.some((row) => row.index !== undefined || row.table) && Boolean(previewText);
     const plainTruncated = plainRows && previewText !== fullPreview;
-    if (plainRows) previewRows.splice(0, previewRows.length, { text: previewText });
+    if (plainRows) previewRows.splice(0, previewRows.length, ...plainPreviewRows(previewText, titleSide || appSide, appSide));
     const urls = isDrawing ? [] : extractUrls(content);
 
     const body = cardEl.createDiv({ cls: "jotdrop-card-body" });
@@ -2491,7 +2496,8 @@ export class JotDropView extends ItemView {
       }
     }
 
-    body.createEl("h3", { cls: "jotdrop-card-title", text: titleText });
+    const titleEl = body.createEl("h3", { cls: "jotdrop-card-title", text: titleText });
+    if (titleSide === "rtl" || appSide === "rtl") titleEl.dir = titleSide || appSide;
 
     if (meta.reminder) {
       const ms = parseReminderMs(meta.reminder);
@@ -2553,16 +2559,20 @@ export class JotDropView extends ItemView {
         level: (row: PreviewRow) => row.level ?? 0,
         render: (row: PreviewRow, asText: boolean) => {
           if (row.table) {
-            return cardTable(preview.ownerDocument, row.table, {
+            const table = cardTable(preview.ownerDocument, row.table, {
               plain: previewPlain,
               more: (columns: number, rows: number) => [
                 columns ? t(columns === 1 ? "table_more_column" : "table_more_columns", String(columns)) : "",
                 rows ? t(rows === 1 ? "table_more_row" : "table_more_rows", String(rows)) : "",
               ].filter(Boolean).join(" · "),
             });
+            if (row.dir) table.dir = row.dir;
+            return table;
           }
           const el = createDiv({ cls: row.index === undefined || asText ? "jotdrop-preview-line" : "jotdrop-preview-task" });
           if (row.level) el.addClass(`jotdrop-level-${row.level}`);
+          // On the row itself: the box and the pen's stroke follow its side.
+          if (row.dir) el.dir = row.dir;
           if (row.index === undefined || asText) el.setText(row.text);
           else {
             renderInlinePreview(el, row.text, row.index);
@@ -2599,7 +2609,7 @@ export class JotDropView extends ItemView {
               // expected text stays, so another tap on this card meanwhile is refused instead of hitting the wrong task.
               window.setTimeout(() => {
                 expectedContent = updated;
-                previewRows.splice(0, previewRows.length, ...checklistPreviewRows(updated));
+                previewRows.splice(0, previewRows.length, ...checklistPreviewRows(updated, titleSide || appSide, appSide));
                 controller.fit();
               }, ticking ? STRIKE_MS + 50 : 0);
               return;

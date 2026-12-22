@@ -126,15 +126,17 @@ main { min-width: 0; padding: 0 2rem 3rem; }
 .note-card h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .note-card .note-preview { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); margin: 0 0 1rem; max-height: 210px; overflow: hidden; }
 .compact-card-preview { display: flex; flex-direction: column; gap: .5rem; overflow: hidden; margin-left: -14px; padding-left: 14px; }
+/* A right-to-left task has its tick area on the right (design rtl-per-regel, part 7): room for it on that side too. */
+.compact-card-preview:has(> [dir="rtl"]) { margin-right: -14px; padding-right: 14px; }
 .note-card .compact-card-preview > .note-preview { margin: 0; max-height: none; flex: none; }
 .note-card .compact-card-preview > .task-row { margin: 0; flex: none; }
 .compact-card-preview .task-text { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* Lists in levels on the cards (design kaarten-en-lijsten, part 7): 3 levels; a bullet or number hangs in front of its words. */
-.note-card .compact-card-preview > .list-row { padding-left: 1.1em; }
-.note-card .compact-card-preview > .list-row > .list-mark { margin-left: -1.1em; }
+.note-card .compact-card-preview > .list-row { padding-inline-start: 1.1em; }
+.note-card .compact-card-preview > .list-row > .list-mark { margin-inline-start: -1.1em; }
 .note-card .compact-card-preview > .list-row + .list-row { margin-top: -.3rem; }
-.note-card .compact-card-preview > [data-level="1"] { margin-left: 1.25em; }
-.note-card .compact-card-preview > [data-level="2"] { margin-left: 2.5em; }
+.note-card .compact-card-preview > [data-level="1"] { margin-inline-start: 1.25em; }
+.note-card .compact-card-preview > [data-level="2"] { margin-inline-start: 2.5em; }
 /* The count line under the tasks (#41): small, grey, on the right, part of the card; it wraps, a cut number says nothing. */
 .compact-preview-controls { padding-top: 6px; text-align: right; font-size: .85rem; line-height: 1.45; color: var(--muted); }
 .compact-preview-controls[hidden] { display: none; }
@@ -174,7 +176,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .note-card .task-row { position: relative; display: flex; gap: .6rem; align-items: baseline; margin: .5rem 0; font-weight: 400; overflow-wrap: anywhere; }
 .task-row input { position: relative; z-index: 2; width: auto; flex: none; cursor: pointer; }
 /* Only the box ticks: a finger's width around it, as high as the row and the space to the next one. */
-.note-card .task-tick { position: absolute; z-index: 1; left: -14px; width: 44px; top: -.25rem; bottom: -.25rem; margin: 0; cursor: pointer; }
+.note-card .task-tick { position: absolute; z-index: 1; inset-inline-start: -14px; width: 44px; top: -.25rem; bottom: -.25rem; margin: 0; cursor: pointer; }
 .property-row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .property-row > label:first-child { flex: 1; }
 #note-properties summary { cursor: pointer; padding-top: 1rem; font-weight: 600; }
@@ -482,8 +484,10 @@ dialog { overscroll-behavior: contain; }
 :root[data-cards="straight"].is-card-dragging .note-card .card-paper { filter: none; }
 .task-text { position: relative; }
 .task-row input:checked + .task-text { color: var(--muted); }
-.task-text .strike { position: absolute; left: -2px; top: 50%; width: calc(100% + 4px); height: 10px; translate: 0 -45%; overflow: visible; pointer-events: none; }
+.task-text .strike { position: absolute; inset-inline-start: -2px; top: 50%; width: calc(100% + 4px); height: 10px; translate: 0 -45%; overflow: visible; pointer-events: none; }
 .task-row input:not(:checked) + .task-text .strike { display: none; }
+/* The pen strikes from where the words start. */
+.task-row[dir="rtl"] .strike { scale: -1 1; }
 .strike path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-dasharray: 1; }
 .card-stamp { position: absolute; right: 1.6rem; bottom: .7rem; display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .5rem; border: 2px solid var(--ink); border-radius: 6px; background: var(--note); color: var(--ink); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; rotate: -7deg; pointer-events: none; opacity: 0; }
 .card-stamp svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -539,7 +543,7 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transpar
 .note-link-task.done { text-decoration: line-through; color: var(--muted); }
 /* Tables (design opmaak-editor, part 9): small on a card, whole on a shared note, scrolling sideways in their own frame. */
 .jd-table table { border-collapse: collapse; }
-.jd-table th, .jd-table td { padding: .2rem .45rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.jd-table th, .jd-table td { padding: .2rem .45rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
 .jd-table th { font-weight: 700; border-bottom: 1.5px solid currentColor; }
 .jd-table tbody tr:nth-child(even) > * { background: color-mix(in srgb, currentColor 6%, transparent); }
 .jd-table .jd-align-center { text-align: center; }

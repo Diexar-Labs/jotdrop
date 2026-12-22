@@ -2,7 +2,7 @@ import { CloudClient, identifyClient, request } from '/shared/client.mjs';
 import { mergeNote } from '/shared/merge.mjs';
 import { cardPreview, tagOnly } from '/shared/card-preview.mjs';
 import { cardDrag } from '/shared/card-drag.mjs';
-import { activeFormats, applyFormat, blocks, checklistEdit, deleteCheckedEdit, deleteItemEdit, indentEdit, itemSpan, linePrefix, listLevels, moveItemEdit, parseTable, pasteLinesEdit, tickEdit, uncheckAllEdit } from '/shared/format.mjs';
+import { activeFormats, applyFormat, blocks, checklistEdit, deleteCheckedEdit, deleteItemEdit, indentEdit, itemSpan, lineDirections, linePrefix, listLevels, moveItemEdit, parseTable, pasteLinesEdit, textDirection, tickEdit, uncheckAllEdit } from '/shared/format.mjs';
 import { cardTable } from '/shared/format-dom.mjs';
 import { diffLines, foldUnchanged } from '/shared/diff.mjs';
 import { findDuplicates, pairKey } from '/shared/similar.mjs';
@@ -1027,6 +1027,12 @@ function render() {
     if (markdown && !headed && firstLine >= 0) {
       title.textContent = plainPreviewText(bodyLines[firstLine].trim().replace(/^[-*+][ \t]+(?:\[[ xX]\][ \t]*)?/, '').replace(/https?:\/\/[^\s)<>"']+/g, '').trim()) || parts.title;
     }
+    // Every line reads from its own side: the first letter decides (design rtl-per-regel, part 3 and 7). Only a card
+    // with right-to-left letters says so; any other card stays as it was.
+    const titleSide = textDirection(title.textContent);
+    if (titleSide === 'rtl') title.dir = 'rtl';
+    const sides = markdown ? lineDirections(parts.body, titleSide || 'ltr') : [];
+    const sided = sides.includes('rtl');
     card.append(title);
     if (markdown) {
       const fullText = noteText(entry.file);
@@ -1034,7 +1040,7 @@ function render() {
       // Show the body in its own order: text as text, checklist lines only as checkboxes.
       const titleLine = /^\s*#\s+/.test(parts.body) ? bodyLines.findIndex((line) => line.trim())
         : !headed && firstLine >= 0 && !/^\s*[-*+][ \t]/.test(bodyLines[firstLine]) ? firstLine : -1;
-      let text = [], fence;
+      let text = [], fence, textSide;
       const previewRows = [];
       const preview = document.createElement('div');
       preview.className = 'compact-card-preview';
@@ -1054,7 +1060,7 @@ function render() {
           .replace(/\n{3,}/g, '\n\n').trim();
       const flush = () => {
         const value = cardText(text.join('\n'));
-        if (value) previewRows.push({ text: value });
+        if (value) previewRows.push({ text: value, dir: sided ? textSide : undefined });
         text = [];
       };
       // Rows in the note's own order (design kaarten-en-lijsten, part 5): a task with its box, a bullet or numbered line
@@ -1079,15 +1085,19 @@ function render() {
         const plainLine = !marker && !fence;
         const task = plainLine && /^\s*[-*+] \[([ xX])\] (.*)\r?$/.exec(line);
         const level = levels[bodyIndex];
+        const dir = sided ? sides[bodyIndex] : undefined;
         // In the trash a tap opens the note, so a task there is a ☐/☑ line without a box.
-        if (task && !entry.deleted) { flush(); previewRows.push({ task, bodyIndex, level }); return; }
-        if (task) { flush(); previewRows.push({ item: task[1] === ' ' ? '☐' : '☑', text: cardText(task[2]), level }); return; }
+        if (task && !entry.deleted) { flush(); previewRows.push({ task, bodyIndex, level, dir }); return; }
+        if (task) { flush(); previewRows.push({ item: task[1] === ' ' ? '☐' : '☑', text: cardText(task[2]), level, dir }); return; }
         const prefix = plainLine ? linePrefix(line) : undefined;
         if (prefix?.kind === 'bullet' || prefix?.kind === 'ordered') {
           flush();
-          previewRows.push({ item: prefix.kind === 'bullet' ? '•' : `${prefix.number}${prefix.delimiter}`, text: cardText(line.replace(/\r$/, '').slice(prefix.markTo)), level });
+          previewRows.push({ item: prefix.kind === 'bullet' ? '•' : `${prefix.number}${prefix.delimiter}`, text: cardText(line.replace(/\r$/, '').slice(prefix.markTo)), level, dir });
           return;
         }
+        // Lines of one side stay one block of text; where the side changes, a new block starts.
+        if (text.length && dir !== textSide) flush();
+        textSide = dir;
         text.push(line.replace(/\r$/, ''));
       });
       flush();
@@ -1102,13 +1112,20 @@ function render() {
           mark.textContent = `${rowData.item} `;
           node.prepend(mark);
           node.dataset.level = String(rowData.level);
+          if (rowData.dir) node.dir = rowData.dir;
           return node;
         }
-        if (!rowData.task) return paragraph(rowData.text, 'note-preview');
+        if (!rowData.task) {
+          const node = paragraph(rowData.text, 'note-preview');
+          if (rowData.dir) node.dir = rowData.dir;
+          return node;
+        }
         const { task, bodyIndex } = rowData;
         // Only the box ticks; the words open the note, like the rest of the card (#81).
         const row = document.createElement('div'); row.className = 'task-row';
         row.dataset.level = String(rowData.level);
+        // On the row itself: the box, the tick area and the pen's stroke all follow its side.
+        if (rowData.dir) row.dir = rowData.dir;
         const input = document.createElement('input'); input.type = 'checkbox'; input.checked = task[1] !== ' ';
         input.id = `task-box-${++taskBoxes}`;
         const tick = document.createElement('label'); tick.className = 'task-tick'; tick.htmlFor = input.id;

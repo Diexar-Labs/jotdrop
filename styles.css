@@ -713,7 +713,8 @@
 .jotdrop-checklist-toggle {
   min-width: 1.35em;
   min-height: 1.35em;
-  margin: -0.1em 0.15em -0.1em -0.1em;
+  margin-block: -0.1em;
+  margin-inline: -0.1em 0.15em;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -810,7 +811,7 @@
 /* A table on a card (design opmaak-editor, part 9): 3 columns, the header and 3 rows, the rest in words. */
 .jotdrop-card-preview .jd-card-table { flex: none; min-width: 0; color: var(--text-muted); }
 .jotdrop-card-preview .jd-card-table table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .9em; margin: 0; }
-.jotdrop-card-preview .jd-card-table th, .jotdrop-card-preview .jd-card-table td { padding: 2px 4px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: none; border-bottom: 1px solid var(--background-modifier-border); }
+.jotdrop-card-preview .jd-card-table th, .jotdrop-card-preview .jd-card-table td { padding: 2px 4px; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: none; border-bottom: 1px solid var(--background-modifier-border); }
 .jotdrop-card-preview .jd-card-table th { font-weight: var(--font-semibold); color: var(--text-normal); border-bottom: 1.5px solid var(--text-muted); }
 .jotdrop-card-preview .jd-card-table tbody tr:nth-child(even) > * { background: var(--background-modifier-hover); }
 .jotdrop-card-preview .jd-card-table .jd-align-center { text-align: center; }
@@ -819,11 +820,14 @@
 .jotdrop-preview-task { display: flex; align-items: flex-start; }
 .jotdrop-preview-task .jotdrop-task-text { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* Lists in levels on the cards (design kaarten-en-lijsten, part 7): 3 levels. */
-.jotdrop-card-preview .jotdrop-level-1 { margin-left: 1.25em; }
-.jotdrop-card-preview .jotdrop-level-2 { margin-left: 2.5em; }
+.jotdrop-card-preview .jotdrop-level-1 { margin-inline-start: 1.25em; }
+.jotdrop-card-preview .jotdrop-level-2 { margin-inline-start: 2.5em; }
 /* The count line under the tasks (#41): small, grey, on the right, part of the card; it wraps, a cut number says nothing. */
 .jotdrop-card .compact-preview-controls { padding-top: 6px; text-align: right; font-size: .85em; line-height: 1.45; color: var(--text-faint); }
 .jotdrop-card .compact-preview-controls[hidden] { display: none; }
+/* Words of the interface on a card read from their own first letter, where they are (design rtl-per-regel, part 4 and
+   10): in Obsidian in Arabic "+1 checked item" and "#tag" stay readable instead of "checked item 1+" and "tag#". */
+.jotdrop-card .compact-preview-controls, .jotdrop-card-tag { unicode-bidi: plaintext; }
 
 .jotdrop-wikilink {
   color: var(--text-accent);
@@ -2511,7 +2515,7 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
 .jotdrop-checklist-toggle[aria-checked="true"] + .jotdrop-task-text { opacity: 0.7; }
 .jotdrop-strike {
   position: absolute;
-  left: -2px;
+  inset-inline-start: -2px;
   top: 50%;
   width: calc(100% + 4px);
   height: 10px;
@@ -2519,6 +2523,8 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
   overflow: visible;
   pointer-events: none;
 }
+/* An Arabic task is struck from its own start, the right (design rtl-per-regel, part 7). */
+.jotdrop-preview-task[dir="rtl"] .jotdrop-strike { scale: -1 1; }
 .jotdrop-checklist-toggle[aria-checked="false"] + .jotdrop-task-text .jotdrop-strike { display: none; }
 .jotdrop-strike path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-dasharray: 1; }
 .jotdrop-card-stamp {
