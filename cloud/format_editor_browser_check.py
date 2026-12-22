@@ -268,6 +268,121 @@ def check_item_backspace(page):
     assert body_text(page) == "- [ ] Milk\n- [ ]", repr(body_text(page))
 
 
+def check_beside_sign(page):
+    """The caret never stands in front of the hidden sign of a line, or in it: typing there broke the sign (`X- [ ] milk`,
+    a task without a box). Every way to the start of a line ends at its words, and one step further to the left is the
+    end of the line above. A number is text to see, so there Home goes to the words first and then in front of it."""
+    lines = page.locator("#note-editor .cm-content .cm-line")
+    wrong = []
+
+    def press(keys):
+        for key in keys:
+            page.keyboard.type(key[1:]) if key.startswith("=") else page.keyboard.press(key)
+
+    def case(name, source, line, keys, expected):
+        fill_body(page, source)
+        if line is not None:
+            lines.nth(line).click()
+            page.keyboard.press("End")
+        press(keys)
+        if body_text(page) != expected:
+            wrong.append((name, keys, body_text(page), expected))
+
+    for sign in ("- [ ] ", "- [x] ", "\t- [ ] ", "- ", "## ", "> ", "- [ ] **", "1. "):
+        close = "**" if sign.endswith("**") else ""
+        base = "- [ ] bread\n" if sign.startswith("\t") else "above\n"
+        text, at = f"{base}{sign}milk{close}\n\nunder", base.count("\n")
+        # Signs of bold text in front of the words: the caret stands before them, which looks the same.
+        front = sign[:-2] if close else sign
+        typed = f"{base}{front}X{'**' if close else ''}milk{close}\n\nunder"
+        case(sign, text, at, ["Home", "=X"], typed)
+        case(sign, text, at, ["Shift+Home", "=X"], f"{base}{front}X\n\nunder")
+        case(sign, text, at, ["Shift+Home", "Delete"], f"{base}{front}\n\nunder")
+        case(sign, text, at - 1, ["Home", "ArrowDown", "Home", "=X"], typed)
+        if sign == "1. ":
+            case(sign, text, at, ["Home", "Home", "=X"], f"{base}X1. milk\n\nunder")
+            case(sign, text, at, ["Home", "Home", "Home", "=X"], typed)
+            case(sign, text, at, ["Home", "ArrowLeft", "ArrowLeft", "=2"], f"{base}12. milk\n\nunder")
+            case(sign, text, at, ["Home", "Home", "Delete", "=2"], f"{base}2. milk\n\nunder")
+            continue
+        above = base[:-1]
+        case(sign, text, at, ["Home", "Home", "=X"], typed)
+        case(sign, text, at, ["Home", "ArrowLeft", "=X"], f"{above}X\n{sign}milk{close}\n\nunder")
+        case(sign, text, at, ["Home", "Shift+ArrowLeft", "=X"], f"{above}X{'**' if close else ''}milk{close}\n\nunder")
+        case(sign, text, at - 1, ["ArrowRight", "=X"], typed)
+        case(sign, text, at + 1, ["ArrowUp", "=X"], typed)
+        if not close:
+            case(sign, text, at, ["Home", "Delete", "=X"], typed.replace("Xm", "X"))
+            case(sign, text, at, ["Control+ArrowLeft", "Control+ArrowLeft", "=X"], text.replace(above, f"- [ ] X{above[6:]}" if above.startswith("- ") else f"X{above}"))
+    # A numbered line in a level: its indent is out of sight, so the caret stays behind that.
+    case("number in a level", "- a\n\t1. milk", 1, ["Home", "Home", "=X"], "- a\n\tX1. milk")
+
+    # The first line: to the very start, and to the left of its words there is nothing.
+    first = "- [ ] milk\n- [ ] eggs"
+    case("first line", first, 1, ["Control+Home", "=X"], "- [ ] Xmilk\n- [ ] eggs")
+    case("first line", first, 0, ["Home", "ArrowLeft", "ArrowLeft", "Shift+ArrowLeft", "=X"], "- [ ] Xmilk\n- [ ] eggs")
+    # Words from right to left stand with their last letter next to the sign: arrow left goes on from there too.
+    arabic = "- [ ] \u0645\u0631\u062d\u0628\u0627"
+    fill_body(page, f"above\n{arabic}")
+    lines.nth(1).click()
+    press(["Home"] + ["ArrowLeft"] * 7 + ["=X"])
+    if not body_text(page).endswith(f"\n{arabic}") or "X" not in body_text(page).split("\n")[0]:
+        wrong.append(("words from right to left", ascii(body_text(page))))
+    # A selection over more lines, and one of whole lines or of the whole note, stay what they are.
+    case("over two lines", first, 1, ["Shift+ArrowLeft"] * 5 + ["Delete"], "- [ ] milk")
+    case("whole note", "- [ ] milk", 0, ["ControlOrMeta+a", "Delete"], "")
+    fill_body(page, first)
+    lines.nth(0).click(click_count=3)
+    page.keyboard.press("Delete")
+    if body_text(page) != "- [ ] eggs":
+        wrong.append(("three clicks", body_text(page)))
+    # Down through the tasks and back up: the caret keeps its place on the line, at the start and further on.
+    three = "abcdef\n- [ ] abcdef\n- [ ] abcdef\nabcdef"
+    case("down", three, 0, ["Home"] + ["ArrowDown"] * 3 + ["=X"], three[:-6] + "Xabcdef")
+    case("up", three, 3, ["Home"] + ["ArrowUp"] * 3 + ["=X"], "X" + three)
+    # Enter in front of a heading or a quote makes an empty line above it; behind an empty one it goes on under it.
+    for sign, kept in (("## ", ""), ("> ", ""), ("- [ ] ", "- [ ] "), ("- ", "- ")):
+        case(f"Enter {sign}", f"above\n{sign}milk", 1, ["Home", "Enter", "=X"], f"above\n{kept}\n{sign}Xmilk")
+    case("Enter bold heading", "## **milk**", 0, ["Home", "ArrowRight", "ArrowLeft", "Enter"], "\n## **milk**")
+    case("Enter empty heading", "above\n## ", 1, ["Enter", "=X"], "above\n## \nX")
+    # What only looks like a sign: in a code block the caret goes where it always went.
+    case("code", "```\n- [ ] milk\n```", 1, ["Home", "=X"], "```\nX- [ ] milk\n```")
+    # Delete on the empty line above a task leaves the caret at the task: behind its box.
+    case("line above gone", "above\n\n- [ ] milk", 1, ["Delete", "=X"], "above\n- [ ] Xmilk")
+    # A click in the gap between the box and the first word.
+    fill_body(page, "above\n- [ ] milk")
+    box = page.locator("#note-editor .cm-jd-box").bounding_box()
+    page.mouse.click(box["x"] + box["width"] + 0.5, box["y"] + box["height"] / 2)
+    page.keyboard.type("X")
+    if body_text(page) != "above\n- [ ] Xmilk":
+        wrong.append(("click behind the box", body_text(page)))
+    # A long task over more rows: Home goes to the start of the row, a second one to the start of the words.
+    words = " ".join(f"word{number}" for number in range(60))
+    for sign in ("", "- [ ] ", "- ", "1. ", "> "):
+        fill_body(page, f"above\n\n{sign}{words}")
+        page.keyboard.press("Control+End")
+        page.keyboard.press("Home")
+        page.keyboard.type("X")
+        row = body_text(page).split("\n")[-1]
+        if not row.startswith(f"{sign}word0 ") or " Xword" not in row:
+            wrong.append((f"row of a long line {sign}", row[:24], row[-40:]))
+        page.keyboard.press("Home")
+        page.keyboard.press("Home")
+        page.keyboard.type("Y")
+        if not body_text(page).split("\n")[-1].startswith(f"{sign}Yword0 "):
+            wrong.append((f"start of a long line {sign}", body_text(page).split("\n")[-1][:24]))
+    # A note that opens with a task on its first line: the keyboard goes straight to its words.
+    fill_body(page, "- [ ] milk")
+    page.locator("#markdown-mode").click()
+    page.locator("#note-content").fill("# Formatting\n\n- [ ] eggs")
+    page.locator("#markdown-mode").click()
+    page.locator("#note-title").press("Enter")
+    page.keyboard.type("X")
+    if body_text(page) != "- [ ] Xeggs":
+        wrong.append(("opened", body_text(page)))
+    assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(repr, wrong))
+
+
 def check_format_editor(browser, url, token):
     context = new_context(browser)
     page = context.new_page()
@@ -402,6 +517,7 @@ def check_format_editor(browser, url, token):
         assert 1.45 < size < 1.55, size
         check_levels(page)
         check_item_backspace(page)
+        check_beside_sign(page)
         fill_body(page, "very important")
         page.keyboard.press("Shift+Control+ArrowLeft")
         button(page, "highlight").click()

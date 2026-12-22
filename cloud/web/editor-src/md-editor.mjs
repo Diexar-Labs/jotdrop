@@ -9,7 +9,7 @@
 // The Content Security Policy allows no inline <style>. CodeMirror is mounted in a shadow root, where it uses an
 // adopted (constructed) style sheet instead of a <style> element, and our own style comes in with a <link>.
 import { EditorSelection, EditorState, Prec, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
+import { Decoration, Direction, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo, redoDepth, toggleTabFocusMode, undo, undoDepth } from '@codemirror/commands';
 import { activeFormats, applyFormat, backspaceEdit, blocks, checklistEdit, emptyPair, indentEdit, inlineSpans, itemBackspaceEdit, linePrefix, listEnterEdit, listLevels, parseTable, tableEdit, tickEdit } from '/shared/format.mjs';
 import { createTableGrid } from '/shared/table-grid.mjs';
@@ -117,12 +117,15 @@ class TableWidget extends WidgetType {
  * The decorations: signs always hidden (Eric, 16 nov: a heading or bold text must never show its codes, not even at
  * the caret or in a selection; the Markdown switch is for seeing them), lines styled, tables as grids. `atomic` lists
  * the hidden ranges, so the caret and Backspace treat a hidden sign as one step instead of landing inside it.
+ * `starts` gives, for a line (by where it starts) with a sign or a hidden indent in front of its words, `front`: the
+ * first place in it for the caret, and `words`: where its words start. Only a number stands between the two: it is text
+ * to see and to change.
  */
 function decorate(state, formatted, host) {
-  const none = { decorations: Decoration.none, atomic: Decoration.none, signs: [] };
+  const none = { decorations: Decoration.none, atomic: Decoration.none, signs: [], starts: new Map() };
   const source = state.doc.toString();
   if (!formatted || source.length > RAW_ABOVE) return none;
-  const out = [], hidden = [];
+  const out = [], hidden = [], starts = new Map();
   // A button pressed before typing leaves an empty pair at the caret: hidden, and read as spaces, so `****` is no rule
   // and `~~~~` no code fence while the caret waits in it.
   const { main } = state.selection, pair = emptyPair(source, main.from, main.to);
@@ -160,6 +163,8 @@ function decorate(state, formatted, host) {
         out.push(Decoration.line({ class: `${list.more ? 'cm-jd-more' : 'cm-jd-li'} cm-jd-li-${list.kind} cm-jd-l${level}` }).range(line.from));
         hide(line.from, at(prefix.indent));
       }
+      const front = prefix.kind === 'ordered' || !prefix.kind ? (list ? at(prefix.indent) : line.from) : at(prefix.markTo);
+      if (prefix.kind !== 'rule' && (front > line.from || prefix.kind === 'ordered')) starts.set(line.from, { front, words: Math.max(front, at(prefix.markTo)) });
       switch (prefix.kind) {
         case 'heading':
           out.push(Decoration.line({ class: `cm-jd-h cm-jd-h${prefix.level}` }).range(line.from));
@@ -198,7 +203,7 @@ function decorate(state, formatted, host) {
       }
     }
   }
-  return { decorations: Decoration.set(out, true), atomic: Decoration.set(hidden, true), signs };
+  return { decorations: Decoration.set(out, true), atomic: Decoration.set(hidden, true), signs, starts };
 }
 
 /**
@@ -325,6 +330,92 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     ],
   });
 
+  /** `front` and `words` of the line with `pos` (decorate, `starts`), or undefined. */
+  const startOf = (state, pos) => state.field(formatField).starts.get(state.doc.lineAt(pos).from);
+
+  /**
+   * The caret never stands in front of the hidden sign of a line, or in it: what is typed there breaks the sign
+   * (`X- [ ] milk`, a task without a box). It goes to the first place behind it, however it got there. So does the
+   * loose end of a selection within one line; one over more lines, or of the whole note, stays as it was made.
+   */
+  const besideSign = EditorState.transactionFilter.of((tr) => {
+    if (!tr.selection && !tr.docChanged && !tr.effects.some((effect) => effect.is(setFormatted))) return tr;
+    const { main } = tr.newSelection, front = startOf(tr.state, main.head)?.front;
+    if (!(main.head < front)) return tr;
+    if (!main.empty && (main.anchor < front || main.anchor > tr.newDoc.lineAt(front).to)) return tr;
+    const selection = main.empty ? EditorSelection.cursor(front, 1, undefined, main.goalColumn) : EditorSelection.range(main.anchor, front, main.goalColumn);
+    return [tr, { selection: EditorSelection.create([selection]), sequential: true }];
+  });
+
+  const moveTo = (target, extend, head, assoc, column) => target.dispatch({
+    selection: EditorSelection.create([extend ? EditorSelection.range(target.state.selection.main.anchor, head) : EditorSelection.cursor(head, assoc, undefined, column)]),
+    scrollIntoView: true,
+    userEvent: 'select',
+  });
+
+  /**
+   * An arrow key that would go from the words into the hidden sign in front of them goes on to the end of the line
+   * above; on the first line it stays. `step` is CodeMirror's own step, a letter or a word at a time. Where that ends
+   * counts, not where the caret was: an Arabic word stands with its last letter next to the sign.
+   */
+  const pastSign = (step, left, extend) => (target) => {
+    const { state } = target, { main } = state.selection, line = state.doc.lineAt(main.head), start = startOf(state, main.head);
+    if (!start || (!extend && !main.empty)) return false;
+    const next = target[step](main, left !== (target.textDirectionAt(main.head) === Direction.LTR)).head;
+    if (next < line.from || next >= start.front) return false;
+    if (line.from > 0) moveTo(target, extend, target[step](EditorSelection.cursor(line.from), false).head);
+    return true;
+  };
+  const arrow = (key, mac, step, left) => ({ key, mac, run: pastSign(step, left, false), shift: pastSign(step, left, true) });
+
+  /**
+   * Up and down past hidden signs. CodeMirror forgets which column the caret came from when it lands in a hidden sign;
+   * without it the caret would go on from the first word there, a little further to the side with every list it passes.
+   */
+  const keepColumn = (down) => (target) => {
+    const { main } = target.state.selection, coords = main.empty && target.coordsAtPos(main.head, main.assoc || -1);
+    if (!coords) return false;
+    const column = main.goalColumn ?? coords.left - target.contentDOM.getBoundingClientRect().left;
+    const next = target.moveVertically(EditorSelection.cursor(main.head, main.assoc, undefined, column), down);
+    if (next.head === main.head || next.goalColumn !== undefined) return false;
+    moveTo(target, false, next.head, next.assoc, column);
+    return true;
+  };
+
+  /**
+   * Home on a line with a sign: to the start of its words, on a lower row of a long line first to the start of that row.
+   * (CodeMirror looks for that at the edge of the editor, where the handle of a task stands along all its rows.) In a
+   * numbered line a second Home goes in front of the number.
+   */
+  const home = (extend) => (target) => {
+    const { main } = target.state.selection, start = startOf(target.state, main.head);
+    if (!start) return false;
+    let to = main.head === start.words ? start.front : start.words;
+    const first = target.coordsAtPos(start.words, 1), here = target.coordsAtPos(main.head, main.assoc || 1);
+    const y = here && (here.top + here.bottom) / 2;
+    if (first && here && y > first.bottom) {
+      // Somewhere in the first letters of the row, and from there back to where the row starts.
+      let row = target.posAtCoords({ x: first.left + 4, y }) ?? main.head;
+      while (row > start.words && target.coordsAtPos(row - 1, 1)?.bottom > y) row--;
+      if (row > start.words && row < main.head) to = row;
+    }
+    moveTo(target, extend, to, 1);
+    return true;
+  };
+
+  /**
+   * Enter in front of the words of a heading or a quote: an empty line above it, as at the start of any line. Without it
+   * the hidden sign would stay behind on a line of its own. Null anywhere else, and when there are no words.
+   */
+  function enterAboveSign(state, from, to) {
+    const line = state.doc.lineAt(from), cr = line.text.endsWith('\r') ? '\r' : '';
+    if (from !== to || from >= line.to - cr.length || !['heading', 'quote'].includes(linePrefix(line.text).kind)) return null;
+    let start = from;
+    for (let run; (run = state.field(formatField).signs.find(([a, b]) => b === start && a < start));) start = run[0];
+    if (start >= (startOf(state, from)?.front ?? 0)) return null;
+    return { from: line.from, to: line.from, insert: `${cr}\n`, selFrom: from + cr.length + 1 };
+  }
+
   /**
    * Tab and Shift+Tab on a list line, Mod+] and Mod+[ anywhere (they replace CodeMirror's own indenting, which would
    * put 2 spaces before any line). On a list line Tab is always the editor's, also when the item cannot move; off a
@@ -347,11 +438,19 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     { key: 'Ctrl-m', run: toggleTabFocusMode },
     { key: 'Mod-]', run: indentKey('in', true) },
     { key: 'Mod-[', run: indentKey('out', true) },
+    arrow('ArrowLeft', undefined, 'moveByChar', true),
+    arrow('ArrowRight', undefined, 'moveByChar', false),
+    arrow('Mod-ArrowLeft', 'Alt-ArrowLeft', 'moveByGroup', true),
+    arrow('Mod-ArrowRight', 'Alt-ArrowRight', 'moveByGroup', false),
+    { key: 'ArrowUp', run: keepColumn(false) },
+    { key: 'ArrowDown', run: keepColumn(true) },
+    { key: 'Home', run: home(false), shift: home(true) },
+    { mac: 'Cmd-ArrowLeft', run: home(false), shift: home(true) },
     {
       key: 'Enter',
       run: (target) => {
         const { from, to } = target.state.selection.main;
-        const edit = listEnterEdit(target.state.doc.toString(), from, to);
+        const edit = listEnterEdit(target.state.doc.toString(), from, to) ?? enterAboveSign(target.state, from, to);
         if (!edit) return false;
         target.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.selFrom }, userEvent: 'input', scrollIntoView: true });
         return true;
@@ -389,6 +488,8 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     placeholder(labels.placeholder),
     EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'sentences', autocorrect: 'on', 'aria-label': labels.note, 'aria-description': labels.keys }),
     formatField,
+    // Before the grips, so it has the last word on where the caret goes (filters run from the last to the first).
+    besideSign,
     // The handle and the cross of a task, Alt+arrows and pasting lines as items (design checklists-77-v2, part 24).
     // With "Move checked items to the bottom" the ticked end of a list is a part of its own, only where the boxes are drawn.
     listGrips({
@@ -444,7 +545,11 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
       if (update.docChanged || update.selectionSet || update.focusChanged) notify();
     }),
   ];
-  const makeState = (text) => EditorState.create({ doc: text, extensions });
+  const makeState = (text) => {
+    const state = EditorState.create({ doc: text, extensions });
+    // A note that opens starts with the caret at its first words, not in front of their sign.
+    return startOf(state, 0)?.front ? state.update({ selection: { anchor: 0 } }).state : state;
+  };
   view = new EditorView({ state: makeState(String(value)), parent: mount, root });
 
   function currentFormats() {

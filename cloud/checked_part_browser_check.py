@@ -152,6 +152,20 @@ def check_fold(page):
     page.keyboard.type("!")
     assert body_text(page) == UNDER.replace("bread", "bread!").replace("cheese\n\n", "cheese\n?\n"), body_text(page)
     close_note(page)
+    # A heading right under the folded part: the caret comes to its words, not in front of the hidden `## `, and arrow
+    # left from there goes back over the folded lines.
+    heading = "- [ ] milk\n- [x] eggs\n## Shop"
+    new_note(page, heading)
+    press(page, "fold")
+    caret_at_end_of(page, "milk")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.type("?")
+    assert body_text(page) == heading.replace("Shop", "?Shop"), body_text(page)
+    page.keyboard.press("Home")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.type("!")
+    assert body_text(page) == heading.replace("milk", "milk!").replace("Shop", "?Shop"), body_text(page)
+    close_note(page)
     # A selection that reaches into the checked items when they fold goes where a caret goes: nothing is typed over
     # lines that are out of sight. Inside a checked item, from an open task into one, and from a checked one up to an
     # open one.
