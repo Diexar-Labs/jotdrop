@@ -582,7 +582,8 @@ const CARRIED = new Set(['bold', 'italic', 'strike', 'highlight', 'code']);
 
 /**
  * Enter in a list, as in src/listEditor.ts and ListEditing.kt, plus numbered lists: the next item gets the same sign
- * (a bullet, the next number, an empty box), and Enter on an empty item takes its sign away.
+ * (a bullet, the next number, an empty box), and Enter on an empty item takes its sign away. In front of the words of a
+ * ticked task the tick stays with the words, and the new empty task above them is open (Eric, 22 Dec 2026).
  * On any text line, Enter inside bold, italic, strike, highlight or code goes on in it, as in a word processor (Eric,
  * 16 nov): the line is closed before the break and opened again after it (`**hel¦lo**` becomes `**hel**` and
  * `**¦lo**`), so no sign is carried to the next line on its own. An empty pair (a button pressed, nothing typed) moves
@@ -628,6 +629,12 @@ export function listEnterEdit(text, from, to = from) {
       // An empty item in a level goes one level back; only on level 0 its sign goes (design kaarten-en-lijsten, part 7).
       const back = listLevels(text)[table.at(lineStart)] > 0 ? indentEdit(text, from, to, 'out') : null;
       return back || { from: lineStart, to: contentEnd, insert: '', selFrom: lineStart, selTo: lineStart };
+    }
+    if (list[5]?.trim() && at === lineStart + list[0].length) {
+      // The line with the words keeps its own sign; only a number goes one up, as below.
+      const own = list[2] ? list[0] : list[0].replace(list[3], String(Number(list[3]) + 1));
+      const insert = `${list[1]}${list[2] ?? list[3] + list[4]} [ ] ${cr}\n${own}${text.slice(at, from)}`;
+      return { from: lineStart, to, insert, selFrom: lineStart + insert.length, selTo: lineStart + insert.length };
     }
   } else if (at === from && !close) return null;
   const sign = list ? `${list[1]}${list[2] ? '-' : `${Number(list[3]) + 1}${list[4]}`} ${list[5] === undefined ? '' : '[ ] '}` : '';

@@ -341,8 +341,17 @@ def check_beside_sign(page):
     case("down", three, 0, ["Home"] + ["ArrowDown"] * 3 + ["=X"], three[:-6] + "Xabcdef")
     case("up", three, 3, ["Home"] + ["ArrowUp"] * 3 + ["=X"], "X" + three)
     # Enter in front of a heading or a quote makes an empty line above it; behind an empty one it goes on under it.
-    for sign, kept in (("## ", ""), ("> ", ""), ("- [ ] ", "- [ ] "), ("- ", "- ")):
+    # In front of ticked words the tick stays with the words; the new empty task above them is open.
+    for sign, kept in (("## ", ""), ("> ", ""), ("- [ ] ", "- [ ] "), ("- ", "- "), ("- [x] ", "- [ ] ")):
         case(f"Enter {sign}", f"above\n{sign}milk", 1, ["Home", "Enter", "=X"], f"above\n{kept}\n{sign}Xmilk")
+        case(f"Enter and Undo {sign}", f"above\n{sign}milk", 1, ["Home", "Enter", "ControlOrMeta+z"], f"above\n{sign}milk")
+    ticked = "- [x] milk\n- [ ] eggs"
+    case("Enter ticked sub-task", "- [ ] a\n\t- [x] milk\n- [ ] b", 1, ["Home", "Enter", "=X"], "- [ ] a\n\t- [ ] \n\t- [x] Xmilk\n- [ ] b")
+    case("Enter ticked bold", "- [x] **milk**\n- [ ] eggs", 0, ["Home", "Enter"], "- [ ] \n- [x] **milk**\n- [ ] eggs")
+    case("Enter in ticked words", ticked, 0, ["Home", "ArrowRight", "ArrowRight", "Enter", "=X"], "- [x] mi\n- [ ] Xlk\n- [ ] eggs")
+    # Letters chosen from the start of the words go, and the rest keeps its box.
+    case("Enter over ticked letters", ticked, 0, ["Home", "Shift+ArrowRight", "Shift+ArrowRight", "Enter", "=X"], "- [ ] \n- [x] Xlk\n- [ ] eggs")
+    case("Enter over ticked letters and Undo", ticked, 0, ["Home", "Shift+ArrowRight", "Shift+ArrowRight", "Enter", "ControlOrMeta+z"], ticked)
     case("Enter bold heading", "## **milk**", 0, ["Home", "ArrowRight", "ArrowLeft", "Enter"], "\n## **milk**")
     case("Enter empty heading", "above\n## ", 1, ["Enter", "=X"], "above\n## \nX")
     # What only looks like a sign: in a code block the caret goes where it always went.
@@ -957,6 +966,36 @@ def android_keyboard(context, url, through_page):
             }""", [three, start, end, data]) for data in ("", three[start:end])]
             if after[0] != [three, start, end] or after[1][1] != after[1][2] or len(after[1][0]) >= len(three):
                 wrong.append((marked, "composition starts", after))
+    # Enter in front of the words of a ticked task changes the text in front of the caret too (its box moves down with the
+    # words), and the keyboard types on at once. `marked`: it had the word behind the caret underlined, and settles it before Enter.
+    ticked, want = "- [ ] melk\n- [x] kaas\n- [ ] brood", "- [ ] melk\n- [ ] \n- [x] sapkaas\n- [ ] brood"
+    for how in ("composed", "letters") if through_page else ("composed", "letters", "marked"):
+        page.evaluate("""(text) => {
+          window.__view.dispatch({ changes: { from: 0, to: window.__view.state.doc.length, insert: text } });
+          window.__view.focus();
+          window.__view.dispatch({ selection: { anchor: 17 } });
+        }""", ticked)
+        page.wait_for_timeout(50)
+        if how == "marked":
+            cdp.send("Input.imeSetComposition", {"text": "kaas", "selectionStart": 0, "selectionEnd": 0, "replacementStart": 17, "replacementEnd": 21})
+            cdp.send("Input.insertText", {"text": "kaas"})
+            page.evaluate("window.__view.dispatch({ selection: { anchor: 17 } })")
+            page.wait_for_timeout(50)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(10)
+        steps = [texts()]
+        for size in range(1, 4):
+            if how == "letters":
+                cdp.send("Input.insertText", {"text": "sap"[size - 1]})
+            else:
+                cdp.send("Input.imeSetComposition", {"text": "sap"[:size], "selectionStart": size, "selectionEnd": size})
+            page.wait_for_timeout(10)
+            steps.append(texts())
+        if how != "letters":
+            cdp.send("Input.insertText", {"text": "sap"})
+            page.wait_for_timeout(10)
+        if texts() != [want, want]:
+            wrong.append(("Enter in front of ticked words", how, texts(), steps))
     page.close()
     assert not wrong, f"{len(wrong)} wrong {'through the page' if through_page else 'through the edit context'}:\n" + "\n".join(map(ascii, wrong))
 

@@ -42,6 +42,9 @@ fun main() {
     enter("- alpha\n  * \nnext", "- alpha\n* \nnext", 12)
     enter("- alpha beta", "- alpha\n-  beta", 7)
     enter("- [x] alpha beta", "- [x] alpha\n- [ ]  beta", 11)
+    // In front of the words of a ticked task the tick stays with the words; the new empty task above them is open.
+    enter("- [x] alpha", "- [ ] \n- [x] alpha", 6)
+    check(listEnterEdit("- [x] alpha", 6)?.caret == 13) { "Caret after Enter in front of ticked words" }
     enter("- alpha beta", "- al\n- beta", 4, 8)
     enter("- alpha\n- beta", "- alpha\n- \n- beta", 7)
     enter("```\n- code\n```\n- note", "```\n- code\n```\n- note\n- ")
@@ -66,6 +69,7 @@ fun main() {
     changed("- [ ] mlk\n- [ ] eggs", "- [ ] milk\n\n- [ ] eggs", 11, "- [ ] milk\n- [ ] \n- [ ] eggs", 17)
     changed("  - [x] teh", "  - [x] the \n", 13, "  - [x] the \n  - [ ] ")
     changed("- alpha", "- alpha\n", 8, "- alpha\n- ")
+    changed("- [x] alpha", "- [x] \nalpha", 7, "- [ ] \n- [x] alpha", 13)
     changed("- [ ] ", "- [ ] \n", 7, "")
     changed("- a\n\t- [ ] ", "- a\n\t- [ ] \n", 12, "- a\n- [ ] ", 10)
     changed("plain", "plains\n", 7, null)
@@ -186,6 +190,40 @@ fun main() {
         stale.settle("old", "new")
         now += 2000
         check(stale.replay("new", "oldx") == null)
+    }
+    // Enter in front of the words of a ticked task changes the text in front of the caret too: the empty task above them
+    // is open and the tick stays with the words. The field that is behind types on in the old text.
+    run {
+        var now = 0L
+        val stale = StaleField { now }
+        var shown = "- [ ] milk\n- [x] eggs\n- [ ] bread"
+        var caret = 17
+        // What the editor makes of a change of the field, as the body's pipeline does it.
+        fun field(text: String, cursor: Int) {
+            val replayed = stale.replay(shown, text, caret, cursor)
+            val next = replayed?.text ?: text
+            val nextCaret = replayed?.map?.invoke(cursor) ?: cursor
+            val edit = if (next == shown.replaceRange(caret, caret, "\n")) listEnterEdit(shown, caret) else null
+            val removed = caret - nextCaret
+            val back = if (removed >= 1 && next == shown.removeRange(caret - removed, caret)) signBackspace(shown, caret, removed, emptyList()) else null
+            val result = if (edit != null) shown.replaceRange(edit.from, edit.to, edit.insert) else back?.text ?: next
+            stale.settle(text, result)
+            shown = result
+            caret = edit?.caret ?: back?.caret ?: nextCaret
+        }
+        field("- [ ] milk\n- [x] \neggs\n- [ ] bread", 18)
+        check(shown == "- [ ] milk\n- [ ] \n- [x] eggs\n- [ ] bread" && caret == 24) { "Enter in front of ticked words: $shown at $caret" }
+        field("- [ ] milk\n- [x] \neggs\n- [ ] bread", 18)
+        check(shown == "- [ ] milk\n- [ ] \n- [x] eggs\n- [ ] bread" && caret == 24) { "Echo: $shown at $caret" }
+        field("- [ ] milk\n- [x] \nxeggs\n- [ ] bread", 19)
+        field("- [ ] milk\n- [x] \nxxeggs\n- [ ] bread", 20)
+        field("- [ ] milk\n- [x] \nxxeeggs\n- [ ] bread", 21)
+        check(shown == "- [ ] milk\n- [ ] \n- [x] xxeeggs\n- [ ] bread" && caret == 27) { "Typed fast on the old text: $shown at $caret" }
+        field("- [ ] milk\n- [x] \nxxeggs\n- [ ] bread", 20)
+        check(shown == "- [ ] milk\n- [ ] \n- [x] xxeggs\n- [ ] bread" && caret == 26) { "Backspace on the old text: $shown at $caret" }
+        // The field caught up: changes on the shown text are taken as they are.
+        field("- [ ] milk\n- [ ] \n- [x] xxyeggs\n- [ ] bread", 27)
+        check(shown == "- [ ] milk\n- [ ] \n- [x] xxyeggs\n- [ ] bread" && caret == 27) { "Caught up: $shown at $caret" }
     }
     // Backspace held down on a busy phone (design checklists-77-v3, 4.4): the item joined the line above it, and the
     // field, which still has the item's sign, goes on taking that sign away. Each such Backspace is one in the line the

@@ -646,8 +646,10 @@ internal object FormatCore {
 
     /**
      * Enter in a list: the next item gets the same sign (a bullet, the next number, an empty box), and Enter on an empty
-     * item takes its sign away. On any text line, Enter inside bold, italic, strike, highlight or code goes on in it:
-     * the line is closed before the break and opened again after it; an empty pair moves along. Null: an ordinary Enter.
+     * item takes its sign away. In front of the words of a ticked task the tick stays with the words, and the new empty
+     * task above them is open (Eric, 22 Dec 2026). On any text line, Enter inside bold, italic, strike, highlight or code
+     * goes on in it: the line is closed before the break and opened again after it; an empty pair moves along. Null: an
+     * ordinary Enter.
      */
     fun listEnterEdit(text: String, selFrom: Int, selTo: Int = selFrom): Edit? {
         var from = selFrom
@@ -695,6 +697,14 @@ internal object FormatCore {
                 // An empty item in a level goes one level back; only on level 0 its sign goes (design kaarten-en-lijsten, part 7).
                 val back = if (listLevels(text)[Lines(text).at(lineStart)] > 0) indentEdit(text, from, to, "out") else null
                 return back ?: Edit(lineStart, contentEnd, "", lineStart)
+            }
+            if (list.groups[5]?.value?.isNotBlank() == true && at == lineStart + list.value.length) {
+                // The line with the words keeps its own sign; only a number goes one up, as below.
+                val number = list.groups[3]?.value
+                val own = if (number == null) list.value else list.value.replaceFirst(number, "${number.toLong() + 1}")
+                val sign = list.groups[2]?.value ?: "$number${list.groups[4]!!.value}"
+                val insert = "${list.groups[1]!!.value}$sign [ ] $cr\n$own${text.substring(at, from)}"
+                return Edit(lineStart, to, insert, lineStart + insert.length)
             }
         } else if (at == from && close.isEmpty()) return null
         val sign = list?.groups?.let { groups ->

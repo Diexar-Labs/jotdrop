@@ -345,7 +345,20 @@
     { "name": "an empty task on level 1 keeps its box", "text": "- [ ] a\n\t- [ ] ¦", "expect": "- [ ] a\n- [ ] ¦" },
     { "name": "an empty numbered sub-item gets the next number", "text": "1. a\n\t1. ¦", "expect": "1. a\n2. ¦" },
     { "name": "an empty indented item without a main item ends the list", "text": "  - a\n  - ¦", "expect": "  - a\n¦" },
-    { "name": "an empty item in a level on a CRLF line", "text": "- a\r\n\t- ¦\r\n- b", "expect": "- a\r\n- ¦\r\n- b" }
+    { "name": "an empty item in a level on a CRLF line", "text": "- a\r\n\t- ¦\r\n- b", "expect": "- a\r\n- ¦\r\n- b" },
+    { "name": "in front of the words of a ticked task the tick stays with them", "text": "- [ ] milk\n- [x] ¦cheese", "expect": "- [ ] milk\n- [ ] \n- [x] ¦cheese" },
+    { "name": "ticked with a capital X", "text": "- [X] ¦cheese", "expect": "- [ ] \n- [X] ¦cheese" },
+    { "name": "ticked with another bullet", "text": "* [x] ¦cheese", "expect": "* [ ] \n* [x] ¦cheese" },
+    { "name": "ticked and numbered", "text": "1. [x] ¦cheese\n2. [ ] bread", "expect": "1. [ ] \n2. [x] ¦cheese\n2. [ ] bread" },
+    { "name": "ticked sub-task", "text": "- [ ] a\n\t- [x] ¦cheese", "expect": "- [ ] a\n\t- [ ] \n\t- [x] ¦cheese" },
+    { "name": "ticked with sub-tasks, they stay with the words", "text": "- [x] ¦cheese\n\t- [ ] old", "expect": "- [ ] \n- [x] ¦cheese\n\t- [ ] old" },
+    { "name": "ticked, in front of a bold word", "text": "- [x] **¦cheese**", "expect": "- [ ] \n- [x] **¦cheese**" },
+    { "name": "ticked, an empty pair in front of the words", "text": "- [x] **¦** cheese", "expect": "- [ ] \n- [x] **¦** cheese" },
+    { "name": "ticked on a CRLF line", "text": "- [x] ¦cheese\r\n- [ ] b\r\n", "expect": "- [ ] \r\n- [x] ¦cheese\r\n- [ ] b\r\n" },
+    { "name": "ticked, a selection from the start of the words", "text": "- [x] ¦che¦ese", "expect": "- [ ] \n- [x] ¦ese" },
+    { "name": "ticked, more spaces behind the box", "text": "- [x]  ¦cheese", "expect": "- [ ] \n- [x]  ¦cheese" },
+    { "name": "ticked, in the middle of the words", "text": "- [x] che¦ese", "expect": "- [x] che\n- [ ] ¦ese" },
+    { "name": "open, in front of the words", "text": "- [ ] ¦cheese", "expect": "- [ ] \n- [ ] ¦cheese" }
   ],
   "_items": "listItems: per line the line of the item it belongs to: its own line for a task, bullet or numbered line, the line of its item for more text under an item, -1 for any other line.",
   "items": [

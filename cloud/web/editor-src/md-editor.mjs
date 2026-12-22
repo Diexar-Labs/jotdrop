@@ -554,7 +554,8 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
         const { from, to } = target.state.selection.main;
         const edit = listEnterEdit(target.state.doc.toString(), from, to) ?? enterAboveSign(target.state, from, to);
         if (!edit) return false;
-        target.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.selFrom }, userEvent: 'input', scrollIntoView: true });
+        // A name of its own: this edit has its signs right already, also over a selection, so `wholeSigns` leaves it alone.
+        target.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.selFrom }, userEvent: 'input.enter', scrollIntoView: true });
         return true;
       },
     },
