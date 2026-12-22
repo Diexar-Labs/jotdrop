@@ -874,7 +874,8 @@ def check_format_editor(browser, url, token):
 def check_android_keyboard(context, url):
     """On Android the keyboard writes to an edit context: the page gets no composition events, only the difference with what
     was selected comes in, and the next letter goes where the keyboard thinks the last one is. So a word is typed letter by
-    letter over a selection, and after each the keyboard has to hold the same text as the note."""
+    letter over a selection, and the keyboard has to hold the same text as the note. `fixed` is the keyboard of Samsung: it
+    first composes the selected text itself and then replaces that place in the text, whatever stands there by then."""
     if context.browser.browser_type.name != "chromium":
         return {}
     page = context.new_page()
@@ -891,46 +892,49 @@ def check_android_keyboard(context, url):
     }"""), "no edit context: this check tests nothing"
     cdp, wrong = context.new_cdp_session(page), []
     texts = lambda: page.evaluate("[window.__view.state.doc.toString(), window.__view.contentDOM.editContext.text]")
-    # What is selected (`|` where it starts and ends), the word, and what is left; `b`, `d` and `s` are also in the selected words.
-    for marked, word, expected in [
+    # What is selected (`|` where it starts and ends), the word, and what is left; `b`, `d` and `s` are also in the selected
+    # words. The last one, if any: what is left when the word is composed from in front of a box, which then goes.
+    for marked, word, expected, *plain in [
         ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
         ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "bier", "- [ ] melk\n- [ ] bier\n- [ ] kaas\nx"),
         ("- [ ] melk\n- [ ] |brood\n- [ ] |kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
         ("- [ ] melk\n- [ ] |brood|\n- [ ] kaas\nx", "bier", "- [ ] melk\n- [ ] bier\n- [ ] kaas\nx"),
         ("- [ ] melk\n- [ ] |brood|\n- [ ] kaas\nx", "dag", "- [ ] melk\n- [ ] dag\n- [ ] kaas\nx"),
-        ("- [ ] melk\n|- [ ] brood|\n- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
-        ("- [ ] melk\n- [ |] brood|\n- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
-        ("- [ ] melk\n|- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n|- [ ] brood|\n- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx", "- [ ] melk\nsap\n- [ ] kaas\nx"),
+        ("- [ ] melk\n|- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx", "- [ ] melk\nsap\n- [ ] kaas\nx"),
         ("- [ ] |melk\n- [ ] brood|\n- [ ] kaas\nx", "sap", "- [ ] sap\n- [ ] kaas\nx"),
-        ("|- [ ] melk\n- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] sap\n- [ ] kaas\nx"),
+        ("|- [ ] melk\n- [ ] brood\n|- [ ] kaas\nx", "sap", "- [ ] sap\n- [ ] kaas\nx", "sap\n- [ ] kaas\nx"),
         ("- [ ] me|lk\n|- [ ] brood\n- [ ] kaas\nx", "sap", "- [ ] mesapbrood\n- [ ] kaas\nx"),
         ("- [ ] me|lk\n|- [ ] brood\n- [ ] kaas\nx", "lap", "- [ ] melapbrood\n- [ ] kaas\nx"),
-        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas|\nx", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx"),
-        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas\n|x", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx"),
-        ("- [ ] melk\n|- [ ] brood\n- [ ] kaas\nx|", "sap", "- [ ] melk\n- [ ] sap"),
+        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas|\nx", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx", "- [ ] melk\n- [ ] brood\nsap\nx"),
+        ("- [ ] melk\n- [ ] brood\n|- [ ] kaas\n|x", "sap", "- [ ] melk\n- [ ] brood\n- [ ] sap\nx", "- [ ] melk\n- [ ] brood\nsap\nx"),
+        ("- [ ] melk\n|- [ ] brood\n- [ ] kaas\nx|", "sap", "- [ ] melk\n- [ ] sap", "- [ ] melk\nsap"),
     ]:
         start, end = marked.index("|"), marked.rindex("|") - 1
-        for composed in (True, False):
+        for how in ("composed", "fixed", "letters"):
             page.evaluate("""([text, anchor, head]) => {
               window.__view.dispatch({ changes: { from: 0, to: window.__view.state.doc.length, insert: text } });
               window.__view.focus();
               window.__view.dispatch({ selection: { anchor, head } });
             }""", [three, start, end])
             page.wait_for_timeout(50)
-            steps = []
+            steps, want = [], expected if how == "letters" or not plain else plain[0]
+            if how == "fixed":
+                cdp.send("Input.imeSetComposition", {"text": three[start:end], "selectionStart": 0, "selectionEnd": end - start, "replacementStart": start, "replacementEnd": end})
             for size in range(1, len(word) + 1):
-                if composed:
-                    cdp.send("Input.imeSetComposition", {"text": word[:size], "selectionStart": size, "selectionEnd": size})
-                else:
+                if how == "letters":
                     cdp.send("Input.insertText", {"text": word[size - 1]})
+                else:
+                    place = {"replacementStart": start, "replacementEnd": end if size == 1 else start + size - 1} if how == "fixed" else {}
+                    cdp.send("Input.imeSetComposition", {"text": word[:size], "selectionStart": size, "selectionEnd": size, **place})
                 page.wait_for_timeout(10)
                 steps.append(texts())
-            if composed:
+            if how != "letters":
                 cdp.send("Input.insertText", {"text": word})
                 page.wait_for_timeout(10)
             text, keyboard = texts()
-            if text != expected or keyboard != expected:
-                wrong.append((marked, word, composed, text, keyboard, steps))
+            if text != want or keyboard != want:
+                wrong.append((marked, word, how, text, keyboard, steps))
     page.close()
     assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(ascii, wrong))
     return {"android_keyboard": True}

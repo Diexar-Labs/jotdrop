@@ -402,6 +402,9 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     }
     if (main.empty ? from !== main.head : from > main.from || to < main.to) return tr;
     const range = besideSigns(tr.startState, from, to, insert.toString());
+    // That keyboard goes on at the place where its word began, whatever the note says: there the change begins too. So a
+    // box that was selected with the words goes, and the lines below stay whole.
+    if (range && tr.isUserEvent('input.type.compose')) range.from = from;
     if (!range || (range.from === from && range.to === to)) return tr;
     const at = (pos) => range.from + Math.min(Math.max(pos - from, 0), insert.length), after = tr.newSelection.main;
     // Written over all that was replaced, with what stays put back: on Android CodeMirror first takes back what the
@@ -432,14 +435,6 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
       },
     }),
   ];
-
-  /**
-   * An input method (IME, and the keyboard of a phone) starts over a selection: the selection goes first, as when
-   * something is typed over it, and the composition starts at a plain caret.
-   */
-  function composeOver(target, { from, to }) {
-    target.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: 'delete' });
-  }
 
   const moveTo = (target, extend, head, assoc, column) => target.dispatch({
     selection: EditorSelection.create([extend ? EditorSelection.range(target.state.selection.main.anchor, head) : EditorSelection.cursor(head, assoc, undefined, column)]),
@@ -628,12 +623,16 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
         return true;
       },
     }),
-    // Every selection: Firefox does not replace one with hidden signs in it. An observer, to be there before the newer
-    // CodeMirror of Obsidian, which deletes a selection over more lines itself (an old one has only handlers).
+    // An input method (IME) starting over a selection: Firefox does not replace a selection with hidden signs in it, so
+    // the selection goes first, as when something is typed over it, and the composition starts at a plain caret. An
+    // observer, to be there before the newer CodeMirror of Obsidian, which deletes a selection over more lines itself (an
+    // old one has only handlers). Chrome on Android sends the page no such event; see `wholeSigns`.
     (EditorView.domEventObservers ?? EditorView.domEventHandlers)({
       compositionstart(event, target) {
         const { main } = target.state.selection;
-        if (!main.empty) composeOver(target, besideSigns(target.state, main.from, main.to, 'x') ?? main);
+        if (main.empty) return;
+        const { from, to } = besideSigns(target.state, main.from, main.to, 'x') ?? main;
+        target.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: 'delete' });
       },
     }),
     EditorView.updateListener.of((update) => {
@@ -648,12 +647,6 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     return startOf(state, 0)?.front ? state.update({ selection: { anchor: 0 } }).state : state;
   };
   view = new EditorView({ state: makeState(String(value)), parent: mount, root });
-  // On Android the keyboard writes to an edit context (Chrome 126 and up) and the page gets no composition events. Only a
-  // selection that would cut through a sign goes first there; anything else is left to the keyboard.
-  view.contentDOM.editContext?.addEventListener('compositionstart', () => {
-    const { main } = view.state.selection, range = besideSigns(view.state, main.from, main.to, 'x');
-    if (range && (range.from !== main.from || range.to !== main.to)) composeOver(view, range);
-  });
 
   function currentFormats() {
     if (context === 'table' && activeGrid) return [...new Set(['table', ...activeGrid.activeFormats()])].sort();
