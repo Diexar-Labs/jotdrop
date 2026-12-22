@@ -383,17 +383,30 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     return { from: own && start > from ? first.from : start, to: Math.max(to, start) };
   }
 
+  // A composition that starts over a selection (`compositionstart`): the keyboard replaces it itself, or it went first and
+  // the first letter comes at `composesAt`.
+  let keyboardReplaces = false, composesAt = -1;
+
   /**
    * Typing, pasting and deleting over a selection, and Delete at the caret, replace what `besideSigns` says. The
    * selection itself stays as it was made: nothing moves under a finger that is still choosing.
    */
   const wholeSigns = EditorState.transactionFilter.of((tr) => {
+    // The newer CodeMirror of Obsidian takes a selection over more lines out itself when a composition starts.
+    if (keyboardReplaces && tr.docChanged) return [];
     const { doc, selection: { main } } = tr.startState, parts = [];
     // `input` by itself is what the host puts in (an emoji, a link); a tick, Tab and every list action have their own name.
     if (!tr.docChanged || !(tr.annotation(Transaction.userEvent) === 'input' || REPLACES.some((event) => tr.isUserEvent(event)))) return tr;
     tr.changes.iterChanges((from, to, _from, _to, insert) => parts.push({ from, to, insert }));
     let [{ from, to, insert }] = parts;
     if (parts.length > 1) return tr;
+    // The first letter of a composition that began over a selection (`compositionstart`): on Android CodeMirror can leave
+    // the caret in front of it, and the next letter would come there.
+    if (tr.isUserEvent('input.type.compose') && composesAt >= 0) {
+      const first = composesAt === from && from === to && tr.newSelection.main.head === from;
+      composesAt = -1;
+      if (first) return [tr, { selection: { anchor: from + insert.length }, sequential: true }];
+    }
     // From the keyboard of a phone comes only the difference: `b` over `bread` is `read` deleted.
     const before = doc.slice(main.from, Math.max(from, main.from)), behind = doc.slice(Math.min(to, main.to), main.to);
     if (tr.isUserEvent('input.type') && !main.empty && from >= main.from && to <= main.to && before.lines === 1 && behind.lines === 1) {
@@ -627,12 +640,21 @@ export function createBodyEditor({ parent, value = '', formatted = true, labels:
     // the selection goes first, as when something is typed over it, and the composition starts at a plain caret. An
     // observer, to be there before the newer CodeMirror of Obsidian, which deletes a selection over more lines itself (an
     // old one has only handlers). Chrome on Android sends the page no such event; see `wholeSigns`.
+    // Not when the keyboard of an Android phone composes over the selected text itself (Samsung; in Obsidian, which does
+    // not use the edit context): it then replaces that place in the text, whatever stands there by then, and would take
+    // as many letters of what follows. Such a composition starts with no text, any other one with the selected text.
     (EditorView.domEventObservers ?? EditorView.domEventHandlers)({
       compositionstart(event, target) {
         const { main } = target.state.selection;
         if (main.empty) return;
+        if (event.data === '' && /Android.*Chrome\//.test(navigator.userAgent)) {
+          keyboardReplaces = true;
+          queueMicrotask(() => { keyboardReplaces = false; });
+          return;
+        }
         const { from, to } = besideSigns(target.state, main.from, main.to, 'x') ?? main;
         target.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: 'delete' });
+        composesAt = from;
       },
     }),
     EditorView.updateListener.of((update) => {

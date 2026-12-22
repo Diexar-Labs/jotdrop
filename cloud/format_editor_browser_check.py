@@ -875,10 +875,20 @@ def check_android_keyboard(context, url):
     """On Android the keyboard writes to an edit context: the page gets no composition events, only the difference with what
     was selected comes in, and the next letter goes where the keyboard thinks the last one is. So a word is typed letter by
     letter over a selection, and the keyboard has to hold the same text as the note. `fixed` is the keyboard of Samsung: it
-    first composes the selected text itself and then replaces that place in the text, whatever stands there by then."""
+    first composes the selected text itself and then replaces that place in the text, whatever stands there by then.
+    Obsidian switches the edit context off (`EditorView.EDIT_CONTEXT`): there the keyboard writes in the page, and the one
+    of Samsung says so with a composition that starts with no text. The selection then has to stay where it is."""
     if context.browser.browser_type.name != "chromium":
         return {}
+    for through_page in (False, True):
+        android_keyboard(context, url, through_page)
+    return {"android_keyboard": True}
+
+
+def android_keyboard(context, url, through_page):
     page = context.new_page()
+    if through_page:
+        page.add_init_script("delete window.EditContext;")
     page.add_init_script("Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });")
     page.goto(url, wait_until="networkidle")
     three = "- [ ] melk\n- [ ] brood\n- [ ] kaas\nx"
@@ -889,11 +899,11 @@ def check_android_keyboard(context, url):
       const content = parent.querySelector('.jd-editor-host').shadowRoot.querySelector('.cm-content');
       window.__view = content.cmView.rootView.view;
       return Boolean(content.editContext);
-    }"""), "no edit context: this check tests nothing"
+    }""") != through_page, "the keyboard does not come in the way this check is about"
     cdp, wrong = context.new_cdp_session(page), []
-    texts = lambda: page.evaluate("[window.__view.state.doc.toString(), window.__view.contentDOM.editContext.text]")
+    texts = lambda: page.evaluate("[window.__view.state.doc.toString(), window.__view.contentDOM.editContext?.text ?? window.__view.state.doc.toString()]")
     # What is selected (`|` where it starts and ends), the word, and what is left; `b`, `d` and `s` are also in the selected
-    # words. The last one, if any: what is left when the word is composed from in front of a box, which then goes.
+    # words. The last one, if any: what is left when the word is composed from in front of a box through the edit context.
     for marked, word, expected, *plain in [
         ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "sap", "- [ ] melk\n- [ ] sap\n- [ ] kaas\nx"),
         ("- [ ] melk\n- [ ] |brood\n|- [ ] kaas\nx", "bier", "- [ ] melk\n- [ ] bier\n- [ ] kaas\nx"),
@@ -911,14 +921,14 @@ def check_android_keyboard(context, url):
         ("- [ ] melk\n|- [ ] brood\n- [ ] kaas\nx|", "sap", "- [ ] melk\n- [ ] sap", "- [ ] melk\nsap"),
     ]:
         start, end = marked.index("|"), marked.rindex("|") - 1
-        for how in ("composed", "fixed", "letters"):
+        for how in ("composed", "letters") if through_page else ("composed", "fixed", "letters"):
             page.evaluate("""([text, anchor, head]) => {
               window.__view.dispatch({ changes: { from: 0, to: window.__view.state.doc.length, insert: text } });
               window.__view.focus();
               window.__view.dispatch({ selection: { anchor, head } });
             }""", [three, start, end])
             page.wait_for_timeout(50)
-            steps, want = [], expected if how == "letters" or not plain else plain[0]
+            steps, want = [], expected if how == "letters" or through_page or not plain else plain[0]
             if how == "fixed":
                 cdp.send("Input.imeSetComposition", {"text": three[start:end], "selectionStart": 0, "selectionEnd": end - start, "replacementStart": start, "replacementEnd": end})
             for size in range(1, len(word) + 1):
@@ -935,9 +945,20 @@ def check_android_keyboard(context, url):
             text, keyboard = texts()
             if text != want or keyboard != want:
                 wrong.append((marked, word, how, text, keyboard, steps))
+        if through_page:
+            after = [page.evaluate("""([text, anchor, head, data]) => {
+              const view = window.__view, said = (type, data) => view.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+              view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+              view.dispatch({ selection: { anchor, head } });
+              said('compositionstart', data);
+              const { main } = view.state.selection, doc = view.state.doc.toString();
+              said('compositionend', '');
+              return [doc, main.from, main.to];
+            }""", [three, start, end, data]) for data in ("", three[start:end])]
+            if after[0] != [three, start, end] or after[1][1] != after[1][2] or len(after[1][0]) >= len(three):
+                wrong.append((marked, "composition starts", after))
     page.close()
-    assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(map(ascii, wrong))
-    return {"android_keyboard": True}
+    assert not wrong, f"{len(wrong)} wrong {'through the page' if through_page else 'through the edit context'}:\n" + "\n".join(map(ascii, wrong))
 
 
 def check_safety_net(context, url):
