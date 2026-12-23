@@ -513,7 +513,7 @@ const tickedThrough = (text) => {
 };
 
 test('Backspace at a sign takes the whole sign and nothing else: every other line stays, no word is lost, the caret stands in front of the words', () => {
-  let joined = 0, unsigned = 0;
+  let joined = 0, unsigned = 0, ticked = 0;
   for (const text of [...listTexts(), ...vectors.itemBackspace.map((vector) => unmark(vector.text).text)]) {
     const lines = text.split('\n'), levels = listLevels(text), items = listItems(text);
     let offset = 0;
@@ -531,6 +531,14 @@ test('Backspace at a sign takes the whole sign and nothing else: every other lin
           // The line above is of the same list: one line fewer, and the two lines are one, the words behind each other.
           joined++;
           const above = bare(lines[index - 1]), glue = bare(rest) && /^[ \t]*[-*+][ \t]+\[[ xX]\]$/.test(above) ? ' ' : '';
+          if (prefix.checked && bare(rest) && /^[ \t]*[-*+][ \t]+\[ \][ \t]*$/.test(above)) {
+            // Ticked words under an empty open task: that line gets the words with their own box.
+            ticked++;
+            const sign = above.slice(0, above.indexOf('[')), own = line.slice(line.indexOf('['));
+            assert.deepEqual(after, [...lines.slice(0, index - 1), sign + own, ...lines.slice(index + 1)], `${name}: joined with its tick`);
+            assert.equal(edit.selFrom, offset - lines[index - 1].length - 1 + sign.length + own.length - rest.length, `${name}: the caret in front of the ticked words`);
+            continue;
+          }
           assert.deepEqual(after, [...lines.slice(0, index - 1), above + glue + rest, ...lines.slice(index + 1)], `${name}: joined`);
           assert.equal(edit.selFrom, offset - lines[index - 1].length - 1 + above.length + glue.length, `${name}: the caret between the words`);
           assert.equal(linePrefix(after[index - 1]).kind, linePrefix(above).kind, `${name}: the line above keeps its sign`);
@@ -543,7 +551,25 @@ test('Backspace at a sign takes the whole sign and nothing else: every other lin
       offset += line.length + 1;
     });
   }
-  assert.ok(joined > 2000 && unsigned > 300, `${joined} joins and ${unsigned} first lines were tried`);
+  assert.ok(joined > 2000 && unsigned > 300 && ticked >= 60, `${joined} joins, ${ticked} with their tick, and ${unsigned} first lines were tried`);
+});
+
+test('Enter in front of the words of a ticked task and then Backspace gives the text back', () => {
+  let tried = 0;
+  for (const text of [...listTexts(), ...['enter', 'itemBackspace'].flatMap((kind) => vectors[kind].map((vector) => unmark(vector.text).text))]) {
+    const levels = listLevels(text);
+    let offset = 0;
+    text.split('\n').forEach((line, index) => {
+      const prefix = task(line, levels[index]), at = offset + (prefix?.markTo ?? 0);
+      offset += line.length + 1;
+      if (!prefix?.checked || !bare(line).slice(prefix.markTo).trim() || emptyPair(text, at)) return;
+      tried++;
+      const name = label(text, `line ${index}`), enter = listEnterEdit(text, at), split = applied(text, enter);
+      const back = itemBackspaceEdit(split, enter.selFrom, []);
+      assert.equal(back && marked(applied(split, back), back.selFrom, back.selTo), marked(text, at, at), name);
+    });
+  }
+  assert.ok(tried >= 100, `only ${tried} ticked tasks were tried`);
 });
 
 test('moving trades two whole items: every line keeps its words and level, and the other way gives the text back', () => {

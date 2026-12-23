@@ -326,6 +326,22 @@ def check_rules(page):
     page.evaluate(PASTE, "ham\njam")
     assert body_text(page) == UNDER.replace("- [ ] milk", "- [ ] milkham\n- [ ] jam"), body_text(page)
     close_note(page)
+    # A ticked sub-task that comes on the line of its empty main task keeps its tick, so it is a checked item now. Folded,
+    # it goes out of sight, and the caret comes at the end of the line above the header.
+    for folded in (False, True):
+        new_note(page, "- [ ] milk\n- [ ] \n\t- [x] eggs\n- [x] cheese")
+        if folded:
+            press(page, "fold")
+        page.locator(LINES, has_text="eggs").first.click()
+        page.keyboard.press("Home")
+        page.keyboard.press("Backspace")
+        assert body_text(page) == "- [ ] milk\n- [x] eggs\n- [x] cheese", (folded, body_text(page))
+        assert shape(page) == ["☐ milk", *(["[▸2 checked items]"] if folded else ["[▾2 checked items]", "☑ eggs", "☑ cheese"])], (folded, shape(page))
+        page.keyboard.type("Z")
+        assert body_text(page) == ("- [ ] milkZ\n- [x] eggs\n- [x] cheese" if folded else "- [ ] milk\n- [x] Zeggs\n- [x] cheese"), (folded, body_text(page))
+        if folded:
+            press(page, "fold")
+        close_note(page)
     return {"rules": True}
 
 

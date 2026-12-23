@@ -612,11 +612,13 @@ internal object FormatCore {
      * first word, or anywhere in that sign (design checklists-77-v3, 4.3). An editor asks this first, in the formatted
      * view of a note's body, and [backspaceEdit] when it gives null. As in Keep the item joins the line above it when
      * that line is of the same list: its words come right behind that line's words, with the caret between them, and an
-     * empty item is gone. The first line of a list only loses its sign, with the indent in front of it: its words stay
-     * on their own line as plain text, so an item never ends up behind a heading. It is one replacement and never takes
-     * half a sign. What hung under the item stays where it is. Signs the view hides between the item's sign and the
-     * caret ([hidden], as for [backspaceEdit]) stay in front of the caret. Null: the caret is not there, or it is in an
-     * empty pair, which goes first.
+     * empty item is gone. The line above keeps its own box, but an empty open task there gets ticked words with their
+     * tick (Eric, 22 Dec 2026), so Backspace right after Enter in front of a ticked task gives that task back. The first
+     * line of a list only loses its sign, with the indent in front of it: its words stay on their own line as plain
+     * text, so an item never ends up behind a heading. It is one replacement and never takes half a sign. What hung
+     * under the item stays where it is. Signs the view hides between the item's sign and the caret ([hidden], as for
+     * [backspaceEdit]) stay in front of the caret. Null: the caret is not there, or it is in an empty pair, which goes
+     * first.
      */
     fun itemBackspaceEdit(text: String, caret: Int, hidden: List<IntRange>): Edit? {
         if (emptyPair(text, caret) != null) return null
@@ -635,10 +637,19 @@ internal object FormatCore {
         val kept = maxOf(0, caret - signEnd)
         if (structure.getOrNull(index - 1)?.series != item.series) return Edit(lineStart, signEnd, "", lineStart + kept)
         val from = lineStart - if (lineStart >= 2 && text[lineStart - 2] == '\r') 2 else 1
-        // An empty task above that ends right behind its box (`- [ ]`): a space keeps it a task when words come behind it.
         val above = withoutCr(table.lines[index - 1])
         val sign = linePrefix(above)
-        val insert = if (sign.kind == "task" && sign.markTo == above.length && above.endsWith("]") && withoutCr(text.substring(signEnd, lineEnd)).isNotEmpty()) " " else ""
+        val emptyTask = sign.kind == "task" && sign.markTo == above.length
+        val words = withoutCr(text.substring(signEnd, lineEnd)).isNotEmpty()
+        if (emptyTask && !sign.checked && prefix.checked && words) {
+            // The item's own box comes in the place of the empty one, up to the caret (why: see format.mjs).
+            val start = from - above.length + above.indexOf('[')
+            val end = maxOf(signEnd, caret)
+            val own = text.substring(text.indexOf('[', lineStart), end)
+            return Edit(start, end, own, start + own.length)
+        }
+        // An empty task above that ends right behind its box (`- [ ]`): a space keeps it a task when words come behind it.
+        val insert = if (emptyTask && above.endsWith("]") && words) " " else ""
         return Edit(from, signEnd, insert, from + insert.length + kept)
     }
 

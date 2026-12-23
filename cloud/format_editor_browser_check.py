@@ -2,6 +2,7 @@
 editor (design opmaak-editor, phase 2): the buttons, signs hidden except at the caret, the Markdown switch, tables as an
 editable grid, emoji, a wide table on a phone, the strict CSP (no violations), the plain text box as a safety net, and
 that opening and closing a note without an edit changes nothing."""
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -352,6 +353,18 @@ def check_beside_sign(page):
     # Letters chosen from the start of the words go, and the rest keeps its box.
     case("Enter over ticked letters", ticked, 0, ["Home", "Shift+ArrowRight", "Shift+ArrowRight", "Enter", "=X"], "- [ ] \n- [x] Xlk\n- [ ] eggs")
     case("Enter over ticked letters and Undo", ticked, 0, ["Home", "Shift+ArrowRight", "Shift+ArrowRight", "Enter", "ControlOrMeta+z"], ticked)
+    # Backspace right after that Enter gives the task back with its tick, as one step of its own for Undo.
+    split = "- [ ] \n- [x] milk\n- [ ] eggs"
+    case("Enter and Backspace ticked", ticked, 0, ["Home", "Enter", "Backspace"], ticked)
+    case("Enter, Backspace and a letter", ticked, 0, ["Home", "Enter", "Backspace", "=X"], "- [x] Xmilk\n- [ ] eggs")
+    case("Enter, Backspace and Undo", ticked, 0, ["Home", "Enter", "Backspace", "ControlOrMeta+z"], split)
+    case("Enter, Backspace and two times Undo", ticked, 0, ["Home", "Enter", "Backspace", "ControlOrMeta+z", "ControlOrMeta+z"], ticked)
+    case("Enter, Backspace, Undo and Redo", ticked, 0, ["Home", "Enter", "Backspace", "ControlOrMeta+z", "ControlOrMeta+Shift+z"], ticked)
+    for name, source, line in (("sub-task", "- [ ] a\n\t- [x] milk\n- [ ] b", 1), ("bold", "- [x] **milk**\n- [ ] eggs", 0)):
+        case(f"Enter and Backspace ticked {name}", source, line, ["Home", "Enter", "Backspace"], source)
+    # With words in the line above that line keeps its own box, as before; an empty ticked task does too.
+    case("Backspace ticked under words", "- [ ] eggs\n- [x] milk", 1, ["Home", "Backspace", "=X"], "- [ ] eggsXmilk")
+    case("Backspace open under an empty ticked task", "- [x] \n- [ ] milk", 1, ["Home", "Backspace", "=X"], "- [x] Xmilk")
     case("Enter bold heading", "## **milk**", 0, ["Home", "ArrowRight", "ArrowLeft", "Enter"], "\n## **milk**")
     case("Enter empty heading", "above\n## ", 1, ["Enter", "=X"], "above\n## \nX")
     # What only looks like a sign: in a code block the caret goes where it always went.
@@ -968,20 +981,29 @@ def android_keyboard(context, url, through_page):
                 wrong.append((marked, "composition starts", after))
     # Enter in front of the words of a ticked task changes the text in front of the caret too (its box moves down with the
     # words), and the keyboard types on at once. `marked`: it had the word behind the caret underlined, and settles it before Enter.
-    ticked, want = "- [ ] melk\n- [x] kaas\n- [ ] brood", "- [ ] melk\n- [ ] \n- [x] sapkaas\n- [ ] brood"
-    for how in ("composed", "letters") if through_page else ("composed", "letters", "marked"):
-        page.evaluate("""(text) => {
+    # Backspace right after it gives the task back with its tick, and the keyboard types on there. In front of bold words
+    # the caret stands behind their hidden signs.
+    hows = ("composed", "letters") if through_page else ("composed", "letters", "marked")
+    for words, keys, how in itertools.product(("kaas", "**kaas**"), (["Enter"], ["Enter", "Backspace"]), hows):
+        ticked, at = f"- [ ] melk\n- [x] {words}\n- [ ] brood", 17 + words.index("k")
+        want = ticked.replace("kaas", "sapkaas")
+        if "Backspace" not in keys:
+            want = want.replace("- [x]", "- [ ] \n- [x]")
+        page.evaluate("""([text, anchor]) => {
           window.__view.dispatch({ changes: { from: 0, to: window.__view.state.doc.length, insert: text } });
           window.__view.focus();
-          window.__view.dispatch({ selection: { anchor: 17 } });
-        }""", ticked)
+          window.__view.dispatch({ selection: { anchor } });
+        }""", [ticked, at])
         page.wait_for_timeout(50)
         if how == "marked":
-            cdp.send("Input.imeSetComposition", {"text": "kaas", "selectionStart": 0, "selectionEnd": 0, "replacementStart": 17, "replacementEnd": 21})
+            cdp.send("Input.imeSetComposition", {"text": "kaas", "selectionStart": 0, "selectionEnd": 0, "replacementStart": at, "replacementEnd": at + 4})
             cdp.send("Input.insertText", {"text": "kaas"})
-            page.evaluate("window.__view.dispatch({ selection: { anchor: 17 } })")
+            page.evaluate("(anchor) => window.__view.dispatch({ selection: { anchor } })", at)
             page.wait_for_timeout(50)
-        page.keyboard.press("Enter")
+        for key in keys:
+            # Sooner after a change CodeMirror drops a key that changed nothing in the page (a Backspace behind hidden signs).
+            page.wait_for_timeout(60)
+            page.keyboard.press(key)
         page.wait_for_timeout(10)
         steps = [texts()]
         for size in range(1, 4):
@@ -995,7 +1017,7 @@ def android_keyboard(context, url, through_page):
             cdp.send("Input.insertText", {"text": "sap"})
             page.wait_for_timeout(10)
         if texts() != [want, want]:
-            wrong.append(("Enter in front of ticked words", how, texts(), steps))
+            wrong.append((" and ".join(keys) + f" in front of ticked {words}", how, texts(), steps))
     page.close()
     assert not wrong, f"{len(wrong)} wrong {'through the page' if through_page else 'through the edit context'}:\n" + "\n".join(map(ascii, wrong))
 

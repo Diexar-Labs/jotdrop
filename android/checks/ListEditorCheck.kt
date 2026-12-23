@@ -224,6 +224,23 @@ fun main() {
         // The field caught up: changes on the shown text are taken as they are.
         field("- [ ] milk\n- [ ] \n- [x] xxyeggs\n- [ ] bread", 27)
         check(shown == "- [ ] milk\n- [ ] \n- [x] xxyeggs\n- [ ] bread" && caret == 27) { "Caught up: $shown at $caret" }
+        // Backspace right after that Enter gives the ticked task back as it was: with a field that still has the old text,
+        // and with one that caught up.
+        val before = "- [ ] milk\n- [x] eggs\n- [ ] bread"
+        for ((name, text, cursor) in listOf(Triple("old text", before, 17), Triple("shown text", "- [ ] milk\n- [ ] \n- [x]eggs\n- [ ] bread", 23))) {
+            shown = before
+            caret = 17
+            stale.settle(shown, shown)
+            field("- [ ] milk\n- [x] \neggs\n- [ ] bread", 18)
+            field(text, cursor)
+            check(shown == before && caret == 17) { "Enter and Backspace in front of ticked words, $name: $shown at $caret" }
+        }
+        // The key held down: the field goes on in the sign it still has, and the words join the line above, which keeps
+        // its own box because it has words.
+        field("- [ ] milk\n- [ ] \n- [xeggs\n- [ ] bread", 22)
+        check(shown == "- [ ] milkeggs\n- [ ] bread" && caret == 10) { "Backspace held down in front of ticked words: $shown at $caret" }
+        field("- [ ] milk\n- [ ] \n- [eggs\n- [ ] bread", 21)
+        check(shown == "- [ ] mileggs\n- [ ] bread" && caret == 9) { "And further: $shown at $caret" }
     }
     // Backspace held down on a busy phone (design checklists-77-v3, 4.4): the item joined the line above it, and the
     // field, which still has the item's sign, goes on taking that sign away. Each such Backspace is one in the line the
