@@ -1249,21 +1249,22 @@ private fun EditorScreen(
 
     // Issue #169: the note is saved when the editor goes to the background (another app, the recent apps, the camera),
     // so nothing is lost when the app is then swiped away or closed by the system. The editor stays open; after a new
-    // note is saved once, the next save writes the same file.
+    // note is saved once, the next save writes the same file. The file gets the body as it is when it is finished
+    // (finishedBody, no empty pair); the field keeps its text. A change under the open keyboard while the app goes away
+    // crashed it with FUTO Keyboard: Compose then tells the keyboard about a field without a text (PR #237).
     fun saveOnLeave() {
         if (!toBackground() || saving || !loaded || loadError != null || parkedBusy || saveConflict != null || !isDirty) return
         // An emptied note is not saved (Back says so); while the app is away it gets no message either. An untouched
         // new list is skipped by the save itself.
-        if (combineBodyAndEmbeds(joinHeadingTitle(titleText, bodyText.withoutEmptyPair().text, titleLevel), embedLines.toList()).isBlank()) return
-        writeBody(finishedBody().withoutEmptyPair(), EditKind.CLEANUP)
-        val savedBody = bodyText.text
+        val savedBody = finishedBody().withoutEmptyPair().text
+        if (combineBodyAndEmbeds(joinHeadingTitle(titleText, savedBody, titleLevel), embedLines.toList()).isBlank()) return
         val savedTitle = titleText
         val savedEmbeds = embedLines.toList()
         val reminderAtSave = reminder
         attemptSaveAndClose(
             scope = scope,
             context = context,
-            bodyText = bodyText.text,
+            bodyText = savedBody,
             title = titleText,
             titleLevel = titleLevel,
             embedLines = savedEmbeds,
@@ -1321,7 +1322,7 @@ private fun EditorScreen(
             Storage.noteWriteMutex.withLock { Storage.readNote(context, Uri.parse(uri)).getOrNull() }
         } ?: return@LaunchedEffect
         val onFile = editorBodyHash(FrontmatterParser.parse(raw).body)
-        val shownBody = bodyText.withoutEmptyPair().text
+        val shownBody = finishedBody().withoutEmptyPair().text
         val shown = combineBodyAndEmbeds(joinHeadingTitle(titleText, shownBody, titleLevel), embedLines.toList())
         if (saving || onFile != editorBodyHash(shown)) return@LaunchedEffect
         if (wasNew) currentUri = uri
@@ -2022,7 +2023,7 @@ private fun EditorScreen(
         )
     }
     saveConflict?.let { (savedBody, retrySave) ->
-        val mine = combineBodyAndEmbeds(joinHeadingTitle(titleText, bodyText.text, titleLevel), embedLines.toList())
+        val mine = combineBodyAndEmbeds(joinHeadingTitle(titleText, finishedBody().text, titleLevel), embedLines.toList())
         SaveConflictDialog(
             mine = mine,
             saved = savedBody,

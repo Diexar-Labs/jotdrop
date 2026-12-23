@@ -62,7 +62,7 @@ assert(editorBody.includes('TextButton(onClick = onEditBody)'), 'Reading view mu
 assert(editorBody.includes('CustomAccessibilityAction('), 'Screen readers must be able to open individual preview links');
 assert(editorBody.includes('Intent(Intent.ACTION_VIEW, Uri.parse(url))'), 'Link labels must open their annotated destination');
 assert.match(editorBody, /TextField\(\s+value = value,\s+onValueChange = onValueChange/, 'Editing must retain the original Markdown value');
-assert.equal((editor.match(/bodyText = bodyText.text,/g) || []).length, 4, 'All save paths must persist raw Markdown, never the preview');
+assert.equal((editor.match(/bodyText = (?:bodyText\.text|savedBody),/g) || []).length, 4, 'All save paths must persist raw Markdown, never the preview');
 // Issue #169: going to the background saves the note, so swiping the app away loses nothing. Not when the phone
 // turns or the editor closes, and an editor that stays open takes the written body for its next save.
 const leaveSave = editor.slice(editor.indexOf('fun saveOnLeave('), editor.indexOf('BackHandler(enabled = true)'));
@@ -87,12 +87,17 @@ assert.match(editor, /writeBody\(TextFieldValue\(\s+text = newText,[\s\S]*?bodyE
 // then drop every step. Loading a note is the one other writer: it takes the note's own stack, or starts a new one.
 const writeBody = editor.slice(editor.indexOf('fun writeBody('), editor.indexOf('fun writeTitle('));
 assert(writeBody.includes('history.record(EditField.BODY,') && writeBody.includes('staleBody.settle(fieldText, next.text)') && writeBody.includes('bodyText = next'), 'writeBody must record the change, settle the keyboard and write the body');
-assert.equal((editor.match(/\bbodyText = (?!bodyText\.text,)/g) || []).length, 2, 'The body is written in writeBody and when a note is loaded, nowhere else');
+assert.equal((editor.match(/\bbodyText = (?!(?:bodyText\.text|savedBody),)/g) || []).length, 2, 'The body is written in writeBody and when a note is loaded, nowhere else');
 // The capital of a list item waits until the caret leaves its line (itemCapital): changing the text under a keyboard that
 // is typing costs letters on a Samsung. Whatever is no typing starts from the body with that capital, so it cannot get
 // lost: only the field's own changes, their writer and Undo (which finishes the item first) read the body as it is.
 assert.equal((editor.match(/val current = bodyText\r?\n/g) || []).length, 3, 'A change that is no typing starts from finishedBody()');
 assert(!/writeBody\(bodyText\b/.test(editor), 'Saving and leaving the body start from finishedBody()');
+// Changing the field while the app goes away crashed it with FUTO Keyboard: the finished body goes to the file only, and
+// whatever compares the file with the editor after that takes the finished body too.
+const leaving = editor.slice(editor.indexOf('fun saveOnLeave('), editor.indexOf('LifecycleEventEffect(Lifecycle.Event.ON_PAUSE'));
+assert(leaving.includes('val savedBody = finishedBody().withoutEmptyPair().text') && leaving.includes('bodyText = savedBody,') && leaving.includes('originalBody = savedBody') && !/\bwrite(?:Body|OnScreen)\(/.test(leaving), 'Going to the background saves the finished body and leaves the field alone');
+assert(restoreCheck.includes('val shownBody = finishedBody().withoutEmptyPair().text'), 'A restored editor compares the finished body with the file');
 assert(writeBody.includes('history.retype(bodyText.text, current.text)'), 'Undo must know the capital as typed, or it drops every step');
 assert(/capitalAt = -1\r?\n\s+bodyText = TextFieldValue\(loadedBody\)/.test(editor), 'A letter of the note before must not wait in a loaded note');
 const writeTitle = editor.slice(editor.indexOf('fun writeTitle('), editor.indexOf('fun stepHistory('));
