@@ -354,6 +354,9 @@ private fun EditorScreen(
         mutableStateOf(TextFieldValue(startBody, TextRange(startBody.length)))
     }
     val staleBody = remember { StaleField() }
+    // Where the letter stands that was typed first in a list item and waits for its capital until the caret leaves that
+    // line (itemCapital); -1: none does.
+    var capitalAt by rememberSaveable { mutableIntStateOf(-1) }
     // The Markdown switch (design opmaak-editor 5.1): off shows the formatting, on the raw text; kept per device.
     var markdownMode by remember { mutableStateOf(EditorPrefs.markdown(context)) }
     var bodyFocused by remember { mutableStateOf(false) }
@@ -461,14 +464,23 @@ private fun EditorScreen(
     }
 
     /**
+     * The body with the capital of the item that is being typed (itemCapital). Everything that is not typing starts from
+     * this: a button, a drag, a tick, Undo, saving.
+     */
+    fun finishedBody(): TextFieldValue = if (capitalAt < 0) bodyText else bodyText.copy(text = withItemCapital(bodyText.text, capitalAt))
+
+    /**
      * The one place where the body is written (check:android-navigation counts them). With a [kind] the change goes on
      * the note's undo stack: typing, a step of its own, or something the editor tidies up; Undo and Redo themselves
      * pass none. [fieldText] is the text the keyboard built its change on: after a change that is not its own it may
      * still send one on the text from before, which is then replayed on ours (StaleField). [typed]: the change came
-     * from the body's field itself.
+     * from the body's field itself. [waits]: where in [next] a letter still waits for its capital; without one [next]
+     * was made from [finishedBody], and for Undo that capital was typed.
      */
-    fun writeBody(next: TextFieldValue, kind: EditKind?, fieldText: String = bodyText.text, typed: Boolean = false) {
-        val current = bodyText
+    fun writeBody(next: TextFieldValue, kind: EditKind?, fieldText: String = bodyText.text, typed: Boolean = false, waits: Int = -1) {
+        val current = if (waits < 0) finishedBody() else bodyText
+        history.retype(bodyText.text, current.text)
+        capitalAt = waits
         if (!typed && next.text != current.text) acts++
         if (kind != null && next.text != current.text) {
             history.record(EditField.BODY, current.text, next.text, kind, current.selection.start, current.selection.end, next.selection.start, next.selection.end)
@@ -480,6 +492,13 @@ private fun EditorScreen(
         } else if (kind != null && next.selection != current.selection) history.moved()
         staleBody.settle(fieldText, next.text)
         bodyText = next
+    }
+
+    /** [writeBody] for a change made on the body as it is on screen, typing mostly: a letter that waits for its capital goes along or gets it. */
+    fun writeOnScreen(next: TextFieldValue, kind: EditKind, fieldText: String = bodyText.text, typed: Boolean = false) {
+        val current = bodyText
+        val item = itemCapital(current.text, next.text, capitalAt, !current.selection.collapsed, next.selection.min, next.selection.max)
+        writeBody(if (item.text == next.text) next else next.copy(text = item.text), kind, fieldText, typed, item.waits)
     }
 
     /** The one place where the title is written, as [writeBody] is for the body. Its typing is on the same stack. */
@@ -498,6 +517,9 @@ private fun EditorScreen(
      */
     fun stepHistory(redo: Boolean) {
         if (saving || !loaded || loadError != null) return
+        val fieldText = bodyText.text
+        // A letter only waits right after typing: there is nothing to do again then.
+        if (!redo) writeBody(finishedBody(), EditKind.CLEANUP)
         val current = bodyText
         val applied = if (redo) history.redo(titleText, current.text) else history.undo(titleText, current.text)
         historyChanged()
@@ -506,7 +528,7 @@ private fun EditorScreen(
         writeTitle(applied.title, typed = false)
         val selection = if (applied.selFrom >= 0) TextRange(applied.selFrom, applied.selTo)
             else TextRange(current.selection.start.coerceAtMost(applied.body.length), current.selection.end.coerceAtMost(applied.body.length))
-        if (applied.body != current.text || selection != current.selection) writeBody(TextFieldValue(applied.body, selection), null)
+        if (applied.body != current.text || selection != current.selection) writeBody(TextFieldValue(applied.body, selection), null, fieldText)
         reveal = applied
         view.announceForAccessibility(context.getString(if (redo) R.string.notice_redone else R.string.notice_undone))
     }
@@ -521,7 +543,7 @@ private fun EditorScreen(
     fun insertOcrAndEmbed(basename: String, ocrText: String) {
         if (ocrText.isNotBlank()) {
             // OCR-tekst is gewone tekst en gaat wél de body in op cursorpositie.
-            val current = bodyText
+            val current = finishedBody()
             val start = current.selection.start.coerceIn(0, current.text.length)
             val end = current.selection.end.coerceIn(0, current.text.length)
             val before = current.text.substring(0, start)
@@ -693,7 +715,7 @@ private fun EditorScreen(
     // The Checklist button, through the shared core as in the web app (design checklists-77, 6.4): a task at any
     // level ticks, a bullet or a numbered line becomes a task, any other line gets a box.
     fun toggleOrInsertChecklist() {
-        val current = bodyText
+        val current = finishedBody()
         val edit = FormatCore.checklistEdit(current.text, current.selection.min, current.selection.max, Storage.getMoveChecked(context)) ?: return
         writeBody(TextFieldValue(current.text.replaceRange(edit.from, edit.to, edit.insert), TextRange(edit.selFrom, edit.selTo)), EditKind.STEP)
         bodyEditing = true
@@ -705,7 +727,7 @@ private fun EditorScreen(
      * field's own key. On a list line it is ours, also when the item cannot move, as in the web app.
      */
     fun indentBody(direction: String): Boolean {
-        val current = bodyText
+        val current = finishedBody()
         val from = current.selection.min
         val to = current.selection.max
         val edit = FormatCore.indentEdit(current.text, from, to, direction)
@@ -723,7 +745,7 @@ private fun EditorScreen(
 
     /** A formatting button (shared core, format.mjs and FormatCore.kt): one small replacement in the body. */
     fun applyBodyFormat(command: String) {
-        val current = bodyText
+        val current = finishedBody()
         val next = current.withFormat(command) ?: return
         writeBody(next, EditKind.STEP)
         bodyEditing = true
@@ -736,7 +758,7 @@ private fun EditorScreen(
 
     /** One change to the [table]-th table of the body (FormatCore.tableEdit: only the lines it must touch). */
     fun editTable(table: Int, op: FormatCore.TableOp) {
-        val current = bodyText
+        val current = finishedBody()
         val run = FormatCore.blocks(current.text).filter { it.kind == "table" }.getOrNull(table) ?: return
         val edit = FormatCore.tableEdit(current.text, run.fromLine, op) ?: return
         // What is typed in a cell is typing; a row or a column that comes or goes is a step of its own.
@@ -757,7 +779,7 @@ private fun EditorScreen(
      * body after the drop, or null when nothing was dropped.
      */
     fun dropItem(line: Int, before: Int, level: Int): String? {
-        val current = bodyText
+        val current = finishedBody()
         val moved = FormatCore.dropItemEdit(current.text, line, before, level, current.selection.min, current.selection.max) ?: return null
         replaceBody(current, moved.edit)
         return bodyText.text
@@ -769,7 +791,7 @@ private fun EditorScreen(
      * it (design checklists-77-v2, 4.5). False when the line is in no list.
      */
     fun deleteItem(line: Int? = null): Boolean {
-        val current = bodyText
+        val current = finishedBody()
         val at = line ?: lineOf(current.text, current.selection.min)
         val deleted = FormatCore.deleteItemEdit(current.text, at, current.selection.min, current.selection.max) ?: return false
         replaceBody(current, deleted.edit)
@@ -783,7 +805,7 @@ private fun EditorScreen(
      * no list; true also when the item cannot go further, so a key pressed for it never types.
      */
     fun moveItem(direction: String, line: Int? = null): Boolean {
-        val current = bodyText
+        val current = finishedBody()
         val at = line ?: lineOf(current.text, current.selection.min)
         // An item does not go past the header of the ticked items (design checklists-77-v2, 6.1), as when it is dragged.
         if (moveChecked && !markdownMode && crossesChecked(current.text, at, direction)) return true
@@ -799,9 +821,9 @@ private fun EditorScreen(
     // What a screen reader offers on a task's box (6.7): the same moves as the handle, the buttons and the cross, on
     // that task wherever the caret is. False when nothing changed; past an item with the same text only the caret can.
     fun itemAction(line: Int, action: String): Boolean {
-        val current = bodyText
+        val current = finishedBody()
         return when (action) {
-            "up", "down" -> moveItem(action, line) && (bodyText.text != current.text || bodyText.selection != current.selection)
+            "up", "down" -> moveItem(action, line) && (finishedBody().text != current.text || bodyText.selection != current.selection)
             "delete" -> deleteItem(line)
             else -> {
                 val start = lineStartOf(current.text, line)
@@ -815,14 +837,14 @@ private fun EditorScreen(
     // The note's menu (6.4): every ticked task gets an empty box again, or goes. The strip says what happened: the
     // menu covered the note, and tasks out of sight changed too. Undo brings them back.
     fun uncheckAll() {
-        val current = bodyText
+        val current = finishedBody()
         val unticked = FormatCore.uncheckAllEdit(current.text, current.selection.min, current.selection.max) ?: return
         replaceBody(current, unticked.edit)
         notice = EditorNotice(context.getString(R.string.notice_all_unchecked))
     }
 
     fun deleteChecked() {
-        val current = bodyText
+        val current = finishedBody()
         val deleted = FormatCore.deleteCheckedEdit(current.text, current.selection.min, current.selection.max) ?: return
         replaceBody(current, deleted.edit)
         notice = EditorNotice(context.resources.getQuantityString(R.plurals.notice_checked_deleted, deleted.count, deleted.count))
@@ -831,7 +853,7 @@ private fun EditorScreen(
     // A tap on a box in the open note (#77, Eric 22 Nov): the same tick as on the card, the setting to move included.
     // It is no typing: the keyboard stays away and a note in its read view stays there.
     fun tickTask(line: Int) {
-        val current = bodyText
+        val current = finishedBody()
         val tick = FormatCore.tickEdit(current.text, line, Storage.getMoveChecked(context), current.selection.min, current.selection.max) ?: return
         replaceBody(current, tick.edit)
     }
@@ -839,7 +861,7 @@ private fun EditorScreen(
     // "+ List item" (design checklists-77-v2, 6.1): a new empty task at the bottom of the open tasks of the list [line]
     // is in, with the caret in it. The editor gives that place the focus, so the keyboard opens.
     fun addItem(line: Int) {
-        val current = bodyText
+        val current = finishedBody()
         val added = FormatCore.addItemEdit(current.text, line) ?: return
         replaceBody(current, added.edit)
         bodyEditing = true
@@ -851,7 +873,7 @@ private fun EditorScreen(
     }
 
     fun insertEmoji(emoji: String) {
-        val current = bodyText
+        val current = finishedBody()
         val start = current.selection.min.coerceIn(0, current.text.length)
         val end = current.selection.max.coerceIn(0, current.text.length)
         writeBody(TextFieldValue(current.text.replaceRange(start, end, emoji), TextRange(start + emoji.length)), EditKind.STEP)
@@ -860,7 +882,7 @@ private fun EditorScreen(
 
     fun insertText(text: String) {
         if (text.isEmpty()) return
-        val current = bodyText
+        val current = finishedBody()
         val start = current.selection.start.coerceIn(0, current.text.length)
         val end = current.selection.end.coerceIn(0, current.text.length)
         val before = current.text.substring(0, start)
@@ -892,7 +914,7 @@ private fun EditorScreen(
         val answer = result.data?.getStringExtra(AskActivity.RESULT_TEXT)
         if (result.resultCode != Activity.RESULT_OK || answer.isNullOrBlank()) return@rememberLauncherForActivityResult
         val text = if (result.data?.getBooleanExtra(AskActivity.RESULT_REPLACE, false) == true) AiNoteEdits.draftBody(titleText, answer)
-            else AiNoteEdits.appendedText(bodyText.text, answer, null).trimEnd('\r', '\n')
+            else AiNoteEdits.appendedText(finishedBody().text, answer, null).trimEnd('\r', '\n')
         writeBody(TextFieldValue(text = text, selection = TextRange(text.length)), EditKind.STEP)
         bodyEditing = true
     }
@@ -963,6 +985,7 @@ private fun EditorScreen(
                 titleText = loadedTitle
                 originalTitle = loadedTitle
                 titleLevel = loadedLevel
+                capitalAt = -1
                 bodyText = TextFieldValue(loadedBody)
                 bodyEditing = false
                 originalBody = loadedBody
@@ -1044,7 +1067,7 @@ private fun EditorScreen(
     }
 
     // Na een mislukte load (bv. naar een geparkeerde notitie gebladerd) hoort de oude editor-state bij geen notitie meer.
-    val isDirty = loaded && loadError == null && (bodyText.withoutEmptyPair().text != originalBody || titleText != originalTitle || embedLines.toList() != originalEmbeds)
+    val isDirty = loaded && loadError == null && (finishedBody().withoutEmptyPair().text != originalBody || titleText != originalTitle || embedLines.toList() != originalEmbeds)
     val isExisting = currentUri != null
     val bg = noteBackground(color, dark)
     val fg = contentColorOn(color, dark)
@@ -1113,7 +1136,7 @@ private fun EditorScreen(
         // A save that is still running (the one on the way to the background) must finish first: a second one at the
         // same time would make a new note twice.
         if (saving) return
-        writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
+        writeBody(finishedBody().withoutEmptyPair(), EditKind.CLEANUP)
         val reminderAtSave = reminder
         attemptSaveAndClose(
             scope = scope,
@@ -1177,7 +1200,7 @@ private fun EditorScreen(
             scope.launch { loadInto(navUris[target]) }
         }
         if (isDirty && currentUri != null) {
-            writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
+            writeBody(finishedBody().withoutEmptyPair(), EditKind.CLEANUP)
             val reminderAtSave = reminder
             attemptSaveAndClose(
                 scope = scope,
@@ -1226,21 +1249,22 @@ private fun EditorScreen(
 
     // Issue #169: the note is saved when the editor goes to the background (another app, the recent apps, the camera),
     // so nothing is lost when the app is then swiped away or closed by the system. The editor stays open; after a new
-    // note is saved once, the next save writes the same file.
+    // note is saved once, the next save writes the same file. The file gets the body as it is when it is finished
+    // (finishedBody, no empty pair); the field keeps its text. A change under the open keyboard while the app goes away
+    // crashed it with FUTO Keyboard: Compose then tells the keyboard about a field without a text (PR #237).
     fun saveOnLeave() {
         if (!toBackground() || saving || !loaded || loadError != null || parkedBusy || saveConflict != null || !isDirty) return
         // An emptied note is not saved (Back says so); while the app is away it gets no message either. An untouched
         // new list is skipped by the save itself.
-        if (combineBodyAndEmbeds(joinHeadingTitle(titleText, bodyText.withoutEmptyPair().text, titleLevel), embedLines.toList()).isBlank()) return
-        writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
-        val savedBody = bodyText.text
+        val savedBody = finishedBody().withoutEmptyPair().text
+        if (combineBodyAndEmbeds(joinHeadingTitle(titleText, savedBody, titleLevel), embedLines.toList()).isBlank()) return
         val savedTitle = titleText
         val savedEmbeds = embedLines.toList()
         val reminderAtSave = reminder
         attemptSaveAndClose(
             scope = scope,
             context = context,
-            bodyText = bodyText.text,
+            bodyText = savedBody,
             title = titleText,
             titleLevel = titleLevel,
             embedLines = savedEmbeds,
@@ -1298,7 +1322,7 @@ private fun EditorScreen(
             Storage.noteWriteMutex.withLock { Storage.readNote(context, Uri.parse(uri)).getOrNull() }
         } ?: return@LaunchedEffect
         val onFile = editorBodyHash(FrontmatterParser.parse(raw).body)
-        val shownBody = bodyText.withoutEmptyPair().text
+        val shownBody = finishedBody().withoutEmptyPair().text
         val shown = combineBodyAndEmbeds(joinHeadingTitle(titleText, shownBody, titleLevel), embedLines.toList())
         if (saving || onFile != editorBodyHash(shown)) return@LaunchedEffect
         if (wasNew) currentUri = uri
@@ -1529,7 +1553,7 @@ private fun EditorScreen(
                             enabled = !saving && (bodyText.text.isNotBlank() || titleText.isNotBlank() || embedLines.isNotEmpty()) && (isDirty || !isExisting) &&
                                 !untouchedNewList(currentUri, titleText, bodyText.text, embedLines),
                             onClick = {
-                                writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
+                                writeBody(finishedBody().withoutEmptyPair(), EditKind.CLEANUP)
                                 val reminderAtSave = reminder
                                 attemptSaveAndClose(
                                     scope = scope,
@@ -1710,9 +1734,6 @@ private fun EditorScreen(
                                 selection = TextRange(pasted.second),
                             )
                             else -> next
-                        }.let { value ->
-                            // A letter typed first in a list item becomes a capital (issue #44, point 9).
-                            capitalizeListItemStart(current.text, value.text)?.let { value.copy(text = it) } ?: value
                         }.let { current.leavingEmptyPair(it) }.let { result ->
                             // A text piece next to a table: what the pipeline makes of its change may not reach into
                             // the table (a Backspace that joins the line above); then it is the field's own change.
@@ -1736,7 +1757,7 @@ private fun EditorScreen(
                         }
                         // Enter among the ticked items put a task in front of them, and Enter on an empty item above
                         // them put the caret under them: that is no typing in the field it came from.
-                        writeBody(shown, kind, field.text, typed = !reached)
+                        writeOnScreen(shown, kind, field.text, typed = !reached)
                     },
                     checkedParts = moveChecked,
                     acts = acts,
@@ -1754,13 +1775,14 @@ private fun EditorScreen(
                         if (it != null) undoInSight = true
                     },
                     onReplaceBody = { next ->
-                        writeBody(next, EditKind.STEP)
+                        writeOnScreen(next, EditKind.STEP)
                         bodyEditing = true
                     },
                     onBodyFocus = { focused ->
                         bodyFocused = focused
                         if (focused) undoInSight = true
-                        else writeBody(bodyText.withoutEmptyPair(), EditKind.CLEANUP)
+                        // Not when the field only goes because the phone turns: the body was kept for the new screen before that.
+                        else if (toBackground()) writeBody(finishedBody().withoutEmptyPair(), EditKind.CLEANUP)
                     },
                     onTitleFocus = { focused ->
                         titleFocused = focused
@@ -1938,10 +1960,11 @@ private fun EditorScreen(
             onPick = { linkPath ->
                 showLinkPicker = false
                 val insert = "[[${linkPath}]]"
+                val body = finishedBody().text
                 val sel = bodyText.selection
-                val start = sel.start.coerceIn(0, bodyText.text.length)
-                val end = sel.end.coerceIn(0, bodyText.text.length)
-                val newText = bodyText.text.substring(0, start) + insert + bodyText.text.substring(end)
+                val start = sel.start.coerceIn(0, body.length)
+                val end = sel.end.coerceIn(0, body.length)
+                val newText = body.substring(0, start) + insert + body.substring(end)
                 writeBody(TextFieldValue(
                     text = newText,
                     selection = androidx.compose.ui.text.TextRange(start + insert.length)
@@ -2000,7 +2023,7 @@ private fun EditorScreen(
         )
     }
     saveConflict?.let { (savedBody, retrySave) ->
-        val mine = combineBodyAndEmbeds(joinHeadingTitle(titleText, bodyText.text, titleLevel), embedLines.toList())
+        val mine = combineBodyAndEmbeds(joinHeadingTitle(titleText, finishedBody().text, titleLevel), embedLines.toList())
         SaveConflictDialog(
             mine = mine,
             saved = savedBody,
