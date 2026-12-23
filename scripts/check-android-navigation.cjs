@@ -82,6 +82,9 @@ assert(editor.slice(editor.indexOf('fun closeWithSaveIfNeeded('), editor.indexOf
 assert(editor.includes('Box(modifier = Modifier.fillMaxSize().background(brush = editorBrush).placedAgainWithEmojiFont()) {'), 'The whole editor must be placed again when the emoji font comes in');
 const placedAgain = editor.slice(editor.indexOf('fun Modifier.placedAgainWithEmojiFont()'), editor.indexOf('private fun EditorBody('));
 assert(/layout\(editor\.width, editor\.height\) \{[^}]*\btext\.hasStaleResolvedFonts\r?\n[^}]*editor\.place\(0, 0\)/.test(placedAgain), 'The font is read while placing, or nothing is placed again');
+// The cloud screen too: the email address you typed comes back, and a letter in front of it sends the code to someone else.
+const cloudContent = source('CloudActivity').slice(source('CloudActivity').indexOf('setContent {'), source('CloudActivity').indexOf('companion object'));
+assert(cloudContent.indexOf('.placedAgainWithEmojiFont()) {') >= 0 && ['ConflictScreen(', 'ShareNoteScreen(', 'CloudScreen('].every(name => cloudContent.indexOf(name) > cloudContent.indexOf('.placedAgainWithEmojiFont()) {')), 'Every page of the cloud screen must be placed again when the emoji font comes in');
 for (const name of ['insertOcrAndEmbed', 'toggleOrInsertChecklist', 'insertText']) {
   const start = editor.indexOf(`fun ${name}(`);
   const end = editor.indexOf('\n    fun ', start + 1);
