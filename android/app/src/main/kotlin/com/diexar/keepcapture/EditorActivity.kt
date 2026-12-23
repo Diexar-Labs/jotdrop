@@ -97,6 +97,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalView
@@ -178,6 +179,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
@@ -197,6 +199,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.ParagraphIntrinsics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -209,6 +212,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import com.diexar.keepcapture.ui.JotDropTheme
 import com.diexar.keepcapture.ui.noteCardBrush
 import com.diexar.keepcapture.ui.screenBackgroundBrush
@@ -1335,7 +1339,7 @@ private fun EditorScreen(
 
     BackHandler(enabled = true) { closeWithSaveIfNeeded() }
 
-    Box(modifier = Modifier.fillMaxSize().background(brush = editorBrush)) {
+    Box(modifier = Modifier.fillMaxSize().background(brush = editorBrush).placedAgainWithEmojiFont()) {
     Scaffold(
         modifier = Modifier.safeSidesPadding(),
         containerColor = Color.Transparent,
@@ -2143,6 +2147,36 @@ private fun EditorScreen(
             },
             onDismiss = { showParkedDiscard = false },
         )
+    }
+}
+
+/**
+ * Puts the whole editor on its place again when the emoji font comes in, so that a tap in a text field finds its letter.
+ *
+ * In a new process that font is there about a second after the screen. Compose then lays the same text out again, and
+ * with it a field forgets where it stands on the screen; it hears that again only when it is placed again, which does
+ * not happen when its text and its size stay the same. The next tap then counts as the very first place of the
+ * text: a note that came back after Android closed the app took the first letters you typed in front of its first task.
+ * One place for all fields of the editor: placing this tells everything under it where it stands.
+ *
+ * Seen with Compose Foundation 1.6.8. By its source 1.7 keeps the place of a field itself: try without this after
+ * that update.
+ */
+@Composable
+private fun Modifier.placedAgainWithEmojiFont(): Modifier {
+    val density = LocalDensity.current
+    val fonts = LocalFontFamilyResolver.current
+    // An empty text that tells when the font came in, by the same sign the fields go by.
+    val text = remember(density, fonts) {
+        Snapshot.withoutReadObservation { ParagraphIntrinsics("", TextStyle.Default, density = density, fontFamilyResolver = fonts) }
+    }
+    return layout { measurable, constraints ->
+        val editor = measurable.measure(constraints)
+        layout(editor.width, editor.height) {
+            // Read while placing: only the placing is done again, the editor is not composed or measured for it.
+            text.hasStaleResolvedFonts
+            editor.place(0, 0)
+        }
     }
 }
 
