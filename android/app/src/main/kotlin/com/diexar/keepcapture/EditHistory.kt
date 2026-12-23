@@ -107,6 +107,27 @@ internal class EditHistory(title: String = "", body: String = "", private val cl
         if (typing) typedAt = now
     }
 
+    /**
+     * The body [before] became [after] by one letter that the editor made a capital: no step of its own, it counts as
+     * typed like that. So Undo takes back what it took back before, and Redo stays.
+     */
+    fun retype(before: String, after: String) {
+        // Something else changed the note: the next step finds that out.
+        if (body != before || before == after) return
+        body = after
+        val place = textDiff(before, after).start
+        var at = place
+        for (step in done.asReversed()) {
+            if (step.field != EditField.BODY || at < step.from) continue
+            if (at < step.from + step.inserted.length) {
+                step.inserted = step.inserted.replaceRange(at - step.from, at - step.from + 1, after[place].toString())
+                if (step.removed == step.inserted) done.remove(step)
+                return
+            }
+            at += step.removed.length - step.inserted.length
+        }
+    }
+
     private fun grows(step: Step): Boolean? = if (step.inserted.isEmpty()) false else if (step.removed.isEmpty()) true else null
 
     // Typing joins typing and deleting joins deleting; what the keyboard replaces in one go (a word it finishes or

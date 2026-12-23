@@ -187,28 +187,69 @@ internal fun signBackspace(text: String, caret: Int, removed: Int, hidden: List<
 }
 
 /**
- * A lowercase letter typed as the first thing in a list item (after "- ", "- [ ] " or "1. ") becomes a capital, like the
- * first letter of a sentence (issue #44, point 9). The keyboard cannot do it: it sees a marker before the cursor, not a
- * sentence start. Only one typed character counts; pasted text, a dictated phrase and a word taken from a suggestion
- * stay as they came, and so does an edit anywhere else in the item. Null when [next] needs no change.
+ * Where a lowercase letter stands that was just typed as the first thing in a list item (after "- ", "- [ ] " or "1. "),
+ * or -1. It is to become a capital, like the first letter of a sentence (issue #44, point 9); [itemCapital] says when.
+ * The keyboard cannot do it: it sees a marker before the cursor, not a sentence start. Only one typed character counts;
+ * pasted text, a dictated phrase and a word taken from a suggestion stay as they came, and so does an edit anywhere
+ * else in the item.
  */
-internal fun capitalizeListItemStart(current: String, next: String): String? {
+internal fun firstLetterTyped(current: String, next: String): Int {
     val diff = textDiff(current, next)
-    if (diff.endB - diff.start != 1 || diff.endA - diff.start > 1) return null
-    val typed = next[diff.start]
-    if (!typed.isLowerCase()) return null
-    val lineStart = next.lastIndexOf('\n', diff.start - 1) + 1
-    val lineEnd = next.indexOf('\n', diff.start).let { if (it < 0) next.length else it }
+    if (diff.endB - diff.start != 1 || diff.endA - diff.start > 1 || !startsItem(next, diff.start)) return -1
     var fence: String? = null
-    for (line in next.substring(0, lineStart).split('\n')) fence = nextFence(line, fence)
-    if (fence != null) return null
-    val prefix = FormatCore.linePrefix(next.substring(lineStart, lineEnd))
-    if (prefix.kind != "bullet" && prefix.kind != "task" && prefix.kind != "ordered") return null
-    if (diff.start != lineStart + prefix.markTo) return null
-    val capital = typed.uppercase()
+    for (line in next.substring(0, next.lastIndexOf('\n', diff.start - 1) + 1).split('\n')) fence = nextFence(line, fence)
+    return if (fence == null) diff.start else -1
+}
+
+/** Whether a lowercase letter stands at [at] of [text], right behind the sign of a list item. */
+private fun startsItem(text: String, at: Int): Boolean {
+    val letter = text.getOrNull(at) ?: return false
+    if (!letter.isLowerCase()) return false
     // A letter with no single-letter capital (the German sharp s becomes two letters) is left alone.
-    if (capital.length != 1 || capital[0] == typed) return null
-    return next.replaceRange(diff.start, diff.start + 1, capital)
+    val capital = letter.uppercase()
+    if (capital.length != 1 || capital[0] == letter) return false
+    val lineStart = text.lastIndexOf('\n', at - 1) + 1
+    val prefix = FormatCore.linePrefix(text.substring(lineStart, text.indexOf('\n', at).let { if (it < 0) text.length else it }))
+    return (prefix.kind == "bullet" || prefix.kind == "task" || prefix.kind == "ordered") && at == lineStart + prefix.markTo
+}
+
+/** [text] with a capital for the letter that waits for it at [at] (-1: none does). A word with a capital further on (iPhone) is left as it is. */
+internal fun withItemCapital(text: String, at: Int): String {
+    if (!startsItem(text, at)) return text
+    var end = at
+    while (end < text.length && text[end].isLetter()) if (text[end++].isUpperCase()) return text
+    return text.replaceRange(at, at + 1, text[at].uppercase())
+}
+
+/** A typed change of the body after [itemCapital]: its text, and where in it a letter still waits for its capital (-1: none does). */
+internal class ItemCapital(val text: String, val waits: Int)
+
+/**
+ * The capital of a list item comes when the caret leaves the item's line, in the very change that takes the caret away
+ * (Enter, a tap elsewhere), and never while the item is being typed. An answer to a keyboard that is not the text it
+ * sent makes it start again, and Samsung's lost the thread there: "potatoes" became "Ppotatoes".
+ *
+ * [current] became [next] by typing, with the caret from [selFrom] to [selTo] (in order). A letter waits at [at] of
+ * [current], or none does (-1). [replaced]: a selection was typed or pasted over.
+ */
+internal fun itemCapital(current: String, next: String, at: Int, replaced: Boolean, selFrom: Int, selTo: Int): ItemCapital {
+    val first = firstLetterTyped(current, next)
+    val diff = textDiff(current, next)
+    val waits = when {
+        first >= 0 -> first
+        at < 0 -> -1
+        // The change is in front of the letter: it moved along.
+        diff.endA <= at -> at + diff.endB - diff.endA
+        // Behind it, or the keyboard corrected the word: the item still starts there.
+        diff.start > at || (diff.start == at && diff.endB > at && !replaced) -> at
+        // The letter went: what stands there now was not typed first.
+        else -> -1
+    }
+    if (!startsItem(next, waits)) return ItemCapital(next, -1)
+    val lineStart = next.lastIndexOf('\n', waits - 1) + 1
+    val lineEnd = next.indexOf('\n', waits).let { if (it < 0) next.length else it }
+    if (selTo >= lineStart && selFrom <= lineEnd) return ItemCapital(next, waits)
+    return ItemCapital(withItemCapital(next, waits), -1)
 }
 
 /** Where [b] differs from [a]: the part a[start, endA) became b[start, endB). */

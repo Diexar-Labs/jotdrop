@@ -75,7 +75,7 @@ assert(leaveSave.includes('onWritten = { bodyHash -> loadedBodyHash = bodyHash }
 const restoreCheck = editor.slice(editor.indexOf('LifecycleEventEffect(Lifecycle.Event.ON_PAUSE'), editor.indexOf('BackHandler(enabled = true)'));
 assert(restoreCheck.includes('if (!restored || !loaded || loadError != null) return@LaunchedEffect') && restoreCheck.includes('EditorPrefs.savedOnLeave(context, newNoteKey)') && restoreCheck.includes('onFile != editorBodyHash(shown)'), 'A restored editor must check its note against the file once');
 assert(leaveSave.includes('EditorPrefs.setSavedOnLeave(context, newNoteKey, newUri.toString())') && editor.includes('restored = savedInstanceState != null'), 'A new note saved on the way out must be findable after a restore');
-assert(editor.slice(editor.indexOf('fun closeWithSaveIfNeeded('), editor.indexOf('writeBody(bodyText.withoutEmptyPair()', editor.indexOf('fun closeWithSaveIfNeeded('))).includes('if (saving) return'), 'Back must wait for a running save, or a new note is made twice');
+assert(editor.slice(editor.indexOf('fun closeWithSaveIfNeeded('), editor.indexOf('writeBody(finishedBody().withoutEmptyPair()', editor.indexOf('fun closeWithSaveIfNeeded('))).includes('if (saving) return'), 'Back must wait for a running save, or a new note is made twice');
 for (const name of ['insertOcrAndEmbed', 'toggleOrInsertChecklist', 'insertText']) {
   const start = editor.indexOf(`fun ${name}(`);
   const end = editor.indexOf('\n    fun ', start + 1);
@@ -88,6 +88,13 @@ assert.match(editor, /writeBody\(TextFieldValue\(\s+text = newText,[\s\S]*?bodyE
 const writeBody = editor.slice(editor.indexOf('fun writeBody('), editor.indexOf('fun writeTitle('));
 assert(writeBody.includes('history.record(EditField.BODY,') && writeBody.includes('staleBody.settle(fieldText, next.text)') && writeBody.includes('bodyText = next'), 'writeBody must record the change, settle the keyboard and write the body');
 assert.equal((editor.match(/\bbodyText = (?!bodyText\.text,)/g) || []).length, 2, 'The body is written in writeBody and when a note is loaded, nowhere else');
+// The capital of a list item waits until the caret leaves its line (itemCapital): changing the text under a keyboard that
+// is typing costs letters on a Samsung. Whatever is no typing starts from the body with that capital, so it cannot get
+// lost: only the field's own changes, their writer and Undo (which finishes the item first) read the body as it is.
+assert.equal((editor.match(/val current = bodyText\r?\n/g) || []).length, 3, 'A change that is no typing starts from finishedBody()');
+assert(!/writeBody\(bodyText\b/.test(editor), 'Saving and leaving the body start from finishedBody()');
+assert(writeBody.includes('history.retype(bodyText.text, current.text)'), 'Undo must know the capital as typed, or it drops every step');
+assert(/capitalAt = -1\r?\n\s+bodyText = TextFieldValue\(loadedBody\)/.test(editor), 'A letter of the note before must not wait in a loaded note');
 const writeTitle = editor.slice(editor.indexOf('fun writeTitle('), editor.indexOf('fun stepHistory('));
 assert(writeTitle.includes('history.record(EditField.TITLE,') && writeTitle.includes('titleText = next'), 'writeTitle must record the change and write the title');
 assert.equal((editor.match(/\btitleText = /g) || []).length, 2, 'The title is written in writeTitle and when a note is loaded, nowhere else');

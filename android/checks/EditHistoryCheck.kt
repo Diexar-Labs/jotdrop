@@ -29,6 +29,13 @@ private class Note(var title: String = "", var body: String = "") {
         }
     }
 
+    /** The first letter of the item at [at] becomes a capital, as the editor does when the caret leaves the line. */
+    fun capital(at: Int) {
+        val next = body.replaceRange(at, at + 1, body[at].uppercase())
+        history.retype(body, next)
+        body = next
+    }
+
     fun moveTo(at: Int) {
         caret = at
         history.moved()
@@ -409,6 +416,67 @@ fun main() {
             while (note.undo()) if (!known()) fail("Undo made a text the note never had: '${note.body}'")
             if (note.title != "" || note.body != start) fail("All the way back is not the start: '${note.title}' '${note.body}' for '$start'")
             while (note.redo()) if (!known()) fail("Redo made a text the note never had")
+        }
+    }
+    // The capital of a list item comes when the caret leaves its line, and counts as typed: Undo and Redo give what they
+    // would have given with the capital there from the first letter (issue #44, point 9).
+    run {
+        val note = Note(body = "- [ ] ")
+        note.type("milk")
+        note.now += 2500
+        note.type(" and rye")
+        note.capital(6)
+        note.write(note.body + "\n- [ ] ", EditKind.STEP, note.caret + 7)
+        fun shows(text: String) = check(note.body == text) { "Undo and the capital: ${note.body} instead of $text" }
+        shows("- [ ] Milk and rye\n- [ ] ")
+        check(note.undo()); shows("- [ ] Milk and rye")
+        check(note.undo()); shows("- [ ] Milk")
+        check(note.undo()); shows("- [ ] ")
+        check(!note.undo())
+        check(note.redo()); shows("- [ ] Milk")
+        check(note.redo()); check(note.redo()); shows("- [ ] Milk and rye\n- [ ] ")
+        check(!note.redo())
+    }
+    // A change of the title or of a line above it in between, and a letter typed over its own capital.
+    run {
+        val note = Note(body = "a\n- ")
+        note.type("milk")
+        note.moveTo(1)
+        note.type("bc")
+        note.retitle("Shop")
+        note.capital(6)
+        check(note.body == "abc\n- Milk") { note.body }
+        while (note.undo()) check(note.body == "abc\n- Milk" || note.body == "a\n- Milk" || note.body == "a\n- ") { "Undo below other steps: ${note.body}" }
+        check(note.body == "a\n- " && note.title.isEmpty()) { "Every step went back: ${note.body}" }
+        val same = Note(body = "- Milk")
+        same.write("- milk", EditKind.TYPING, 3)
+        same.capital(2)
+        check(same.body == "- Milk" && !same.undo()) { "A letter that ended as it was is no step" }
+    }
+    // Any typing, with the capital at once and with the capital later: the same texts all the way back and forth.
+    run {
+        val random = Random(236)
+        repeat(300) {
+            val first = Note(body = "x\n- [ ] ")
+            val later = Note(body = "x\n- [ ] ")
+            first.type("M"); later.type("m")
+            repeat(random.nextInt(1, 14)) {
+                val pause = if (random.nextInt(4) == 0) 2000L else 0L
+                val at = if (random.nextInt(5) == 0) random.nextInt(9, first.body.length + 1) else -1
+                val gone = random.nextInt(4) == 0
+                for (note in listOf(first, later)) {
+                    note.now += pause
+                    if (at >= 0 && at != note.caret) note.moveTo(at)
+                    if (gone && note.caret > 9) note.backspace() else note.type("ab ".random(Random(at + it)).toString())
+                }
+            }
+            later.capital(8)
+            fun same(what: String) = check(first.body == later.body && first.caret == later.caret) { "$what: '${later.body}' instead of '${first.body}'" }
+            same("The capital later")
+            while (first.undo()) { check(later.undo()); same("Undo") }
+            check(!later.undo())
+            while (first.redo()) { check(later.redo()); same("Redo") }
+            check(!later.redo())
         }
     }
     println("Android edit history checks passed")

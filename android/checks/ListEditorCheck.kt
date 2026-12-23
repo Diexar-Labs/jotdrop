@@ -78,9 +78,10 @@ fun main() {
     changed("- [ ] mlk", "- [ ] milk\nmore\n", 16, null)
     changed("- [ ] milk", "- [ ] milk", 10, null)
     changed("```\n- mlk", "```\n- milk\n", 11, null)
-    // The first letter typed in a list item becomes a capital; nothing else is touched (issue #44, point 9).
+    // The first letter typed in a list item is to become a capital; nothing else is touched (issue #44, point 9).
     fun capital(current: String, next: String, expected: String?) {
-        val result = capitalizeListItemStart(current, next)
+        val at = firstLetterTyped(current, next)
+        val result = if (at < 0) null else withItemCapital(next, at)
         check(result == expected) { "Wrong capital: $current -> $next gave $result" }
     }
     capital("- ", "- a", "- A")
@@ -111,6 +112,89 @@ fun main() {
     capital("~~~\ntext\n- ", "~~~\ntext\n- c", null)
     capital("> - ", "> - q", null)
     capital("# ", "# h", null)
+    // When it becomes one: with the change that takes the caret off the line, never while the item is typed. A text other
+    // than the keyboard's own costs letters there ("Ppotatoes" on a Samsung). The caret is the | in every text.
+    run {
+        class Typing(shown: String) {
+            var text = shown.replace("|", "")
+            var caret = shown.indexOf('|')
+            var waits = -1
+            fun shown() = text.substring(0, caret) + "|" + text.substring(caret)
+            /** The keyboard's change, or the editor's own answer to Enter. True when the text is the one that was sent. */
+            fun change(next: String, replaced: Boolean = false): Boolean {
+                val sent = next.replace("|", "")
+                val at = next.indexOf('|')
+                val item = itemCapital(text, sent, waits, replaced, at, at)
+                text = item.text
+                caret = at
+                waits = item.waits
+                return text == sent
+            }
+            fun type(letters: String) = apply {
+                for (letter in letters) check(change(text.substring(0, caret) + letter + "|" + text.substring(caret))) { "The text under the keyboard changed at '$letter': ${shown()}" }
+            }
+            fun back() = apply { check(change(text.substring(0, caret - 1) + "|" + text.substring(caret))) { "The text under the keyboard changed at Backspace: ${shown()}" } }
+            fun enter() = apply {
+                val edit = checkNotNull(listEnterEdit(text, caret, caret))
+                val next = text.replaceRange(edit.from, edit.to, edit.insert)
+                change(next.substring(0, edit.caret) + "|" + next.substring(edit.caret))
+            }
+            fun tap(at: Int) = apply { change(text.substring(0, at) + "|" + text.substring(at)) }
+            fun gives(expected: String) = check(shown() == expected) { "Wrong moment for the capital: ${shown()} instead of $expected" }
+        }
+        Typing("- [ ] |").type("milk").gives("- [ ] milk|")
+        Typing("- [ ] |").type("milk").enter().gives("- [ ] Milk\n- [ ] |")
+        Typing("- [ ] |").type("milk").enter().type("rye bread").enter().gives("- [ ] Milk\n- [ ] Rye bread\n- [ ] |")
+        Typing("Shop\n- |\nend").type("milk").tap(0).gives("|Shop\n- Milk\nend")
+        Typing("1. |").type("milk").enter().gives("1. Milk\n2. |")
+        // The caret at either end of the line, or in its sign, has not left it.
+        Typing("a\n- [ ] |\nb").type("milk").tap(12).gives("a\n- [ ] milk|\nb")
+        Typing("a\n- [ ] |\nb").type("milk").tap(2).gives("a\n|- [ ] milk\nb")
+        Typing("a\n- [ ] |\nb").type("milk").tap(13).gives("a\n- [ ] Milk\n|b")
+        Typing("a\n- [ ] |\nb").type("milk").tap(1).gives("a|\n- [ ] Milk\nb")
+        // In front of words that are there; Enter in front of them and in the middle.
+        Typing("- [ ] |kiwi").type("sas").gives("- [ ] sas|kiwi")
+        Typing("- [ ] |kiwi").type("sas").enter().gives("- [ ] Sas\n- [ ] |kiwi")
+        Typing("- [ ] |").type("milk").tap(6).enter().gives("- [ ] \n- [ ] |milk")
+        Typing("- [ ] |").type("milk").tap(6).enter().tap(0).gives("|- [ ] \n- [ ] Milk")
+        Typing("- [ ] |").type("milk").tap(6).type("oat ").enter().gives("- [ ] Oat \n- [ ] |milk")
+        // Only an item whose first letter was typed, never one that was there.
+        Typing("- [ ] mil|").type("k").enter().gives("- [ ] milk\n- [ ] |")
+        Typing("- [ ] milk\n- [ ] |").type("eggs").tap(3).gives("- [| ] milk\n- [ ] Eggs")
+        Typing("a\n- [ ] |").type("m").back().tap(0).gives("|a\n- [ ] ")
+        Typing("a\n- [ ] |kiwi").type("s").back().tap(0).gives("|a\n- [ ] kiwi")
+        Typing("a\n- [ ] |kiwi").type("sas").back().back().back().tap(0).gives("|a\n- [ ] kiwi")
+        Typing("a\n- [ ] |").type("milk").tap(9).back().tap(0).gives("|a\n- [ ] ilk")
+        Typing("- [ ] |").type("m").back().type("tea").enter().gives("- [ ] Tea\n- [ ] |")
+        Typing("- [ ] |").type("Tea").enter().gives("- [ ] Tea\n- [ ] |")
+        Typing("|").type("tea").gives("tea|")
+        // The keyboard corrects the word, also its first letter, also in the same update as Enter.
+        Typing("- [ ] |").type("mlik").apply { check(change("- [ ] milk |")) }.enter().gives("- [ ] Milk \n- [ ] |")
+        Typing("- [ ] |").type("nilk").apply { check(change("- [ ] milk |")) }.enter().gives("- [ ] Milk \n- [ ] |")
+        Typing("- [ ] |").type("nilk").apply { change("- [ ] milk\n- [ ] |") }.gives("- [ ] Milk\n- [ ] |")
+        // What was typed or pasted over the word stays as it came, and so does a word with a capital further on.
+        Typing("- [ ] |").type("milk").apply { change("- [ ] tea bags|", replaced = true) }.enter().gives("- [ ] tea bags\n- [ ] |")
+        Typing("- [ ] |").type("iphone").apply { check(change("- [ ] iPhone |")) }.enter().gives("- [ ] iPhone \n- [ ] |")
+        // The item lost its sign or joined the line above it: its letter is no longer the first one of an item.
+        Typing("- [ ] tea\n- [ ] |").type("milk").tap(16).apply { change("- [ ] tea|milk") }.enter().gives("- [ ] tea\n- [ ] |milk")
+        Typing("- [ ] |").type("milk").tap(6).apply { change("|milk\nend") }.tap(6).gives("milk\ne|nd")
+        // Whatever is typed and deleted on the line of a word that was there (x): that word stays as it is.
+        val random = kotlin.random.Random(44)
+        repeat(1000) {
+            val typing = Typing("a\n- [ ] |xxx\nb")
+            repeat(random.nextInt(1, 14)) {
+                when (random.nextInt(5)) {
+                    0, 1 -> if (typing.caret > 8) typing.back()
+                    2 -> typing.tap(random.nextInt(8, typing.text.length - 1))
+                    else -> typing.type("abc ".random(random).toString())
+                }
+            }
+            val typed = typing.text
+            typing.tap(0)
+            check(typing.text.lowercase() == typed && 'X' !in typing.text && typing.text.drop(8).trimStart().drop(1).none { it.isUpperCase() }) { "An old word was touched: $typed gave ${typing.text}" }
+        }
+        check(withItemCapital("- a", -1) == "- a" && withItemCapital("- a", 1) == "- a" && withItemCapital("- a", 2) == "- A") { "Only the letter behind the sign becomes a capital" }
+    }
     // Backspace next to the sign of a list item, as a keyboard sends it (design checklists-77-v3, 4.3 and 4.4): the
     // characters it took in front of the caret, one or a whole word at once.
     run {
