@@ -76,6 +76,12 @@ const restoreCheck = editor.slice(editor.indexOf('LifecycleEventEffect(Lifecycle
 assert(restoreCheck.includes('if (!restored || !loaded || loadError != null) return@LaunchedEffect') && restoreCheck.includes('EditorPrefs.savedOnLeave(context, newNoteKey)') && restoreCheck.includes('onFile != editorBodyHash(shown)'), 'A restored editor must check its note against the file once');
 assert(leaveSave.includes('EditorPrefs.setSavedOnLeave(context, newNoteKey, newUri.toString())') && editor.includes('restored = savedInstanceState != null'), 'A new note saved on the way out must be findable after a restore');
 assert(editor.slice(editor.indexOf('fun closeWithSaveIfNeeded('), editor.indexOf('writeBody(finishedBody().withoutEmptyPair()', editor.indexOf('fun closeWithSaveIfNeeded('))).includes('if (saving) return'), 'Back must wait for a running save, or a new note is made twice');
+// After Android closed the app the emoji font comes in later than the note. A text field that is not placed again then
+// takes the first tap for its very first place, and what you type lands in front of the note. The whole editor is placed
+// again and not one field, so the title is right as well as the text, and so is a field that comes later.
+assert(editor.includes('Box(modifier = Modifier.fillMaxSize().background(brush = editorBrush).placedAgainWithEmojiFont()) {'), 'The whole editor must be placed again when the emoji font comes in');
+const placedAgain = editor.slice(editor.indexOf('fun Modifier.placedAgainWithEmojiFont()'), editor.indexOf('private fun EditorBody('));
+assert(/layout\(editor\.width, editor\.height\) \{[^}]*\btext\.hasStaleResolvedFonts\r?\n[^}]*editor\.place\(0, 0\)/.test(placedAgain), 'The font is read while placing, or nothing is placed again');
 for (const name of ['insertOcrAndEmbed', 'toggleOrInsertChecklist', 'insertText']) {
   const start = editor.indexOf(`fun ${name}(`);
   const end = editor.indexOf('\n    fun ', start + 1);
