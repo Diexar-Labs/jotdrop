@@ -2151,19 +2151,19 @@ private fun EditorScreen(
 }
 
 /**
- * Puts the whole editor on its place again when the emoji font comes in, so that a tap in a text field finds its letter.
+ * Puts a whole screen on its place again when the emoji font comes in, so that a tap in a text field finds its letter.
  *
  * In a new process that font is there about a second after the screen. Compose then lays the same text out again, and
  * with it a field forgets where it stands on the screen; it hears that again only when it is placed again, which does
  * not happen when its text and its size stay the same. The next tap then counts as the very first place of the
  * text: a note that came back after Android closed the app took the first letters you typed in front of its first task.
- * One place for all fields of the editor: placing this tells everything under it where it stands.
+ * On the outermost box of the editor and of the cloud screen: placing that tells every field under it where it stands.
  *
  * Seen with Compose Foundation 1.6.8. By its source 1.7 keeps the place of a field itself: try without this after
  * that update.
  */
 @Composable
-private fun Modifier.placedAgainWithEmojiFont(): Modifier {
+internal fun Modifier.placedAgainWithEmojiFont(): Modifier {
     val density = LocalDensity.current
     val fonts = LocalFontFamilyResolver.current
     // An empty text that tells when the font came in, by the same sign the fields go by.

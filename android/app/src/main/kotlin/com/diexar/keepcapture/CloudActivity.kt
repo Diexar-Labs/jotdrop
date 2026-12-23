@@ -84,13 +84,16 @@ class CloudActivity : ThemedComponentActivity() {
             var comparing by rememberSaveable { mutableStateOf<String?>(null) }
             val fromCard = openResolve
             val compared = fromCard ?: comparing
-            if (compared != null) key(compared) { ConflictScreen(compared, onClose = { if (fromCard != null) { openResolve = null; finish() } else comparing = null }) }
-            else if (share && sharing != null) ShareNoteScreen(sharing, startWithLink, onOpenCloud = { share = false }, onClose = { finish() })
-            else CloudScreen(welcome, onCompare = { comparing = it }, onBack = { finish() }, onSignedIn = {
-                // Also from Settings: whoever just signed in wants to write a note.
-                startActivity(Intent(this, NotesListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                finish()
-            }, onSettings = { startActivity(Intent(this, MainActivity::class.java)) })
+            // The email address comes back after Android closed the app: a tap behind it must land there.
+            Box(Modifier.fillMaxSize().placedAgainWithEmojiFont()) {
+                if (compared != null) key(compared) { ConflictScreen(compared, onClose = { if (fromCard != null) { openResolve = null; finish() } else comparing = null }) }
+                else if (share && sharing != null) ShareNoteScreen(sharing, startWithLink, onOpenCloud = { share = false }, onClose = { finish() })
+                else CloudScreen(welcome, onCompare = { comparing = it }, onBack = { finish() }, onSignedIn = {
+                    // Also from Settings: whoever just signed in wants to write a note.
+                    startActivity(Intent(this@CloudActivity, NotesListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                    finish()
+                }, onSettings = { startActivity(Intent(this@CloudActivity, MainActivity::class.java)) })
+            }
         } }
     }
 
