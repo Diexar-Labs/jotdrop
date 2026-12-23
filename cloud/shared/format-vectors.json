@@ -205,7 +205,7 @@
     { "name": "the last letter of bold words takes its signs along", "text": "Say **h**¦", "hidden": [[4, 6], [7, 9]], "expect": "Say ¦" },
     { "name": "the last letter of bold and italic words takes all signs along", "text": "a ***h***¦ b", "hidden": [[2, 4], [4, 5], [6, 7], [7, 9]], "expect": "a ¦ b" }
   ],
-  "_itemBackspace": "itemBackspaceEdit: Backspace right behind the sign of a list item, or in that sign (design checklists-77-v3, 4.3). The item joins the line above it when that is a line of the same list; the first line of a list only loses its sign. `hidden` as for backspace. `expect` null: not there, an ordinary Backspace or backspaceEdit.",
+  "_itemBackspace": "itemBackspaceEdit: Backspace right behind the sign of a list item, or in that sign (design checklists-77-v3, 4.3). The item joins the line above it when that is a line of the same list, and ticked words under an empty open task keep their tick; the first line of a list only loses its sign. `hidden` as for backspace. `expect` null: not there, an ordinary Backspace or backspaceEdit.",
   "itemBackspace": [
     { "name": "an empty task under a task is gone, the caret behind the words above", "text": "- [ ] Milk\n- [ ] ¦", "hidden": [], "expect": "- [ ] Milk¦" },
     { "name": "a task with words joins the task above, the caret between the words", "text": "- [ ] Milk\n- [ ] ¦Bread", "hidden": [], "expect": "- [ ] Milk¦Bread" },
@@ -248,7 +248,23 @@
     { "name": "a heading is no item", "text": "- a\n## ¦Head", "hidden": [[4, 7]], "expect": null },
     { "name": "a task in a quote is no item", "text": "> - [ ] a\n> - [ ] ¦b", "hidden": [], "expect": null },
     { "name": "in a code block the signs are text", "text": "```\n- [ ] a\n- [ ] ¦b\n```", "hidden": [], "expect": null },
-    { "name": "plain text", "text": "one\n¦two", "hidden": [], "expect": null }
+    { "name": "plain text", "text": "one\n¦two", "hidden": [], "expect": null },
+    { "name": "an empty open task above, as Enter in front of ticked words makes it: the tick stays with the words", "text": "- [ ] Milk\n- [ ] \n- [x] ¦Cheese\n- [ ] Bread", "hidden": [], "expect": "- [ ] Milk\n- [x] ¦Cheese\n- [ ] Bread" },
+    { "name": "an empty open task above that ends right behind its box, and ticked words", "text": "- [ ]\n- [x] ¦Cheese", "hidden": [], "expect": "- [x] ¦Cheese" },
+    { "name": "ticked words under an empty open task keep a capital X", "text": "- [ ] \n- [X] ¦Cheese", "hidden": [], "expect": "- [X] ¦Cheese" },
+    { "name": "ticked words under an empty open task keep the spaces behind their box, the line keeps its sign", "text": "* [ ] \n- [x]  ¦Cheese", "hidden": [], "expect": "* [x]  ¦Cheese" },
+    { "name": "a ticked sub-task under an empty open sub-task", "text": "- [ ] Milk\n\t- [ ] \n\t- [x] ¦Cheese", "hidden": [], "expect": "- [ ] Milk\n\t- [x] ¦Cheese" },
+    { "name": "a ticked sub-task under its empty open main task comes on that line with its tick", "text": "- [ ] \n\t- [x] ¦Cheese", "hidden": [], "expect": "- [x] ¦Cheese" },
+    { "name": "the same with an open sub-task after it, which stays open", "text": "- [ ] \n\t- [x] ¦Cheese\n\t- [ ] Bread", "hidden": [], "expect": "- [x] ¦Cheese\n\t- [ ] Bread" },
+    { "name": "CRLF: ticked words under an empty open task", "text": "- [ ] \r\n- [x] ¦Cheese\r\n- [ ] Bread", "hidden": [], "expect": "- [x] ¦Cheese\r\n- [ ] Bread" },
+    { "name": "hidden bold signs in front of ticked words under an empty open task", "text": "- [ ] \n- [x] **¦Cheese**", "hidden": [[7, 9], [10, 12], [13, 15], [21, 23]], "expect": "- [x] **¦Cheese**" },
+    { "name": "the caret between the box and its space, ticked words under an empty open task", "text": "- [ ] \n- [x]¦ Cheese", "hidden": [[7, 9], [10, 12]], "expect": "- [x] ¦Cheese" },
+    { "name": "the caret in front of the box, ticked words under an empty open task", "text": "- [ ] \n¦- [x] Cheese", "hidden": [[7, 9], [10, 12]], "expect": "- [x] ¦Cheese" },
+    { "name": "open words under an empty ticked task: that box stays", "text": "- [x] \n- [ ] ¦Cheese", "hidden": [], "expect": "- [x] ¦Cheese" },
+    { "name": "a ticked task without words under an empty open task: that box stays", "text": "- [ ] \n- [x] ¦", "hidden": [], "expect": "- [ ] ¦" },
+    { "name": "ticked words under an empty bullet: no box above, so none stays", "text": "- \n- [x] ¦Cheese", "hidden": [], "expect": "- ¦Cheese" },
+    { "name": "ticked words under more text of an empty open task join that text", "text": "- [ ] \n  more\n- [x] ¦Cheese", "hidden": [], "expect": "- [ ] \n  more¦Cheese" },
+    { "name": "a box behind a number is text to see", "text": "1. [ ] \n2. [x] ¦Cheese", "hidden": [], "expect": null }
   ],
   "pair": [
     { "name": "empty bold pair", "text": "a **¦** b", "expect": [2, 6, ["bold"]] },
@@ -345,7 +361,20 @@
     { "name": "an empty task on level 1 keeps its box", "text": "- [ ] a\n\t- [ ] ¦", "expect": "- [ ] a\n- [ ] ¦" },
     { "name": "an empty numbered sub-item gets the next number", "text": "1. a\n\t1. ¦", "expect": "1. a\n2. ¦" },
     { "name": "an empty indented item without a main item ends the list", "text": "  - a\n  - ¦", "expect": "  - a\n¦" },
-    { "name": "an empty item in a level on a CRLF line", "text": "- a\r\n\t- ¦\r\n- b", "expect": "- a\r\n- ¦\r\n- b" }
+    { "name": "an empty item in a level on a CRLF line", "text": "- a\r\n\t- ¦\r\n- b", "expect": "- a\r\n- ¦\r\n- b" },
+    { "name": "in front of the words of a ticked task the tick stays with them", "text": "- [ ] milk\n- [x] ¦cheese", "expect": "- [ ] milk\n- [ ] \n- [x] ¦cheese" },
+    { "name": "ticked with a capital X", "text": "- [X] ¦cheese", "expect": "- [ ] \n- [X] ¦cheese" },
+    { "name": "ticked with another bullet", "text": "* [x] ¦cheese", "expect": "* [ ] \n* [x] ¦cheese" },
+    { "name": "ticked and numbered", "text": "1. [x] ¦cheese\n2. [ ] bread", "expect": "1. [ ] \n2. [x] ¦cheese\n2. [ ] bread" },
+    { "name": "ticked sub-task", "text": "- [ ] a\n\t- [x] ¦cheese", "expect": "- [ ] a\n\t- [ ] \n\t- [x] ¦cheese" },
+    { "name": "ticked with sub-tasks, they stay with the words", "text": "- [x] ¦cheese\n\t- [ ] old", "expect": "- [ ] \n- [x] ¦cheese\n\t- [ ] old" },
+    { "name": "ticked, in front of a bold word", "text": "- [x] **¦cheese**", "expect": "- [ ] \n- [x] **¦cheese**" },
+    { "name": "ticked, an empty pair in front of the words", "text": "- [x] **¦** cheese", "expect": "- [ ] \n- [x] **¦** cheese" },
+    { "name": "ticked on a CRLF line", "text": "- [x] ¦cheese\r\n- [ ] b\r\n", "expect": "- [ ] \r\n- [x] ¦cheese\r\n- [ ] b\r\n" },
+    { "name": "ticked, a selection from the start of the words", "text": "- [x] ¦che¦ese", "expect": "- [ ] \n- [x] ¦ese" },
+    { "name": "ticked, more spaces behind the box", "text": "- [x]  ¦cheese", "expect": "- [ ] \n- [x]  ¦cheese" },
+    { "name": "ticked, in the middle of the words", "text": "- [x] che¦ese", "expect": "- [x] che\n- [ ] ¦ese" },
+    { "name": "open, in front of the words", "text": "- [ ] ¦cheese", "expect": "- [ ] \n- [ ] ¦cheese" }
   ],
   "_items": "listItems: per line the line of the item it belongs to: its own line for a task, bullet or numbered line, the line of its item for more text under an item, -1 for any other line.",
   "items": [

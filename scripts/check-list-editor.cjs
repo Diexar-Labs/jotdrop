@@ -35,6 +35,8 @@ const fs = require("node:fs");
   enter("1. one\n2. ", "1. one\n");
   assert.equal(enter("- alpha beta", "- alpha\n-  beta", 7), 10);
   enter("- [x] alpha beta", "- [x] alpha\n- [ ]  beta", 11);
+  // In front of the words of a ticked task the tick stays with the words; the new empty task above them is open.
+  assert.equal(enter("- [x] alpha", "- [ ] \n- [x] alpha", 6), 13);
   enter("- alpha beta", "- al\n- beta", 4, 8);
   enter("- alpha\n- beta", "- alpha\n- \n- beta", 7);
   enter("```\n- code\n```\n- note", "```\n- code\n```\n- note\n- ");

@@ -550,10 +550,12 @@ export function backspaceEdit(text, caret, hidden) {
  * word, or anywhere in that sign (design checklists-77-v3, 4.3). An editor asks this first, in the formatted view of a
  * note's body, and `backspaceEdit` when it gives null. As in Keep the item joins the line above it when that line is
  * of the same list: its words come right behind that line's words, with the caret between them, and an empty item is
- * gone. The first line of a list only loses its sign, with the indent in front of it: its words stay on their own line
- * as plain text, so an item never ends up behind a heading. It is one replacement and never takes half a sign. What
- * hung under the item stays where it is. Signs the view hides between the item's sign and the caret (`hidden`, as for
- * `backspaceEdit`) stay in front of the caret. Null: the caret is not there, or it is in an empty pair, which goes first.
+ * gone. The line above keeps its own box, but an empty open task there gets ticked words with their tick (Eric, 22 Dec
+ * 2026), so Backspace right after Enter in front of a ticked task gives that task back. The first line of a list only
+ * loses its sign, with the indent in front of it: its words stay on their own line as plain text, so an item never ends
+ * up behind a heading. It is one replacement and never takes half a sign. What hung under the item stays where it is.
+ * Signs the view hides between the item's sign and the caret (`hidden`, as for `backspaceEdit`) stay in front of the
+ * caret. Null: the caret is not there, or it is in an empty pair, which goes first.
  */
 export function itemBackspaceEdit(text, caret, hidden) {
   text = String(text);
@@ -570,9 +572,16 @@ export function itemBackspaceEdit(text, caret, hidden) {
   const kept = Math.max(0, caret - signEnd);
   if (structure[index - 1]?.series !== structure[index].series) return { from: lineStart, to: signEnd, insert: '', selFrom: lineStart + kept, selTo: lineStart + kept };
   const from = lineStart - (text[lineStart - 2] === '\r' ? 2 : 1);
-  // An empty task above that ends right behind its box (`- [ ]`): a space keeps it a task when words come behind it.
   const above = withoutCr(table.lines[index - 1]), sign = linePrefix(above);
-  const insert = sign.kind === 'task' && sign.markTo === above.length && above.endsWith(']') && withoutCr(text.slice(signEnd, lineEnd)) ? ' ' : '';
+  const emptyTask = sign.kind === 'task' && sign.markTo === above.length, words = withoutCr(text.slice(signEnd, lineEnd));
+  if (emptyTask && !sign.checked && prefix.checked && words) {
+    // The item's own box comes in the place of the empty one. Up to the caret, not only up to that box: a keyboard on
+    // Android took the character in front of the caret itself, and CodeMirror only puts that right inside the edit.
+    const start = from - above.length + above.indexOf('['), end = Math.max(signEnd, caret), insert = text.slice(text.indexOf('[', lineStart), end);
+    return { from: start, to: end, insert, selFrom: start + insert.length, selTo: start + insert.length };
+  }
+  // An empty task above that ends right behind its box (`- [ ]`): a space keeps it a task when words come behind it.
+  const insert = emptyTask && above.endsWith(']') && words ? ' ' : '';
   return { from, to: signEnd, insert, selFrom: from + insert.length + kept, selTo: from + insert.length + kept };
 }
 
@@ -582,7 +591,8 @@ const CARRIED = new Set(['bold', 'italic', 'strike', 'highlight', 'code']);
 
 /**
  * Enter in a list, as in src/listEditor.ts and ListEditing.kt, plus numbered lists: the next item gets the same sign
- * (a bullet, the next number, an empty box), and Enter on an empty item takes its sign away.
+ * (a bullet, the next number, an empty box), and Enter on an empty item takes its sign away. In front of the words of a
+ * ticked task the tick stays with the words, and the new empty task above them is open (Eric, 22 Dec 2026).
  * On any text line, Enter inside bold, italic, strike, highlight or code goes on in it, as in a word processor (Eric,
  * 16 nov): the line is closed before the break and opened again after it (`**hel¦lo**` becomes `**hel**` and
  * `**¦lo**`), so no sign is carried to the next line on its own. An empty pair (a button pressed, nothing typed) moves
@@ -628,6 +638,12 @@ export function listEnterEdit(text, from, to = from) {
       // An empty item in a level goes one level back; only on level 0 its sign goes (design kaarten-en-lijsten, part 7).
       const back = listLevels(text)[table.at(lineStart)] > 0 ? indentEdit(text, from, to, 'out') : null;
       return back || { from: lineStart, to: contentEnd, insert: '', selFrom: lineStart, selTo: lineStart };
+    }
+    if (list[5]?.trim() && at === lineStart + list[0].length) {
+      // The line with the words keeps its own sign; only a number goes one up, as below.
+      const own = list[2] ? list[0] : list[0].replace(list[3], String(Number(list[3]) + 1));
+      const insert = `${list[1]}${list[2] ?? list[3] + list[4]} [ ] ${cr}\n${own}${text.slice(at, from)}`;
+      return { from: lineStart, to, insert, selFrom: lineStart + insert.length, selTo: lineStart + insert.length };
     }
   } else if (at === from && !close) return null;
   const sign = list ? `${list[1]}${list[2] ? '-' : `${Number(list[3]) + 1}${list[4]}`} ${list[5] === undefined ? '' : '[ ] '}` : '';
