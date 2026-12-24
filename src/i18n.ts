@@ -360,8 +360,6 @@ const EN: Record<string, string> = {
   // Capture modal
   capture_title: "Quick note",
   title_input_placeholder: "Title (optional)",
-  capture_placeholder:
-    "Dump your thought, idea or task here…\n\nUse [[Link]] to wikilink.",
   capture_hint: "Ctrl/Cmd + Enter = save • Esc = close",
 
   // Empty / sections
@@ -897,8 +895,6 @@ const NL: Record<string, string> = {
 
   capture_title: "Snelle notitie",
   title_input_placeholder: "Titel (optioneel)",
-  capture_placeholder:
-    "Dump hier je gedachte, idee of taak…\n\nGebruik [[Link]] om te koppelen.",
   capture_hint: "Ctrl/Cmd + Enter = opslaan • Esc = sluiten",
 
   empty_no_notes_title: "Nog geen notities",

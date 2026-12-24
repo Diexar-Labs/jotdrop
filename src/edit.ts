@@ -21,6 +21,7 @@ import {
   COLOR_NAMES,
   ColorName,
   getAllVaultTags,
+  NoteMeta,
   readMeta,
   stripFrontmatter,
   updateMeta,
@@ -67,13 +68,17 @@ interface EditableNote {
  * Edit modal for an existing note. Shows color pills, pin toggle, tag chips
  * with autocomplete, link-insert button and the body editor. Saves via
  * processFrontMatter for metadata and vault.modify for body.
+ *
+ * A new note has the same window (QuickCaptureModal, src/capture.ts), so whatever is added here is there from the
+ * start as well. It has no file yet: the protected methods are the places where that makes a difference.
  */
 export class EditNoteModal extends Modal {
-  private plugin: JotDropPlugin;
-  private file: TFile;
+  protected plugin: JotDropPlugin;
+  /** Null in the window of a new note. */
+  private file: TFile | null;
   private nav: NoteNavContext | null;
   private attachmentHint: AttachmentPreviewHint | null;
-  private state!: EditableNote;
+  protected state!: EditableNote;
   private originalTitle = "";
   private originalBody = "";
   private originalEmbeds: string[] = [];
@@ -81,7 +86,9 @@ export class EditNoteModal extends Modal {
   // Heading depth of the loaded title line (1 for `#`, 2 for `##`, …),
   // written back on save so the level survives the round-trip.
   private titleLevel = 1;
-  private titleInputEl!: HTMLInputElement;
+  protected titleInputEl!: HTMLInputElement;
+  private saveBtn!: HTMLButtonElement;
+  private saving = false;
   private chipsEl!: HTMLElement;
   private tagInputEl: HTMLInputElement | null = null;
   private touchStartX: number | null = null;
@@ -90,21 +97,21 @@ export class EditNoteModal extends Modal {
   private cleanupKeyboard: (() => void) | null = null;
   private formatBar: FormatBar | null = null;
   // The note's text: the editor of the web app (cloud/web/editor-src), with the checklist grips (design checklists-77-v2).
-  private editor: BodyEditor | null = null;
+  protected editor: BodyEditor | null = null;
   // The Markdown switch: the codes show in the text. Kept per device, as on the web.
   private markdownMode = false;
   private dropReady = false;
-  private footerEl: HTMLElement | null = null;
+  protected footerEl: HTMLElement | null = null;
   private escapeScope: Scope | null = null;
   // The warning picked in this modal; it is not stored, the reminder it made is.
-  private warnChoice = "";
+  protected warnChoice = "";
   // Files whose embed was taken off in this modal: after saving, the ones no note uses any more go to the trash.
   private removedFiles: string[] = [];
 
   constructor(
     app: App,
     plugin: JotDropPlugin,
-    file: TFile,
+    file: TFile | null,
     nav?: NoteNavContext,
     attachmentHint?: AttachmentPreviewHint,
   ) {
@@ -121,9 +128,20 @@ export class EditNoteModal extends Modal {
     this.cleanupKeyboard = keepModalAboveKeyboard(this, () => { if (this.editor?.hasFocus()) this.editor.revealCaret(); });
     this.registerNavHandlers();
     this.registerEscapeSaves();
-    await this.loadNote(this.file);
+    await this.showNote();
     // After the note is built: made earlier, this button would be the first thing the dialog puts focus on.
     this.addExpandButton();
+  }
+
+  /** Fills the window when it opens. */
+  protected async showNote(): Promise<void> {
+    await this.loadNote(this.noteFile);
+  }
+
+  /** The file of the note in this window. Only for what a new note does in another way. */
+  private get noteFile(): TFile {
+    if (!this.file) throw new Error("This note has no file yet");
+    return this.file;
   }
 
   /**
@@ -139,14 +157,15 @@ export class EditNoteModal extends Modal {
       // Obsidian hears the key before the editor does. An item that is being dragged goes back and an open table cell
       // closes without its change: then the key is the editor's, and the window stays as it is.
       if (this.editor?.usesEscape()) return true;
-      void this.saveAndClose();
+      void this.escapeWindow();
       return false;
     });
     this.app.keymap.pushScope(scope);
     this.escapeScope = scope;
   }
 
-  private async saveAndClose(): Promise<void> {
+  /** What Esc does. */
+  protected async escapeWindow(): Promise<void> {
     this.editor?.flush();
     if (this.isDirty() && !(await this.persist())) return;
     this.close();
@@ -177,12 +196,12 @@ export class EditNoteModal extends Modal {
   /** Loads a note into the modal. Called on open and again on prev/next navigation. */
   private async loadNote(file: TFile): Promise<void> {
     // Cloud sync never replaces the note that is open here; a change from elsewhere arrives as a conflict copy.
-    if (this.file !== file) this.plugin.cloud?.endEdit(this.file.path);
+    if (this.file && this.file !== file) this.plugin.cloud?.endEdit(this.file.path);
     this.plugin.cloud?.beginEdit(file.path);
     this.file = file;
-    this.titleEl.setText(this.file.basename);
+    this.titleEl.setText(file.basename);
 
-    const raw = await this.app.vault.read(this.file);
+    const raw = await this.app.vault.read(file);
     // Windows line ends are read as plain ones, as the text box did that stood here: the editor keeps a \r as a sign at
     // the end of its line, and typing would land behind it. A note that is changed is written with plain line ends.
     const rawBody = stripFrontmatter(raw).replace(/\r\n?/g, "\n").replace(/^\n+/, "");
@@ -191,7 +210,7 @@ export class EditNoteModal extends Modal {
     // title and the card keeps deriving one from the first words of the body.
     const { title, body, level } = splitHeadingTitle(textPart);
     this.titleLevel = level;
-    const meta = readMeta(this.app, this.file);
+    const meta = readMeta(this.app, file);
     // A new expiry date warns a week before unless changed; a date that is already there keeps its reminder.
     this.warnChoice = meta.expires ? "" : DEFAULT_WARN;
 
@@ -321,7 +340,7 @@ export class EditNoteModal extends Modal {
     );
   }
 
-  private buildLayout(): void {
+  protected buildLayout(): void {
     const root = this.contentEl;
     this.formatBar?.destroy();
     this.formatBar = null;
@@ -370,8 +389,8 @@ export class EditNoteModal extends Modal {
     this.footerEl = footer;
     const cancel = footer.createEl("button", { text: t("action_cancel") });
     cancel.addEventListener("click", () => this.close());
-    const save = footer.createEl("button", { text: t("action_save"), cls: "mod-cta" });
-    save.addEventListener("click", () => void this.save());
+    this.saveBtn = footer.createEl("button", { text: t("action_save"), cls: "mod-cta" });
+    this.saveBtn.addEventListener("click", () => void this.save());
 
     // Desktop: files dragged onto the editor, or pasted (a screenshot), are attached like "Attach file".
     this.titleInputEl.addEventListener("paste", (e) => {
@@ -420,8 +439,8 @@ export class EditNoteModal extends Modal {
       stylesheet: sheet,
       labels: editorLabels(),
       moveChecked: () => this.plugin.settings.moveChecked,
-      checkedFolded: () => foldedNotes(this.app).includes(this.file.path),
-      onCheckedFold: (folded) => keepFolded(this.app, this.file.path, folded),
+      checkedFolded: () => !!this.file && foldedNotes(this.app).includes(this.file.path),
+      onCheckedFold: (folded) => { if (this.file) keepFolded(this.app, this.file.path, folded); },
       onChange: (text) => { this.state.body = text; },
       onState: (state) => this.formatBar?.show(state),
       // One item gone shows; sub-items that went along with it are told (design checklists-77-v2, 24.4).
@@ -484,7 +503,25 @@ export class EditNoteModal extends Modal {
     next.addEventListener("click", () => void this.navigate(1));
   }
 
-  private renderControls(parent: HTMLElement): void {
+  /** Writes a property of the note at once and shows it on the board. False when that did not work, which is told. */
+  protected async changeMeta(patch: Partial<NoteMeta>): Promise<boolean> {
+    try {
+      const left = await updateMeta(this.app, this.noteFile, patch);
+      // A small drawer the note leaves stays in the list (R2).
+      if (left.length) await this.plugin.labels.keep(left);
+      this.plugin.refreshViews();
+      return true;
+    } catch (err) {
+      new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
+      return false;
+    }
+  }
+
+  protected noteLabels(): string[] {
+    return readMeta(this.app, this.noteFile).labels;
+  }
+
+  protected renderControls(parent: HTMLElement): void {
     parent.empty();
 
     // Color picker — changes are saved immediately
@@ -500,38 +537,28 @@ export class EditNoteModal extends Modal {
       if (name === this.state.color) {
         sw.createSpan({ cls: "jotdrop-edit-swatch-check", text: "✓" });
       }
-      sw.addEventListener("click", voidAsync(async () => {
+      sw.addEventListener("click", () => {
         if (this.state.color === name) return;
         this.state.color = name;
         this.renderControls(parent);
-        try {
-          await updateMeta(this.app, this.file, { color: name });
-          this.plugin.refreshViews();
-        } catch (err) {
-          new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-        }
-      }));
+        void this.changeMeta({ color: name });
+      });
     }
 
     // Pin toggle — save immediately
     // Pin and reminder are per person; in the group's file they would land with everyone.
-    const inGroup = !!this.plugin.cloud?.spaceOf(this.file.path);
+    const inGroup = !!this.file && !!this.plugin.cloud?.spaceOf(this.file.path);
     const pinWrap = parent.createDiv({ cls: "jotdrop-edit-row" });
     if (inGroup) pinWrap.hide();
     const pinBtn = pinWrap.createEl("button", {
       cls: `jotdrop-edit-pin${this.state.pinned ? " is-active" : ""}`,
       text: this.state.pinned ? t("action_unpin_btn") : t("action_pin_btn"),
     });
-    pinBtn.addEventListener("click", voidAsync(async () => {
+    pinBtn.addEventListener("click", () => {
       this.state.pinned = !this.state.pinned;
       this.renderControls(parent);
-      try {
-        await updateMeta(this.app, this.file, { pinned: this.state.pinned });
-        this.plugin.refreshViews();
-      } catch (err) {
-        new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-      }
-    }));
+      void this.changeMeta({ pinned: this.state.pinned });
+    });
 
     // Link insert
     const linkBtn = pinWrap.createEl("button", {
@@ -598,20 +625,15 @@ export class EditNoteModal extends Modal {
       attr: { type: "datetime-local" },
     });
     if (this.state.reminder) reminderInput.value = this.state.reminder;
-    reminderInput.addEventListener("change", voidAsync(async () => {
+    reminderInput.addEventListener("change", () => {
       this.state.reminder = reminderInput.value.trim() || null;
-      try {
-        await updateMeta(this.app, this.file, { reminder: this.state.reminder });
-        this.plugin.refreshViews();
-      } catch (err) {
-        new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-      }
-    }));
+      void this.changeMeta({ reminder: this.state.reminder });
+    });
     const clearReminder = reminderRow.createEl("button", {
       cls: "jotdrop-edit-linkbtn",
       text: t("action_clear_reminder"),
     });
-    clearReminder.addEventListener("click", voidAsync(async () => {
+    clearReminder.addEventListener("click", () => {
       reminderInput.value = "";
       this.state.reminder = null;
       this.state.reminderRepeat = null;
@@ -619,13 +641,8 @@ export class EditNoteModal extends Modal {
       this.state.reminderLimit = null;
       // Re-render so the repeat picker resets to "None" too.
       this.renderControls(parent);
-      try {
-        await updateMeta(this.app, this.file, { reminder: null });
-        this.plugin.refreshViews();
-      } catch (err) {
-        new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-      }
-    }));
+      void this.changeMeta({ reminder: null });
+    });
 
     if (!inGroup) {
       this.renderRepeatControls(parent);
@@ -705,18 +722,11 @@ export class EditNoteModal extends Modal {
         this.state.reminderRepeat = cfg.repeat || null;
         this.state.reminderUntil = cfg.until;
         this.state.reminderLimit = cfg.limit;
-        void (async () => {
-          try {
-            await updateMeta(this.app, this.file, {
-              reminderRepeat: this.state.reminder ? this.state.reminderRepeat : null,
-              reminderUntil: this.state.reminder ? this.state.reminderUntil : null,
-              reminderLimit: this.state.reminder ? this.state.reminderLimit : null,
-            });
-            this.plugin.refreshViews();
-          } catch (err) {
-            new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-          }
-        })();
+        void this.changeMeta({
+          reminderRepeat: this.state.reminder ? this.state.reminderRepeat : null,
+          reminderUntil: this.state.reminder ? this.state.reminderUntil : null,
+          reminderLimit: this.state.reminder ? this.state.reminderLimit : null,
+        });
       },
     );
     editor.render();
@@ -750,33 +760,21 @@ export class EditNoteModal extends Modal {
         this.state.reminderUntil = null;
         this.state.reminderLimit = null;
       }
-      try {
-        const left = await updateMeta(this.app, this.file, {
-          expires,
-          labels: withPaperDrawer(readMeta(this.app, this.file).labels),
-          ...(reminder ? { reminder, reminderRepeat: null, reminderUntil: null, reminderLimit: null } : {}),
-        });
-        // A small drawer the note leaves stays in the list (R2).
-        await this.plugin.labels.keep(left);
-        // Shows the new reminder in its own field and resets the repeat picker.
-        if (reminder) this.renderControls(parent);
-        this.plugin.refreshViews();
-      } catch (err) {
-        new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-      }
+      const written = await this.changeMeta({
+        expires,
+        labels: withPaperDrawer(this.noteLabels()),
+        ...(reminder ? { reminder, reminderRepeat: null, reminderUntil: null, reminderLimit: null } : {}),
+      });
+      // Shows the new reminder in its own field and resets the repeat picker.
+      if (written && reminder) this.renderControls(parent);
     });
     dateInput.addEventListener("change", apply);
     warnSelect.addEventListener("change", apply);
-    clear.addEventListener("click", voidAsync(async () => {
+    clear.addEventListener("click", () => {
       dateInput.value = "";
       this.state.expires = null;
-      try {
-        await updateMeta(this.app, this.file, { expires: null });
-        this.plugin.refreshViews();
-      } catch (err) {
-        new Notice(t("notice_error", err instanceof Error ? err.message : String(err)));
-      }
-    }));
+      void this.changeMeta({ expires: null });
+    });
   }
 
   private renderChips(): void {
@@ -804,7 +802,7 @@ export class EditNoteModal extends Modal {
    * Embed lines are not in the text field (they are re-added on save), so they show here: the first photo
    * (or else the first sound) as a big preview, and every embed as a chip with a cross to take it off.
    */
-  private renderAttachments(parent: HTMLElement): void {
+  protected renderAttachments(parent: HTMLElement): void {
     if (this.state.embedLines.length === 0) return;
     const names = this.state.embedLines.map((line) => extractEmbedBasename(line));
     const preview = names.find((name) => name && fileKind(name) === "image") ?? names.find((name) => name && fileKind(name) === "audio");
@@ -813,7 +811,7 @@ export class EditNoteModal extends Modal {
     this.state.embedLines.forEach((line, index) => {
       const name = names[index];
       if (!name) return;
-      renderFileChip(this.plugin, row, this.file, name, {
+      renderFileChip(this.plugin, row, this.noteFile, name, {
         // A photo opens in the lightbox, like the big preview; anything else in its own app.
         open: fileKind(name) === "image" ? () => this.openImage(name) : undefined,
         remove: () => {
@@ -830,12 +828,12 @@ export class EditNoteModal extends Modal {
     const resolved = this.resolveAttachment(basename);
     if (!resolved) return;
     const editDrawing = isDrawingName(basename) ? () => void this.editDrawing(basename, resolved.vaultPath) : null;
-    new LightboxModal(this.app, this.plugin, this.file, resolved.resourcePath, resolved.file, resolved.vaultPath, editDrawing).open();
+    new LightboxModal(this.app, this.plugin, this.noteFile, resolved.resourcePath, resolved.file, resolved.vaultPath, editDrawing).open();
   }
 
   /** Saves picked, dropped or pasted files as attachments of this note and saves the note right away, like a drawing. */
-  private async addFiles(files: File[]): Promise<void> {
-    const names = await this.plugin.saveAttachedFiles(this.file, files);
+  protected async addFiles(files: File[]): Promise<void> {
+    const names = await this.plugin.saveAttachedFiles(this.noteFile, files);
     if (!names.length) return;
     this.state.embedLines.push(...names.map((name) => `![[${name}]]`));
     await this.persist();
@@ -848,7 +846,7 @@ export class EditNoteModal extends Modal {
     // reconstruct. Prefer the exact path that already rendered successfully in
     // the grid for the initially opened card, then use normal resolution for
     // keyboard/swipe navigation to another card.
-    const resolved = this.attachmentHint?.notePath === this.file.path && this.attachmentHint.vaultPath.split("/").pop() === basename
+    const resolved = this.attachmentHint?.notePath === this.noteFile.path && this.attachmentHint.vaultPath.split("/").pop() === basename
       ? {
           resourcePath: this.attachmentHint.resourcePath,
           file: this.attachmentHint.file,
@@ -895,7 +893,7 @@ export class EditNoteModal extends Modal {
       new LightboxModal(
         this.app,
         this.plugin,
-        this.file,
+        this.noteFile,
         current.resourcePath,
         current.file,
         current.vaultPath,
@@ -915,8 +913,8 @@ export class EditNoteModal extends Modal {
    * Saves a drawing as a new file in the attachments folder and puts its embed in this note, saved right away.
    * With [replaces] the embed of that earlier drawing is pointed at the new file; the earlier picture stays.
    */
-  private async addDrawing(png: Uint8Array, replaces?: string): Promise<void> {
-    const basename = await saveDrawingFile(this.plugin, png, this.file);
+  protected async addDrawing(png: Uint8Array, replaces?: string): Promise<void> {
+    const basename = await saveDrawingFile(this.plugin, png, this.noteFile);
     const index = replaces ? this.state.embedLines.findIndex((line) => extractEmbedBasename(line) === replaces) : -1;
     if (index >= 0) this.state.embedLines[index] = `![[${basename}]]`;
     else this.state.embedLines.push(`![[${basename}]]`);
@@ -928,7 +926,7 @@ export class EditNoteModal extends Modal {
   private resolveAttachment(
     basename: string,
   ): { resourcePath: string; file: TFile | null; vaultPath: string; fallbacks: { resourcePath: string; vaultPath: string }[] } | null {
-    const candidates = this.plugin.resolveAssetCandidates(this.file, basename);
+    const candidates = this.plugin.resolveAssetCandidates(this.noteFile, basename);
     if (candidates.length === 0) return null;
     const [first, ...rest] = candidates;
     return {
@@ -968,14 +966,19 @@ export class EditNoteModal extends Modal {
     }).open();
   }
 
-  private async save(): Promise<void> {
+  protected async save(): Promise<void> {
+    // Large files and link previews take a while: a second press must not save twice.
+    if (this.saving) return;
+    this.saving = this.saveBtn.disabled = true;
     if (await this.persist()) this.close();
+    else this.saving = this.saveBtn.disabled = false;
   }
 
   /** Writes the current state to the file without closing (also used by [navigate]). */
-  private async persist(): Promise<boolean> {
+  protected async persist(): Promise<boolean> {
     // A table cell that is still open goes into the text first.
     this.editor?.flush();
+    const file = this.noteFile;
     try {
       const embedsChanged =
         this.state.embedLines.length !== this.originalEmbeds.length ||
@@ -984,10 +987,10 @@ export class EditNoteModal extends Modal {
         this.state.body !== this.originalBody ||
         this.state.title !== this.originalTitle ||
         embedsChanged;
-      await updateMeta(this.app, this.file, {
+      await updateMeta(this.app, file, {
         color: this.state.color,
         tags: this.state.tags,
-        ...(this.plugin.cloud?.spaceOf(this.file.path) ? {} : {
+        ...(this.plugin.cloud?.spaceOf(file.path) ? {} : {
           pinned: this.state.pinned,
           reminder: this.state.reminder,
           reminderRepeat: this.state.reminder ? this.state.reminderRepeat : null,
@@ -997,7 +1000,7 @@ export class EditNoteModal extends Modal {
       });
       if (bodyChanged) {
         // Re-read so our new frontmatter is preserved
-        const current = await this.app.vault.read(this.file);
+        const current = await this.app.vault.read(file);
         const fmMatch = current.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
         const fm = fmMatch ? fmMatch[0] : "";
         // Re-attach the title as the leading `# heading`; empty title → none.
@@ -1005,7 +1008,7 @@ export class EditNoteModal extends Modal {
         const merged = joinHeadingTitle(this.state.title, this.state.body, this.titleLevel);
         const combined = combineBodyAndEmbeds(merged, this.state.embedLines);
         const newContent = `${fm}${combined.replace(/^\n+/, "")}`;
-        await this.app.vault.modify(this.file, newContent);
+        await this.app.vault.modify(file, newContent);
       }
       this.originalTitle = this.state.title;
       this.originalBody = this.state.body;
@@ -1013,8 +1016,8 @@ export class EditNoteModal extends Modal {
       this.originalTags = [...this.state.tags];
       const removed = this.removedFiles.filter((name) => !this.state.embedLines.some((line) => extractEmbedBasename(line) === name));
       this.removedFiles = [];
-      void this.plugin.trashUnusedAttachments(this.file, removed);
-      new Notice(t("notice_saved", this.file.basename));
+      void this.plugin.trashUnusedAttachments(file, removed);
+      new Notice(t("notice_saved", file.basename));
       this.plugin.refreshViews();
       return true;
     } catch (err) {
@@ -1027,7 +1030,7 @@ export class EditNoteModal extends Modal {
   onClose(): void {
     if (this.escapeScope) this.app.keymap.popScope(this.escapeScope);
     this.escapeScope = null;
-    this.plugin.cloud?.endEdit(this.file.path);
+    if (this.file) this.plugin.cloud?.endEdit(this.file.path);
     this.formatBar?.destroy();
     this.formatBar = null;
     this.editor?.destroy();
