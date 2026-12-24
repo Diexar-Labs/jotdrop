@@ -2441,9 +2441,13 @@ export class JotDropView extends ItemView {
     const attachment = thumbnailBasename
       ? this.resolveAttachmentResource(file, thumbnailBasename)
       : null;
+    // "Show images on cards" off: the picture leaves the card only. The note still opens with its photo.
+    const showImages = this.plugin.settings.showCardImages;
+    const cardPhoto = showImages ? attachment : null;
+    const cardDrawing = showImages ? drawing : null;
     // Voice-memo cards have no image thumb but do have an audio embed —
     // show an equalizer banner so the card type is visually recognizable.
-    const audioBasename = attachment || drawing ? null : extractFirstEmbeddedAudio(content);
+    const audioBasename = isDrawing || cardPhoto || cardDrawing ? null : extractFirstEmbeddedAudio(content);
 
     // Every part of the card body, including the thumbnail, opens the editor.
     // The full image is available by clicking it inside the opened editor.
@@ -2454,12 +2458,12 @@ export class JotDropView extends ItemView {
     });
 
     // A photo, drawing or voice banner on top: the card turns about its top edge, so the photo lies on the paper.
-    if (attachment || drawing || audioBasename) cardEl.addClass("has-cover");
-    if (attachment) {
+    if (cardPhoto || cardDrawing || audioBasename) cardEl.addClass("has-cover");
+    if (cardPhoto) {
       const thumbWrap = body.createDiv({ cls: "jotdrop-card-thumbnail" });
       const img = thumbWrap.createEl("img");
-      let current = attachment;
-      const fallbacks = [...attachment.fallbacks];
+      let current = cardPhoto;
+      const fallbacks = [...cardPhoto.fallbacks];
       img.src = current.resourcePath;
       this.keepPhotoSize(img);
       img.alt = "";
@@ -2480,8 +2484,8 @@ export class JotDropView extends ItemView {
           thumbWrap.remove();
         }
       });
-    } else if (drawing) {
-      this.renderDrawingThumb(body, drawing);
+    } else if (cardDrawing) {
+      this.renderDrawingThumb(body, cardDrawing);
     } else if (audioBasename) {
       const banner = body.createDiv({ cls: "jotdrop-card-voice-banner" });
       banner.setAttribute("aria-label", t("voice_memo_card_label"));

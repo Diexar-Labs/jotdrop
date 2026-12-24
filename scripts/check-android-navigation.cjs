@@ -371,6 +371,18 @@ assert(cardCode.includes('if (straight) CARD_SHAPE else PaperShape'), 'The shado
 for (const folder of ['values', 'values-nl']) {
   assert(fs.readFileSync(path.join(root, 'res', folder, 'strings.xml'), 'utf8').includes('<string name="view_straight_cards">'), `${folder} must name straight cards`);
 }
+// Show images on cards (Eric, 24 Dec 2026, joplin-plugin-jotdrop #70): a choice per device under View, on by default. Off, a
+// card is drawn as one without a photo: no picture, no paper edge over it, and a recording in the same note shows instead.
+assert(storage.includes('getBoolean(KEY_CARD_IMAGES, true)'), 'Images on cards must be on by default');
+assert(list.includes('Storage.getCardImages(context)') && list.includes('Storage.saveCardImages(context, cardImages)'), 'The images choice must be saved per device');
+assert(list.includes('R.string.view_card_images'), 'The overflow menu must offer images on cards');
+assert.strictEqual(gridCode.split('showImages = cardImages,').length - 1, 3, 'All three cards of the grid (pinned, others, dragged) must follow the images choice');
+assert(cardCode.includes('val thumbnailUri = if (showImages) note.thumbnailUri else null'), 'A card without images must be drawn as a card without a photo');
+assert(list.includes('note.audioBasename != null && (!showImages || note.thumbnailBasename == null)'), 'A recording beside a photo shows only when images are off');
+assert(!/val firstAudio = if \(firstImage == null\)/.test(storage), 'The recording of a note with a photo must be known, for the card without images');
+for (const folder of ['values', 'values-nl']) {
+  assert(fs.readFileSync(path.join(root, 'res', folder, 'strings.xml'), 'utf8').includes('<string name="view_card_images">'), `${folder} must name images on cards`);
+}
 // A photo on a card (#174, mrjo118): the paper's edge goes over the photo again, so a selected card keeps its whole blue
 // frame; a playful card clips its content to the askew paper, so the photo does not stick out past the paper's edge.
 const photoEdge = cardCode.slice(cardCode.indexOf('drawContent()'), cardCode.indexOf('drawTape('));

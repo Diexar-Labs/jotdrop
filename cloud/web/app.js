@@ -69,6 +69,21 @@ $('straight-cards').addEventListener('click', () => {
   showStraightCards();
   try { localStorage.setItem('jotdrop-straight-cards', straightCards ? 'on' : 'off'); } catch { /* Keep the choice for this page. */ }
 });
+// "Show images on cards", per device and on by default, as in JotDrop for Joplin (Diexar-Labs/joplin-plugin-jotdrop#70).
+// Off, the photo or drawing leaves the card only: it stays in the note, and recordings and file chips stay on the card.
+let cardImages = true;
+try { cardImages = localStorage.getItem('jotdrop-card-images') !== 'off'; } catch { /* On by default. */ }
+const showCardImages = () => {
+  $('card-images').setAttribute('aria-pressed', String(cardImages));
+  $('card-images').textContent = cardImages ? '✓ Show images on cards' : 'Show images on cards';
+};
+showCardImages();
+$('card-images').addEventListener('click', () => {
+  cardImages = !cardImages;
+  showCardImages();
+  try { localStorage.setItem('jotdrop-card-images', cardImages ? 'on' : 'off'); } catch { /* Keep the choice for this page. */ }
+  render();
+});
 // Which notes have their checked items folded away, on this browser (design checklists-77-v2, 6.1): only the notes that
 // differ from the usual, which is open, and the 300 folded last. By the note's id in the cloud, which says nothing
 // about the note. A note that was never saved has none yet and opens unfolded.
@@ -1233,7 +1248,7 @@ function render() {
       const documents = [];
       for (const attachment of noteAttachments(entry, parts, available)) {
         if (!mediaType(attachment.file.path)) { documents.push(attachment); continue; }
-        if (mediaType(attachment.file.path).startsWith('image/')) { if (photo) continue; photo = true; }
+        if (mediaType(attachment.file.path).startsWith('image/')) { if (photo || !cardImages) continue; photo = true; }
         appendMedia(card, attachment, entry.id);
       }
       // Like Keep: a note's first photo is the cover, edge to edge on top of the card.
@@ -3334,6 +3349,7 @@ async function openWorkspace(connected) {
   // The checklist option only does something in the notes, so it is not in the top bar while signed out (#101).
   $('move-checked').hidden = false;
   $('straight-cards').hidden = false;
+  $('card-images').hidden = false;
   const opened = generation;
   accountInfo(connected).then((account) => { if (generation === opened) showAccountEmail(account); }, () => { if (generation === opened) showAccountEmail(null); });
   $('access-code').value = '';
@@ -3488,6 +3504,7 @@ function lock(notice = '') {
   $('account-actions').hidden = true;
   $('move-checked').hidden = true;
   $('straight-cards').hidden = true;
+  $('card-images').hidden = true;
   showAccountEmail(null);
   $('access').hidden = false;
   void store('get', 'connection').then((saved) => (unlockable(saved) ? showUnlock() : showAccess('login-form')), () => showAccess('login-form'))

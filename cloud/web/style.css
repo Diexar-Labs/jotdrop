@@ -33,7 +33,7 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 h3 { font-size: 1.05rem; }
 .appearance { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .65rem; padding: .6rem 1rem; }
 .appearance label { margin: 0; font-size: .85rem; }
-.appearance :is(#move-checked, #straight-cards) { padding: .45rem .8rem; font-size: .85rem; }
+.appearance :is(#move-checked, #straight-cards, #card-images) { padding: .45rem .8rem; font-size: .85rem; }
 /* Account actions sit top right, like the account menu in Keep, so they are always in view. */
 .account-actions { display: flex; gap: .5rem; margin-right: 1rem; }
 .account-actions button { padding: .45rem .8rem; font-size: .85rem; }

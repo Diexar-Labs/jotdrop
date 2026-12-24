@@ -58,6 +58,7 @@ object Storage {
     private const val KEY_SORT_MODE = "sort_mode"
     private const val KEY_ONE_COLUMN = "one_column_cards"
     private const val KEY_STRAIGHT_CARDS = "straight_cards"
+    private const val KEY_CARD_IMAGES = "card_images"
     private const val KEY_THEME = "app_theme"
     private const val KEY_TUTORIAL_PENDING = "first_run_tutorial_pending"
     private const val KEY_CLOUD_CHOICE_PENDING = "first_run_cloud_choice_pending"
@@ -250,6 +251,17 @@ object Storage {
         PreferenceManager.getDefaultSharedPreferences(context)
             .edit()
             .putBoolean(KEY_STRAIGHT_CARDS, straight)
+            .apply()
+    }
+
+    // Show images on cards: the photo or drawing at the top of a card (a choice per device, joplin-plugin-jotdrop #70). On by default.
+    fun getCardImages(context: Context): Boolean =
+        PreferenceManager.getDefaultSharedPreferences(context).getBoolean(KEY_CARD_IMAGES, true)
+
+    fun saveCardImages(context: Context, show: Boolean) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit()
+            .putBoolean(KEY_CARD_IMAGES, show)
             .apply()
     }
 
@@ -703,9 +715,8 @@ object Storage {
             val parsed = FrontmatterParser.parse(preview)
             if (attachments == null) return@map NoteSummary(child.uri, child.name, child.lastModified, extractTitle(parsed.body, child.name), "", meta = parsed.meta, size = child.size)
             val firstImage = findEmbeddedImageBasenames(parsed.body).firstOrNull()
-            val firstAudio = if (firstImage == null) {
-                findEmbeddedAudioBasenames(parsed.body).firstOrNull()
-            } else null
+            // Also in a note with a photo: its card shows the recording when images are off.
+            val firstAudio = findEmbeddedAudioBasenames(parsed.body).firstOrNull()
             NoteSummary(
                 uri = child.uri,
                 filename = child.name,

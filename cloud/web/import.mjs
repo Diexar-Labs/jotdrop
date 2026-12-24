@@ -589,6 +589,8 @@ var EN = {
   settings_show_archived_desc: "Also show archived cards in the main view.",
   settings_straight_cards: "Straight cards",
   settings_straight_cards_desc: "No tilt, no folded corner and no tape on the cards. A pinned card keeps its pushpin.",
+  settings_card_images: "Show images on cards",
+  settings_card_images_desc: "Shows the photo or drawing at the top of a card. When off, it stays in the note.",
   settings_move_checked: "Move checked items to the bottom",
   settings_move_checked_desc: "When you tick a task, it moves below the open tasks in its list. Unticking moves it back up. This changes the order of the lines in the note.",
   settings_download_images: "Save article images",
