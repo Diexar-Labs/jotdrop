@@ -85,7 +85,7 @@ check("row 29", /img\.src = current\.resourcePath;\n\s*this\.keepPhotoSize\(img\
 // Row 51: on a card with a photo, paper, tape and photo turn about the same point.
 check("row 51", has(".jotdrop-card.has-cover :is(.jotdrop-card-paper, .jotdrop-card-tape)", "transform-origin: center top"), "the paper of a card with a photo does not turn about its top edge");
 check("row 51", has(".jotdrop-card.has-cover :is(.jotdrop-card-thumbnail, .jotdrop-card-voice-banner)", "transform-origin: center -1px"), "the photo does not turn about the paper's top edge");
-check("row 51", /if \(attachment \|\| drawing \|\| audioBasename\) cardEl\.addClass\("has-cover"\);/.test(view), "a card with a photo is not marked");
+check("row 51", /if \(cardPhoto \|\| cardDrawing \|\| audioBasename\) cardEl\.addClass\("has-cover"\);/.test(view), "a card with a photo is not marked");
 
 if (errors.length) {
   console.error(`Board points check failed (${errors.length}):\n- ${errors.join("\n- ")}`);

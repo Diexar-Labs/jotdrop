@@ -478,6 +478,9 @@ const EN: Record<string, string> = {
   settings_straight_cards: "Straight cards",
   settings_straight_cards_desc:
     "No tilt, no folded corner and no tape on the cards. A pinned card keeps its pushpin.",
+  settings_card_images: "Show images on cards",
+  settings_card_images_desc:
+    "Shows the photo or drawing at the top of a card. When off, it stays in the note.",
   settings_move_checked: "Move checked items to the bottom",
   settings_move_checked_desc:
     "When you tick a task, it moves below the open tasks in its list. Unticking moves it back up. This changes the order of the lines in the note.",
@@ -1000,6 +1003,9 @@ const NL: Record<string, string> = {
   settings_straight_cards: "Rechte kaarten",
   settings_straight_cards_desc:
     "Niet scheef, zonder omgevouwen hoekje en zonder plakband. Een vastgezette kaart houdt zijn punaise.",
+  settings_card_images: "Afbeeldingen op kaarten tonen",
+  settings_card_images_desc:
+    "Toont de foto of tekening bovenaan een kaart. Staat dit uit, dan blijft de afbeelding in de notitie staan.",
   settings_move_checked: "Afgevinkte items naar onderen",
   settings_move_checked_desc:
     "Als je een taak afvinkt, gaat hij onder de open taken in zijn lijst staan. Uitvinken zet hem weer terug. Dit verandert de volgorde van de regels in de notitie.",

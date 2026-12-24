@@ -1082,6 +1082,7 @@ private fun NotesListScreen(
     val isPlayInstall = remember(context) { UpdateChecker.isPlayInstall(context) }
     var oneColumn by remember { mutableStateOf(Storage.getOneColumn(context)) }
     var straightCards by remember { mutableStateOf(Storage.getStraightCards(context)) }
+    var cardImages by remember { mutableStateOf(Storage.getCardImages(context)) }
     val openTesterLink: (String) -> Unit = { url ->
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1571,6 +1572,22 @@ private fun NotesListScreen(
                                         Storage.saveStraightCards(context, straightCards)
                                     },
                                 )
+                                // Show images on cards (joplin-plugin-jotdrop #70): off, a card has no photo or drawing on top.
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.view_card_images)) },
+                                    leadingIcon = {
+                                        if (cardImages) {
+                                            Icon(Icons.Filled.Check, contentDescription = null)
+                                        } else {
+                                            Spacer(Modifier.size(24.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        cardImages = !cardImages
+                                        Storage.saveCardImages(context, cardImages)
+                                    },
+                                )
                                 // Find duplicates (Ask JotDrop v2, part E): on this phone, without AI, also when the AI is off.
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.dup_title)) },
@@ -1820,6 +1837,7 @@ private fun NotesListScreen(
                                         manualMode = sortMode == NoteSortMode.MANUAL && folder != NoteFolder.TRASH,
                                         oneColumn = oneColumn,
                                         straightCards = straightCards,
+                                        cardImages = cardImages,
                                         onCardClick = onCardClick,
                                         onCardLongClick = onCardLongClick,
                                         onTogglePin = onTogglePin,
@@ -2308,6 +2326,7 @@ private fun NotesGrid(
     manualMode: Boolean,
     oneColumn: Boolean,
     straightCards: Boolean,
+    cardImages: Boolean,
     onCardClick: (NoteSummary) -> Unit,
     onCardLongClick: (NoteSummary) -> Unit,
     onTogglePin: (NoteSummary) -> Unit,
@@ -2532,6 +2551,7 @@ private fun NotesGrid(
                     onCardAction = { action -> onCardAction(note, action) },
                     archived = archived,
                     straight = straightCards,
+                    showImages = cardImages,
                     droppedAt = droppedAt[noteKey(note)],
                     sealedAt = sealedAt[noteKey(note)],
                 )
@@ -2568,6 +2588,7 @@ private fun NotesGrid(
                 onCardAction = { action -> onCardAction(note, action) },
                 archived = archived,
                 straight = straightCards,
+                showImages = cardImages,
                 droppedAt = droppedAt[noteKey(note)],
                 sealedAt = sealedAt[noteKey(note)],
             )
@@ -2586,6 +2607,7 @@ private fun NotesGrid(
             onUrlClick = {},
             archived = archived,
             straight = straightCards,
+            showImages = cardImages,
             isDragging = true,
             dragPreview = true,
             modifier = Modifier
@@ -3489,6 +3511,7 @@ private fun NoteCard(
     onCardAction: (CardAction) -> Unit = {},
     archived: Boolean = false,
     straight: Boolean = false,
+    showImages: Boolean = true,
     isDragging: Boolean = false,
     isDragPlaceholder: Boolean = false,
     isDropTarget: Boolean = false,
@@ -3533,7 +3556,8 @@ private fun NoteCard(
     val snippetStyle = remember(baseSnippetStyle, fg) { baseSnippetStyle.copy(color = fg) }
     val labelStyle = MaterialTheme.typography.labelSmall
 
-    val thumbnailUri = note.thumbnailUri
+    // With images off the card is drawn as one without a photo; the note itself keeps it.
+    val thumbnailUri = if (showImages) note.thumbnailUri else null
     // A playful card's paper is askew, its photo is not: the content is clipped to the askew paper then, so the photo
     // does not stick out past the paper's edge (#174). Every other card keeps the straight card shape.
     val contentShape = remember(tilt, thumbnailUri != null, straight) {
@@ -3613,7 +3637,7 @@ private fun NoteCard(
                             .aspectRatio(16f / 9f)
                             .clickable(onClick = onClick),
                     )
-                } else if (note.audioBasename != null) {
+                } else if (note.audioBasename != null && (!showImages || note.thumbnailBasename == null)) {
                     VoiceMemoBanner(
                         foreground = fg,
                         audioUri = if (dragPreview) null else note.audioUri,
