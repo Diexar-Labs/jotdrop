@@ -1480,7 +1480,8 @@ async function syncAgain() {
   await sync();
 }
 
-// One choice for all chosen notes, like the plugin and Android. A note that fails stays chosen and unchanged.
+// One choice for all chosen notes, like the plugin and Android. A note that fails stays chosen and unchanged. What
+// is chosen while this runs stays chosen too: each note leaves the choice on its own turn.
 // With `done` (the toast text for that many notes) one Undo puts them all back.
 // `moves` says which chosen notes move between the notes, the archive and the trash folder: those cards go to their new
 // place at once and the toast says "Moving…" while the cloud takes them one by one (A15, rule 6).
@@ -1498,10 +1499,11 @@ async function runBulk(action, keepSelection = false, done, moves) {
     if (count) { render(); toast(count === 1 ? 'Moving…' : `Moving ${count} notes…`, undefined, 0); shown = toastVersion; }
   }
   for (const id of ids) {
-    try { const undo = await action(files.get(id)); if (done && undo) steps.push(undo); } catch { failed.push(id); }
+    try { const undo = await action(files.get(id)); if (done && undo) steps.push(undo); if (!keepSelection) selectedIds.delete(id); } catch { failed.push(id); }
     finally { moving.delete(id); }
   }
-  if (!keepSelection) { selectedIds.clear(); for (const id of failed) selectedIds.add(id); }
+  // A card on its way is not chosen, so one that came back is chosen again here.
+  if (!keepSelection) for (const id of failed) selectedIds.add(id);
   render();
   // After a move only while its "Moving…" is still the toast, and never under an open note (Undo rules 3 and 10).
   if (shown === undefined) { if (steps.length) toast(done(steps.length), steps); }
