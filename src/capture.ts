@@ -1,224 +1,80 @@
-import { App, Modal, Notice, TFile, normalizePath } from "obsidian";
+import { App, Notice, Platform, TFile, normalizePath } from "obsidian";
 import type JotDropPlugin from "./main";
-import { InsertLinkModal, joinHeadingTitle } from "./edit";
-import {
-  colorLabel,
-  COLOR_NAMES,
-  ColorName,
-  getAllVaultTags,
-  neutralizeBodyHashtags,
-  updateMeta,
-} from "./metadata";
+import { DEFAULT_WARN } from "../cloud/shared/paper.mjs";
+import { drawingFileName } from "../cloud/shared/drawing.mjs";
+import { EditNoteModal, joinHeadingTitle } from "./edit";
+import { cleanFileName, fileKind, renderPendingChip, visibleName } from "./fileKinds";
+import { neutralizeBodyHashtags, NoteMeta, updateMeta } from "./metadata";
 import { buildLinkNote, detectAllUrls, fetchOg, OgPreview } from "./ogfetch";
-import { RepeatEditor } from "./repeat";
 import { t } from "./i18n";
-import { keepModalAboveKeyboard } from "./mobileKeyboard";
-import { enhanceListEditing, toggleChecklistOnTextArea } from "./listEditor";
 
-export class QuickCaptureModal extends Modal {
-  plugin: JotDropPlugin;
-  titleInputEl!: HTMLInputElement;
-  textArea!: HTMLTextAreaElement;
-  private chipsEl!: HTMLElement;
-  private tagInputEl: HTMLInputElement | null = null;
+/**
+ * A new note. It is the window of a note that is opened again (src/edit.ts), so everything that can be done there can be
+ * done from the start (Eric, 24 Dec 2026). Nothing is in the vault before Save: files and properties wait here, and
+ * Cancel leaves nothing behind.
+ */
+export class QuickCaptureModal extends EditNoteModal {
+  private labels: string[];
   private labelChipsEl!: HTMLElement;
   private labelInputEl: HTMLInputElement | null = null;
-  private cleanupKeyboard: (() => void) | null = null;
-  private cleanupListEditor: (() => void) | null = null;
-  private state: {
-    color: ColorName;
-    tags: string[];
-    labels: string[];
-    pinned: boolean;
-    reminder: string | null;
-    reminderRepeat: string | null;
-    reminderUntil: string | null;
-    reminderLimit: number | null;
-  } = {
-    color: "default",
-    tags: [],
-    labels: [],
-    pinned: false,
-    reminder: null,
-    reminderRepeat: null,
-    reminderUntil: null,
-    reminderLimit: null,
-  };
+  private files: File[] = [];
+  private photoUrl = "";
 
   constructor(app: App, plugin: JotDropPlugin, initialLabels: string[] = []) {
-    super(app);
-    this.plugin = plugin;
-    this.state.labels = initialLabels.filter((l) => typeof l === "string" && l.length > 0);
+    super(app, plugin, null);
+    this.labels = initialLabels.filter((l) => typeof l === "string" && l.length > 0);
   }
 
-  onOpen(): void {
-    const { contentEl, titleEl } = this;
-    titleEl.setText(t("capture_title"));
-    contentEl.addClass("jotdrop-capture");
-    this.cleanupKeyboard = keepModalAboveKeyboard(this);
-
-    this.renderControls(contentEl);
-
-    this.titleInputEl = contentEl.createEl("input", {
-      cls: "jotdrop-edit-title",
-      attr: { type: "text", placeholder: t("title_input_placeholder") },
-    });
-
-    this.textArea = contentEl.createEl("textarea", {
-      cls: "jotdrop-capture-textarea",
-      attr: { placeholder: t("capture_placeholder") },
-    });
-    this.textArea.rows = 8;
-    this.cleanupListEditor = enhanceListEditing(this.textArea);
-
-    const footer = contentEl.createDiv({ cls: "jotdrop-capture-footer" });
-    const hint = footer.createSpan({ cls: "jotdrop-capture-hint" });
-    hint.setText(t("capture_hint"));
-
-    const buttons = footer.createDiv({ cls: "jotdrop-capture-buttons" });
-    const cancel = buttons.createEl("button", { text: t("action_cancel") });
-    cancel.addEventListener("click", () => this.close());
-    const save = buttons.createEl("button", { text: t("action_save"), cls: "mod-cta" });
-    save.addEventListener("click", () => void this.save());
-
-    this.textArea.addEventListener("keydown", (evt) => {
-      if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
-        evt.preventDefault();
-        void this.save();
-      }
-    });
-
-    window.setTimeout(() => this.textArea.focus(), 50);
-  }
-
-  private renderControls(parent: HTMLElement): void {
-    let bar = parent.querySelector(".jotdrop-capture-controls");
-    if (!bar) bar = parent.createDiv({ cls: "jotdrop-capture-controls" });
-    bar.empty();
-
-    // Color
-    const colorRow = bar.createDiv({ cls: "jotdrop-edit-colorrow" });
-    colorRow.createSpan({ text: t("label_color"), cls: "jotdrop-edit-label" });
-    const swatches = colorRow.createDiv({ cls: "jotdrop-edit-swatches" });
-    for (const name of COLOR_NAMES) {
-      const sw = swatches.createDiv({
-        cls: `jotdrop-edit-swatch${name === this.state.color ? " is-active" : ""}`,
-        attr: { "aria-label": colorLabel(name), title: colorLabel(name) },
-      });
-      sw.dataset.color = name;
-      sw.addEventListener("click", () => {
-        this.state.color = name;
-        this.renderControls(parent);
-      });
-    }
-
-    // Pin + link
-    const actionRow = bar.createDiv({ cls: "jotdrop-edit-row" });
-    const pinBtn = actionRow.createEl("button", {
-      cls: `jotdrop-edit-pin${this.state.pinned ? " is-active" : ""}`,
-      text: this.state.pinned ? t("action_unpin_btn") : t("action_pin_btn"),
-    });
-    pinBtn.addEventListener("click", () => {
-      this.state.pinned = !this.state.pinned;
-      this.renderControls(parent);
-    });
-
-    const linkBtn = actionRow.createEl("button", {
-      cls: "jotdrop-edit-linkbtn",
-      text: t("action_insert_link"),
-    });
-    linkBtn.addEventListener("click", () => {
-      new InsertLinkModal(this.app, (path) => this.insertLinkAtCursor(path)).open();
-    });
-
-    const checkBtn = actionRow.createEl("button", {
-      cls: "jotdrop-edit-linkbtn",
-      text: t("action_checklist"),
-    });
-    checkBtn.addEventListener("click", () => this.toggleOrInsertChecklist());
-
-    // Reminder-input
-    const reminderRow = bar.createDiv({ cls: "jotdrop-edit-row jotdrop-reminder-row" });
-    reminderRow.createSpan({ text: t("label_reminder"), cls: "jotdrop-edit-label" });
-    const reminderInput = reminderRow.createEl("input", {
-      cls: "jotdrop-edit-reminder",
-      attr: { type: "datetime-local" },
-    });
-    if (this.state.reminder) reminderInput.value = this.state.reminder;
-    reminderInput.addEventListener("change", () => {
-      this.state.reminder = reminderInput.value.trim() || null;
-    });
-    const clearReminder = reminderRow.createEl("button", {
-      cls: "jotdrop-edit-linkbtn",
-      text: t("action_clear_reminder"),
-    });
-    clearReminder.addEventListener("click", () => {
-      reminderInput.value = "";
-      this.state.reminder = null;
-      this.state.reminderRepeat = null;
-      this.state.reminderUntil = null;
-      this.state.reminderLimit = null;
-      this.renderControls(parent);
-    });
-
-    this.renderRepeatControls(bar);
-
-    // Tags — chips and input share the same flex container so the input always
-    // follows directly after the last chip, even when chips wrap to a new line.
-    const tagRow = bar.createDiv({ cls: "jotdrop-edit-tagrow" });
-    tagRow.createSpan({ text: t("label_tags"), cls: "jotdrop-edit-label" });
-    this.chipsEl = tagRow.createDiv({ cls: "jotdrop-edit-chips" });
-    this.tagInputEl = null;
-    this.renderChips();
-
-    this.tagInputEl = this.chipsEl.createEl("input", {
-      cls: "jotdrop-edit-taginput",
-      attr: { type: "text", placeholder: t("tag_input_placeholder") },
-    });
-    const datalistId = `jotdrop-tagcompletion-capture-${Date.now()}`;
-    const datalist = tagRow.createEl("datalist", { attr: { id: datalistId } });
-    this.tagInputEl.setAttribute("list", datalistId);
-    for (const tag of getAllVaultTags(this.app)) {
-      datalist.createEl("option", { attr: { value: tag } });
-    }
-    const commit = (restoreFocus = false) => {
-      const input = this.tagInputEl;
-      if (!input) return;
-      const values = input.value
-        .split(/[\s,]+/)
-        .map((value) => value.replace(/^#/, "").trim())
-        .filter((value) => value.length > 0);
-      let added = false;
-      for (const value of values) {
-        if (!this.state.tags.includes(value)) {
-          this.state.tags.push(value);
-          added = true;
-        }
-      }
-      input.value = "";
-      if (added) this.renderChips();
-      if (restoreFocus) input.focus();
+  protected showNote(): Promise<void> {
+    this.titleEl.setText(t("capture_title"));
+    this.warnChoice = DEFAULT_WARN;
+    this.state = {
+      title: "",
+      body: "",
+      embedLines: [],
+      color: "default",
+      tags: [],
+      pinned: false,
+      reminder: null,
+      reminderRepeat: null,
+      reminderUntil: null,
+      reminderLimit: null,
+      expires: null,
     };
-    this.tagInputEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === "," || e.key === "Tab" || e.key === " ") {
-        if (this.tagInputEl?.value.trim()) {
-          e.preventDefault();
-          commit(true);
-        } else if (e.key === " ") {
-          e.preventDefault();
-        }
-      } else if (e.key === "Backspace" && this.tagInputEl?.value === "" && this.state.tags.length > 0) {
-        this.state.tags.pop();
-        this.renderChips();
-      }
-    });
-    this.tagInputEl.addEventListener("input", () => {
-      if (/[\s,]/.test(this.tagInputEl?.value ?? "")) commit(true);
-    });
-    this.tagInputEl.addEventListener("blur", () => commit());
+    this.buildLayout();
+    window.setTimeout(() => this.editor?.focus(), 50);
+    return Promise.resolve();
+  }
+
+  protected buildLayout(): void {
+    super.buildLayout();
+    if (!Platform.isMobile) this.footerEl?.createSpan({ cls: "jotdrop-capture-hint", text: t("capture_hint"), prepend: true });
+  }
+
+  /** Esc closes a new note without saving it, as the hint next to Save says. */
+  protected escapeWindow(): Promise<void> {
+    this.close();
+    return Promise.resolve();
+  }
+
+  /** The window keeps what was chosen; Save writes it. */
+  protected changeMeta(patch: Partial<NoteMeta>): Promise<boolean> {
+    if (patch.labels) {
+      this.labels = patch.labels;
+      this.renderLabelChips();
+    }
+    return Promise.resolve(true);
+  }
+
+  protected noteLabels(): string[] {
+    return this.labels;
+  }
+
+  protected renderControls(parent: HTMLElement): void {
+    super.renderControls(parent);
 
     // Labels — chips and input share the same flex container.
-    const labelRow = bar.createDiv({ cls: "jotdrop-edit-labelrow" });
+    const labelRow = parent.createDiv({ cls: "jotdrop-edit-labelrow" });
     labelRow.createSpan({ text: t("label_section"), cls: "jotdrop-edit-label" });
     this.labelChipsEl = labelRow.createDiv({ cls: "jotdrop-edit-chips" });
     this.labelInputEl = null;
@@ -231,15 +87,15 @@ export class QuickCaptureModal extends Modal {
     const labelDatalistId = `jotdrop-labelcompletion-capture-${Date.now()}`;
     const labelDatalist = labelRow.createEl("datalist", { attr: { id: labelDatalistId } });
     this.labelInputEl.setAttribute("list", labelDatalistId);
-    for (const label of this.state.labels) {
+    for (const label of this.labels) {
       labelDatalist.createEl("option", { attr: { value: label } });
     }
     const labelCommit = (restoreFocus = false) => {
       const input = this.labelInputEl;
       if (!input) return;
       const value = input.value.trim();
-      if (value && !this.state.labels.includes(value)) {
-        this.state.labels.push(value);
+      if (value && !this.labels.includes(value)) {
+        this.labels.push(value);
         this.renderLabelChips();
       }
       input.value = "";
@@ -251,88 +107,72 @@ export class QuickCaptureModal extends Modal {
           e.preventDefault();
           labelCommit(true);
         }
-      } else if (e.key === "Backspace" && this.labelInputEl?.value === "" && this.state.labels.length > 0) {
-        this.state.labels.pop();
+      } else if (e.key === "Backspace" && this.labelInputEl?.value === "" && this.labels.length > 0) {
+        this.labels.pop();
         this.renderLabelChips();
       }
     });
     this.labelInputEl.addEventListener("blur", () => labelCommit());
   }
 
-  private renderRepeatControls(parent: Element): void {
-    const wrap = parent.createDiv();
-    const editor = new RepeatEditor(
-      wrap,
-      {
-        repeat: this.state.reminderRepeat ?? "",
-        until: this.state.reminderUntil,
-        limit: this.state.reminderLimit,
-      },
-      () => {
-        const cfg = editor.getConfig();
-        this.state.reminderRepeat = cfg.repeat || null;
-        this.state.reminderUntil = cfg.until;
-        this.state.reminderLimit = cfg.limit;
-      },
-    );
-    editor.render();
-  }
-
-  private renderChips(): void {
-    if (!this.chipsEl) return;
-    this.chipsEl.empty();
-    for (const tag of this.state.tags) {
-      const chip = this.chipsEl.createSpan({ cls: "jotdrop-edit-chip" });
-      chip.createSpan({ text: `#${tag}` });
-      const x = chip.createSpan({ cls: "jotdrop-edit-chip-x", text: "×" });
-      x.addEventListener("click", () => {
-        this.state.tags = this.state.tags.filter((t) => t !== tag);
-        this.renderChips();
-      });
-    }
-    // Keep the input at the end of the chips container after re-render.
-    if (this.tagInputEl) this.chipsEl.appendChild(this.tagInputEl);
-  }
-
   private renderLabelChips(): void {
     if (!this.labelChipsEl) return;
     this.labelChipsEl.empty();
-    for (const label of this.state.labels) {
+    for (const label of this.labels) {
       const chip = this.labelChipsEl.createSpan({ cls: "jotdrop-edit-chip" });
       chip.createSpan({ text: label });
       const x = chip.createSpan({ cls: "jotdrop-edit-chip-x", text: "×" });
       x.addEventListener("click", () => {
-        this.state.labels = this.state.labels.filter((l) => l !== label);
+        this.labels = this.labels.filter((l) => l !== label);
         this.renderLabelChips();
       });
     }
     if (this.labelInputEl) this.labelChipsEl.appendChild(this.labelInputEl);
   }
 
-  private insertLinkAtCursor(linkPath: string): void {
-    const ta = this.textArea;
-    const insert = `[[${linkPath}]]`;
-    const start = ta.selectionStart ?? ta.value.length;
-    const end = ta.selectionEnd ?? ta.value.length;
-    ta.value = `${ta.value.slice(0, start)}${insert}${ta.value.slice(end)}`;
-    const caret = start + insert.length;
-    ta.selectionStart = ta.selectionEnd = caret;
-    ta.focus();
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  /** Picked, dropped or pasted files: one over the plan's maximum is refused here, before there is a note. */
+  protected addFiles(files: File[]): Promise<void> {
+    this.files.push(...this.plugin.withinFileLimit(files));
+    this.buildLayout();
+    return Promise.resolve();
   }
 
-  private toggleOrInsertChecklist(): void {
-    toggleChecklistOnTextArea(this.textArea, this.plugin.settings.moveChecked);
+  protected addDrawing(png: Uint8Array): Promise<void> {
+    return this.addFiles([new File([png.slice().buffer], drawingFileName(), { type: "image/png" })]);
   }
 
-  async save(): Promise<void> {
+  /** As in the edit window: the first photo big, and every file as a chip with a cross. */
+  protected renderAttachments(parent: HTMLElement): void {
+    URL.revokeObjectURL(this.photoUrl);
+    this.photoUrl = "";
+    if (!this.files.length) return;
+    const photo = this.files.find((file) => fileKind(file.name) === "image");
+    if (photo) {
+      this.photoUrl = URL.createObjectURL(photo);
+      const wrap = parent.createDiv({ cls: "jotdrop-edit-thumbnail jotdrop-edit-thumbnail-pending" });
+      const img = wrap.createEl("img", { attr: { src: this.photoUrl, alt: "" } });
+      img.addEventListener("error", () => wrap.remove());
+    }
+    const row = parent.createDiv({ cls: "jotdrop-edit-files" });
+    this.files.forEach((file, index) => {
+      renderPendingChip(row, file, () => {
+        this.files.splice(index, 1);
+        this.buildLayout();
+      });
+    });
+  }
+
+  /** Makes the note. False when there is nothing in it yet, or when it could not be made. */
+  protected async persist(): Promise<boolean> {
+    // A table cell that is still open goes into the text first.
+    this.editor?.flush();
     // Title is optional; an empty title means the card derives one from the
     // first words of the body (same fallback as everywhere else).
-    const titleVal = this.titleInputEl.value.trim();
-    const bodyVal = this.textArea.value.trim();
-    if (!titleVal && !bodyVal) {
+    const titleVal = this.state.title.trim();
+    const bodyVal = this.state.body.trim();
+    if (!titleVal && !bodyVal && !this.files.length) {
       new Notice(t("notice_empty"));
-      return;
+      return false;
     }
     let content = joinHeadingTitle(titleVal, bodyVal);
     let fromPreview = false;
@@ -375,6 +215,9 @@ export class QuickCaptureModal extends Modal {
       }
     }
 
+    // Only files: the note is called after the first one, as in the web app.
+    if (!content) content = `# ${visibleName(cleanFileName(this.files[0].name)).replace(/\.[^.]*$/, "")}`;
+
     try {
       // Only text from a link preview is escaped, so a page's #hashtags do not
       // pollute Obsidian's tag index. Hashtags the user typed are kept.
@@ -383,37 +226,48 @@ export class QuickCaptureModal extends Modal {
       if (
         this.state.color !== "default" ||
         this.state.tags.length > 0 ||
-        this.state.labels.length > 0 ||
+        this.labels.length > 0 ||
         this.state.pinned ||
-        this.state.reminder
+        this.state.reminder ||
+        this.state.expires
       ) {
-        await updateMeta(this.app, file, {
+        await this.afterMade(updateMeta(this.app, file, {
           color: this.state.color,
           tags: this.state.tags,
-          labels: this.state.labels,
+          labels: this.labels,
           pinned: this.state.pinned,
           reminder: this.state.reminder,
           reminderRepeat: this.state.reminder ? this.state.reminderRepeat : null,
           reminderUntil: this.state.reminder ? this.state.reminderUntil : null,
           reminderLimit: this.state.reminder ? this.state.reminderLimit : null,
-        });
+          expires: this.state.expires,
+        }));
+      }
+      if (this.files.length) {
+        await this.afterMade((async () => this.plugin.appendEmbeds(file, await this.plugin.saveAttachedFiles(file, this.files)))());
       }
       new Notice(t("notice_saved", file.basename));
       this.plugin.refreshViews();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       new Notice(t("notice_save_failed", message));
-      return;
+      return false;
     }
-    this.close();
+    return true;
+  }
+
+  /** The note exists by now, so what fails is told and the window still closes: another Save would make a second note. */
+  private async afterMade(work: Promise<unknown>): Promise<void> {
+    try {
+      await work;
+    } catch (err) {
+      new Notice(t("notice_save_failed", err instanceof Error ? err.message : String(err)));
+    }
   }
 
   onClose(): void {
-    this.cleanupListEditor?.();
-    this.cleanupListEditor = null;
-    this.cleanupKeyboard?.();
-    this.cleanupKeyboard = null;
-    this.contentEl.empty();
+    super.onClose();
+    URL.revokeObjectURL(this.photoUrl);
   }
 }
 

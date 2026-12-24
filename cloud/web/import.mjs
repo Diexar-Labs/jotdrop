@@ -478,7 +478,6 @@ var EN = {
   // Capture modal
   capture_title: "Quick note",
   title_input_placeholder: "Title (optional)",
-  capture_placeholder: "Dump your thought, idea or task here\u2026\n\nUse [[Link]] to wikilink.",
   capture_hint: "Ctrl/Cmd + Enter = save \u2022 Esc = close",
   // Empty / sections
   empty_no_notes_title: "No notes yet",

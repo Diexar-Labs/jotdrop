@@ -15,7 +15,6 @@
     "check:list-preview": "node scripts/check-list-preview.cjs",
     "check:card-toggle": "node scripts/check-card-toggle-guard.cjs",
     "check:list-editor": "node scripts/check-list-editor.cjs",
-    "check:list-editor-browser": "python scripts/check-list-editor-browser.py",
     "check:format-bar-browser": "python scripts/check-format-bar-browser.py",
     "check:long-press-browser": "python scripts/check-long-press-browser.py",
     "check:card-drag-browser": "python scripts/check-card-drag-browser.py",
