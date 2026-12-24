@@ -18,6 +18,17 @@ TABLE = "\n".join([
 NOTE = f"# Lotería de Navidad\n\n## Décimos sueltos\n\n{TABLE}\n\nTotal: 100 €"
 SMALL = "# Small table\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [ ] not a checklist card"
 CODE = "# Code table\n\n```\n| x | y |\n|---|---|\n```"
+# The end of a mixed card (joplin #70, PR #88): the note's text, the last row on its card, and the line under it.
+TEN = "\n".join(f"- [ ] open {i + 1}" for i in range(10))
+REST = "- [ ] hidden open\n- [x] hidden done"
+ENDINGS = {
+    "End text": (f"{TEN}\nLast text line\n{REST}", "Last text line…", None),
+    "End blank": (f"{TEN}\nWords before the gap\n\n\n- [ ] h1\n- [ ] h2", "Words before the gap…", None),
+    "End article": ("Long article sentence. " * 300 + f"\n{REST}", None, None),
+    "End before table": ("- [ ] one\n" + "\n".join(f"Line {i + 1}" for i in range(30)) + f"\n\n{TABLE}", None, None),
+    "End task": (f"Intro\n{TEN}\n{REST}", "open 10", "+2 more (1 checked)"),
+    "End table": (f"{TEN}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n{REST}", None, "+2 more (1 checked)"),
+}
 
 
 def check_format_cards(browser, url, token):
@@ -36,7 +47,7 @@ def check_format_cards(browser, url, token):
         page.locator("#recovery-saved").check()
         page.locator("#finish-recovery").click()
         page.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
-        for name, text in [("Loteria", NOTE), ("Small", SMALL), ("Code", CODE)]:
+        for name, text in [("Loteria", NOTE), ("Small", SMALL), ("Code", CODE), *((name, f"# {name}\n\n{body}") for name, (body, _, _) in ENDINGS.items())]:
             page.locator("#new-note").click()
             page.locator("#note-path").fill(f"notes/2026-11-16 1200{len(name):02d} {name}.md")
             page.locator("#note-content").fill(text)
@@ -72,6 +83,15 @@ def check_format_cards(browser, url, token):
         assert small.locator(".compact-card-preview").get_attribute("data-mode") == "mixed"
         assert small.get_by_role("checkbox", name="not a checklist card", exact=True).count() == 1, small.inner_text()
         assert "☐" not in small.inner_text(), small.inner_text()
+        # A mixed card that leaves rows out: "…" behind a last line of text and no count, the count under a last task or table.
+        for name, (_, last, sign) in ENDINGS.items():
+            ending = page.locator(".note-card").filter(has=page.get_by_role("heading", name=name, exact=True))
+            rows = ending.locator(".compact-card-preview > *").all_text_contents()
+            line = ending.locator(".compact-preview-controls")
+            assert ending.locator(".compact-card-preview").get_attribute("data-mode") == "mixed", name
+            assert (line.text_content() if line.is_visible() else None) == sign, (name, line.text_content())
+            assert last is None or rows[-1].strip() == last, (name, rows)
+            assert rows[-1].endswith("…") == (sign is None) and not any(row.endswith("…") for row in rows[:-1]), (name, rows)
         code = page.locator(".note-card").filter(has_text="Code table").first
         assert code.locator(".jd-card-table").count() == 0
 
@@ -110,10 +130,10 @@ def check_format_cards(browser, url, token):
         assert frame["first"] == "sticky", frame
         stranger.close()
         assert not errors, errors
-        return {"card_table_3x3": True, "more_in_words": True, "never_checklist": True, "mixed_with_table": True, "code_stays_code": True, "whole_or_gone": True, "shared_page_full_table": True, "page_no_sideways_scroll": True}
+        return {"card_table_3x3": True, "more_in_words": True, "never_checklist": True, "mixed_with_table": True, "mixed_ending": True, "code_stays_code": True, "whole_or_gone": True, "shared_page_full_table": True, "page_no_sideways_scroll": True}
     finally:
         context.close()
 
 
 if __name__ == "__main__":
-    main(check_format_cards)
+    main(check_format_cards, history_limit=100)

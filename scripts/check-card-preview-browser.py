@@ -113,11 +113,11 @@ with sync_playwright() as p:
         assert state(page.locator('[data-name="tagged"]'))["mode"] == "checklist"
         page.evaluate("body=>showPreview('article',body)", "# Title\n" + "Article sentence. " * 300 + "\n- [ ] A\n- [ ] B\n- [x] C")
         card = page.locator('[data-name="article"]')
-        # mrjo118's case: the text keeps the text card's room and the card counts the tasks behind it; a mixed card
-        # counts its hidden ticked tasks the same way (review point 1 of PR #43).
+        # mrjo118's case: the text keeps the text card's room. The card ends on text, so "…" stands behind it and the
+        # tasks it leaves out are not counted under it (joplin #70, PR #88).
         assert state(card) == {"mode": "mixed", "visible-tasks": "0", "hidden-tasks": "2", "checked-tasks": "1"}, state(card)
         assert card.locator("button[data-checklist-index]").count() == 0
-        assert sign(card) == "+3 more (1 checked)" and no_buttons(card), sign(card)
+        assert sign(card) is None and no_buttons(card), sign(card)
         assert card.locator(".jotdrop-card-preview").evaluate("el=>el.getBoundingClientRect().height") <= 200.5
         # In view first: an off-screen card skips its rendering (content-visibility) and has no inner text.
         card.scroll_into_view_if_needed()
@@ -147,6 +147,31 @@ with sync_playwright() as p:
         aftertasks = page.locator('[data-name="aftertasks"]')
         assert state(aftertasks) == {"mode": "mixed", "visible-tasks": "2", "hidden-tasks": "0", "checked-tasks": "0"}, state(aftertasks)
         assert aftertasks.locator(".jd-card-table").count() == 0 and sign(aftertasks) == "…" and no_buttons(aftertasks), sign(aftertasks)
+        # The end of a mixed card (joplin #70, PR #88 by mrjo118): "…" behind a last line of text and no count, the count
+        # under a last task or table. Empty lines at the end go first. The number of tasks left out stays on the card.
+        def tasks(count, mark=" ", name="open"):
+            return "\n".join(f"- [{mark}] {name} {i + 1}" for i in range(count))
+
+        small = "| Key | Value |\n|---|---|\n| k | v |"
+        rest = "\n- [ ] hidden open\n- [x] hidden done"
+        for name, body, last, expected, hidden, checked in [
+            ("end-text", tasks(10) + "\nLast text line" + rest, "Last text line…", None, "1", "1"),
+            ("end-bullet", tasks(10) + "\n- Last bullet" + rest, "• Last bullet…", None, "1", "1"),
+            ("end-arabic", tasks(10) + "\nآخر سطر" + rest, "آخر سطر…", None, "1", "1"),
+            ("end-blank", tasks(10) + "\nWords before the gap\n\n\n- [ ] h1\n- [ ] h2", "Words before the gap…", None, "2", "0"),
+            ("end-text-table", tasks(3) + "\n" + "\n".join(f"Line {i + 1}" for i in range(6)) + "\n\n" + table, "Line 6…", None, "0", "0"),
+            ("end-task", "Intro\n" + tasks(12), "☐ open 10", "+2 more", "2", "0"),
+            ("end-task-blank", "Intro\n" + tasks(10) + "\n\n- [ ] h1", "☐ open 10", "+1 more", "1", "0"),
+            ("end-task-checked", "Intro\n" + tasks(10) + "\n" + tasks(3, "x", "done"), "☐ open 10", "+3 checked items", "0", "3"),
+            ("end-task-both", "Intro\n" + tasks(12) + "\n" + tasks(2, "x", "done"), "☐ open 10", "+4 more (2 checked)", "2", "2"),
+            ("end-table", tasks(10) + "\n" + small + rest, "KeyValuekv", "+2 more (1 checked)", "1", "1"),
+            ("end-all", tasks(3) + "\nLast text line", "Last text line", None, "0", "0"),
+        ]:
+            page.evaluate("([name,body])=>showPreview(name,body)", [name, "# Title\n" + body])
+            ending = page.locator(f'[data-name="{name}"]')
+            assert state(ending)["mode"] == "mixed" and (state(ending)["hidden-tasks"], state(ending)["checked-tasks"]) == (hidden, checked), (name, state(ending))
+            assert card_rows(ending)[-1].strip() == last and sign(ending) == expected and no_buttons(ending), (name, card_rows(ending), sign(ending))
+        assert page.locator('[data-name="end-arabic"] .jotdrop-card-preview > *').last.get_attribute("dir") == "rtl"
         # Arabic per line (design rtl-per-regel, part 7, fase 3): every row reads from its own side, its box and the pen's
         # stroke with it. A Latin card in a left-to-right app stays exactly as it was (checklist point 12): no dir at all.
         for name in ["levels", "mixed", "heads", "table54", "fits", "article"]:
@@ -227,6 +252,6 @@ with sync_playwright() as p:
                 assert all(bottom <= 1 for bottom in sizes["rows"]), sizes
             if width == 390:
                 page.screenshot(path=str(shots / "obsidian-mobile.png"), full_page=True)
-        print("Obsidian synthetic DOM (Keep model, lower cards #41/#54): 1/5/10/11/12/100, no buttons, count line, open and checked, original indices, mixed with boxes and checked count, levels, open sub-task, tag line, article, short last line, table first and late, text after tasks, Arabic per line (box, sub-task, pen, table, plain runs, title side, right-to-left app; Latin without dir), fixed sizes in a low window, small viewport and 200% text PASS")
+        print("Obsidian synthetic DOM (Keep model, lower cards #41/#54): 1/5/10/11/12/100, no buttons, count line, open and checked, original indices, mixed with boxes and checked count, levels, open sub-task, tag line, article, short last line, table first and late, text after tasks, the end of a mixed card (text, bullet, Arabic, blank, table, task), Arabic per line (box, sub-task, pen, table, plain runs, title side, right-to-left app; Latin without dir), fixed sizes in a low window, small viewport and 200% text PASS")
     finally:
         browser.close()

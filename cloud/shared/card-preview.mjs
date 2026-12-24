@@ -9,7 +9,8 @@
 // Lower cards (plan lagere kaarten, joplin #41 and #54, Eric 11 Dec 2026): tapping the card opens the note, so a card
 // has no button. Its sizes are fixed, the same in a low window as in a tall one. The first block of a note is always
 // on it. When there is more, the card shows exactly one sign: "…" behind its last line of text, or one small line
-// under it with the count of the tasks it does not show, or only "…" there.
+// under it with the count of the tasks it does not show, or only "…" there. A mixed card that ends on text always gets
+// the first, so a count only stands under a task or a table (joplin #70, PR #88 by mrjo118).
 export const MAX_CARD_TASKS = 10;
 const TEXT_HEIGHT = 200;
 const CARD_HEIGHT = 480;
@@ -145,8 +146,8 @@ export function cardPreview(host, rows, options) {
     if (nodes.length) height = Math.max(height, bottomOf(nodes[0]));
     // A checklist card counts all it leaves out; a text or mixed card also hides the rows after its last one.
     const rest = mode !== 'checklist' && shown.length < rows.length;
-    let dots = false;
-    if (!more && !checked && (cut || rest || options.truncated)) {
+    let dots = false, inlineDots = false;
+    if (more || checked || cut || rest || options.truncated) {
       // An empty line says nothing: the card does not end on one when more follows.
       while (nodes.length > 1 && !options.isTask(shown.at(-1)) && !options.atomic?.(shown.at(-1)) && !nodes.at(-1).textContent.trim()) {
         nodes.pop().remove();
@@ -156,11 +157,14 @@ export function cardPreview(host, rows, options) {
       const blank = (row) => !options.isTask(row) && !options.atomic?.(row) && !options.render(row, mode === 'text').textContent.trim();
       const next = cut ? undefined : rows.slice(shown.length).find((row) => !blank(row));
       const row = shown.at(-1);
-      if (!(next !== undefined && options.atomic?.(next)) && row !== undefined && !options.isTask(row) && !options.atomic?.(row)) {
+      const textRow = row !== undefined && !options.isTask(row) && !options.atomic?.(row);
+      const inline = textRow && (mode === 'mixed' || (!more && !checked && !(next !== undefined && options.atomic?.(next))));
+      if (inline) {
         endWithEllipsis(nodes.at(-1), () => fits(nodes.at(-1), height));
-      } else dots = true;
+        inlineDots = true;
+      } else if (!more && !checked) dots = true;
     }
-    return { mode, nodes, height, tasks, more, checked, wait, dots };
+    return { mode, nodes, height, tasks, more, checked, wait, dots, inlineDots };
   };
   const fit = () => {
     if (disposed || !host.isConnected || !host.clientWidth) return;
@@ -178,7 +182,7 @@ export function cardPreview(host, rows, options) {
     host.dataset.hiddenTasks = String(result.more);
     host.dataset.checkedTasks = String(result.checked);
     // One small line, part of the card: a tap on it opens the note like a tap anywhere else on the card.
-    const sign = result.more || result.checked ? options.countLabel(result.more, result.checked) : result.dots ? '…' : '';
+    const sign = result.inlineDots ? '' : result.more || result.checked ? options.countLabel(result.more, result.checked) : result.dots ? '…' : '';
     const line = doc.createElement('span');
     line.textContent = sign;
     controls.replaceChildren(...(sign ? [line] : []));

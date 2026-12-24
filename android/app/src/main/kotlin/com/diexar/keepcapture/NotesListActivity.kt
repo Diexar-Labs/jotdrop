@@ -3263,7 +3263,8 @@ private fun CardTable(table: FormatCore.Table, style: TextStyle, foreground: Col
 /**
  * A tap on the card opens the note, so a card has no button (plan lagere kaarten, R1). The first block of a note is
  * always on it (R3). When there is more, it shows exactly one sign (R4): "…" behind its last line of text, or one
- * small line under it with the count of the tasks it does not show, or only "…" there.
+ * small line under it with the count of the tasks it does not show, or only "…" there. A mixed card that ends on text
+ * always gets the first, so a count only stands under a task or a table (joplin #70, PR #88 by mrjo118).
  */
 @Composable
 private fun CompactNotePreview(
@@ -3328,18 +3329,21 @@ private fun CompactNotePreview(
             return (1 + minOf(CARD_TABLE_ROWS, table.rows.size)) * tableRowPx + (if (more) oneLine + with(density) { 2.dp.roundToPx() } else 0)
         }
         /**
-         * A text or mixed card that leaves rows out and counts no tasks gets exactly one sign (R4): "…" behind its last
-         * text, or a line with only "…" when that row is a task or a table, or when what is left out is a table.
+         * A text or mixed card that leaves rows out gets exactly one sign (R4): "…" behind its last text, or a line under
+         * a last task or table with the count of the tasks left out, or with only "…" when there are none. On a text card
+         * a table that is left out gets that line too; a mixed card that ends on text always has its "…" behind it.
          */
         fun ending(visible: MutableList<PreviewLayoutRow>, tasks: Int, more: Int, checked: Int, cut: Boolean): PreviewLayout {
-            if (more > 0 || checked > 0 || !(cut || visible.size < rows.size)) return PreviewLayout(visible, tasks, more, checked, false)
+            val counted = more > 0 || checked > 0
+            if (!counted && !cut && visible.size >= rows.size) return PreviewLayout(visible, tasks, 0, 0, false)
             fun blank(index: Int) = rows[index].checklistIndex == null && tables[index] == null && rows[index].text.isBlank()
             // An empty line says nothing: the card does not end on one when more follows.
             while (visible.size > 1 && blank(visible.lastIndex)) visible.removeAt(visible.lastIndex)
             val next = if (cut) null else (visible.size until rows.size).firstOrNull { !blank(it) }
             val last = visible.lastOrNull()
-            if (last == null || last.table != null || last.source.checklistIndex != null || (next != null && tables[next] != null)) {
-                return PreviewLayout(visible, tasks, 0, 0, true)
+            if (last == null || last.table != null || last.source.checklistIndex != null ||
+                (mode != PreviewMode.MIXED && next != null && tables[next] != null)) {
+                return PreviewLayout(visible, tasks, more, checked, !counted)
             }
             // A row that is cut off already ends in "…"; a whole one gets it behind its text, also when it is short.
             val kept = last.text.text.trimEnd()
