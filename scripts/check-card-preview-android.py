@@ -55,6 +55,15 @@ FIXTURES = {
     'compact-short.md': '\n'.join(f'Short {i}' for i in range(1, 31)),
     # A mixed card counts the ticked tasks it leaves out too (review point 1 of #43).
     'compact-mixhide.md': 'Intro\n' + '\n'.join(f'- [ ] mh {i}' for i in range(1, 12)) + '\n- [x] mh 12\n- [x] mh 13',
+    # The end of a mixed card (joplin #70, PR #88): on text "…" behind it, on a task or a table the count under it.
+    'compact-endtext.md': '\n'.join(f'- [ ] et {i}' for i in range(1, 11)) + '\nLast text line\n- [ ] et 11\n- [x] et 12',
+    # A line with only a link shows as a chip and leaves an empty row on the card: the card does not end on that.
+    'compact-endgap.md': '\n'.join(f'- [ ] eg {i}' for i in range(1, 11))
+                         + '\nWords before the gap\nhttps://example.invalid/gap\n- [ ] eg 11\n- [ ] eg 12',
+    'compact-endlater.md': '- [ ] el 1\n- [ ] el 2\n' + '\n'.join(f'Line {i}' for i in range(1, 9))
+                           + '\n\n| Key | Value |\n|---|---|\n' + '\n'.join(f'| k{i} | v{i} |' for i in range(1, 6)),
+    'compact-endtable.md': '\n'.join(f'- [ ] eb {i}' for i in range(1, 11))
+                           + '\n\n| Key | Value |\n|---|---|\n| k1 | v1 |\n\n- [ ] eb 11\n- [x] eb 12',
     # One long paragraph: the list keeps 280 characters of it, and the card must show that there is more.
     'compact-long.md': ' '.join(f'Long sentence {i} goes on.' for i in range(1, 31)),
     # The same card in the left and the right column is as high in both (#176).
@@ -296,11 +305,11 @@ assert checked(ui, head)[0] == 'true' and '+1 checked item' in texts(ui), texts(
 ui = search('compact-tagged')
 assert [node.get('content-desc') for node in tasks_in(ui, r'milk|bread')] == ['milk', 'bread'], texts(ui)
 
-# mrjo118's note (Joplin forum 51337): a lot of text, then 3 tasks. The text fills the text card's room, the card is
-# no higher than before and says how many tasks are behind it, the ticked one as well.
+# mrjo118's note (Joplin forum 51337): a lot of text, then 3 tasks. The text fills the text card's room and ends in "…"
+# (drawn by the text itself, so only on the screenshot); the tasks behind it are not counted (joplin #70, PR #88).
 ui = search('compact-article')
 assert not tasks_in(ui, r'[ABC]'), tasks_in(ui, r'[ABC]')
-assert '+3 more (1 checked)' in texts(ui), texts(ui)
+assert not any(t.startswith('+') for t in card_texts(ui)) and '…' not in texts(ui), texts(ui)
 no_button(ui)
 shots = Path(tempfile.gettempdir()) / 'kilo/compact-card-checks'
 shots.mkdir(parents=True, exist_ok=True)
@@ -310,6 +319,22 @@ shots.mkdir(parents=True, exist_ok=True)
 ui = search('compact-mixhide')
 assert len(tasks_in(ui, r'mh \d+')) == 10, texts(ui)
 assert '+3 more (2 checked)' in texts(ui), texts(ui)
+no_button(ui)
+
+# The end of a mixed card: a last line of text gets "…" and no count, also with an empty row or a table after it.
+for name, pattern, count, last in [('endtext', r'et \d+', 10, 'Last text line…'), ('endgap', r'eg \d+', 10, 'Words before the gap…'),
+                                   ('endlater', r'el \d+', 2, r'Line \d…')]:
+    ui = search(f'compact-{name}')
+    assert len(tasks_in(ui, pattern)) == count, (name, texts(ui))
+    dotted = [t for t in card_texts(ui) if t.endswith('…')]
+    assert len(dotted) == 1 and re.fullmatch(last, dotted[0]), (name, texts(ui))
+    assert not any(re.match(r'\+\d', t) for t in card_texts(ui)), (name, texts(ui))
+    no_button(ui)
+    (shots / f'android-{name}.png').write_bytes(run('exec-out', 'screencap', '-p'))
+# A table as the last row: the count stays under it.
+ui = search('compact-endtable')
+assert len(tasks_in(ui, r'eb \d+')) == 10 and any('k1' in t for t in texts(ui)), texts(ui)
+assert '+2 more (1 checked)' in texts(ui) and not any(t.endswith('…') for t in card_texts(ui)), texts(ui)
 no_button(ui)
 
 # Many short lines: the last one on the card ends in "…", no line of its own.
@@ -365,5 +390,5 @@ for _ in range(3):
     time.sleep(1)
 assert 'NotesListActivity' in focus(), focus()
 print('Android isolated R8 UI: 10 open tasks, real source tick then counted, checked folded, mixed card ticks both ways, '
-      'ggggh, levels, heading task, tag line, article, mixed count, short lines, later table, long text, #54 standing '
+      'ggggh, levels, heading task, tag line, article, mixed count, the end of a mixed card, short lines, later table, long text, #54 standing '
       'and lying, twins as high, count line opens PASS')

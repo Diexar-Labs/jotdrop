@@ -192,11 +192,11 @@ def check_compact_cards(browser, url, token):
         page.wait_for_timeout(500)
         assert page.evaluate("window.strikes.length") == 0, page.evaluate("window.strikes")
         # mrjo118's case (Joplin forum 51337): much text, then 3 tasks. The text keeps the text card's room, so the card
-        # stays as high as a text card and counts the tasks behind it, a ticked one as well (review point 1 of #43).
+        # stays as high as a text card. It ends on text: "…" behind it, and no count of the tasks (joplin #70, PR #88).
         article = create("article", ("Long article sentence. " * 300) + "\n- [ ] A\n- [x] B\n- [ ] C")
         assert state(article) == {"mode": "mixed", "visible-tasks": "0", "hidden-tasks": "2", "checked-tasks": "1"}, state(article)
         assert article.locator('input[type="checkbox"]').count() == 0
-        assert sign(article) == "+3 more (1 checked)" and no_buttons(article), sign(article)
+        assert sign(article) is None and no_buttons(article), sign(article)
         # The pencil "Open note" stays in the card's row of actions: the way to open it from the keyboard.
         assert article.get_by_role("button", name="Open note", exact=True).is_visible()
         assert article.locator(".compact-card-preview").evaluate("el => el.getBoundingClientRect().height") <= 200.5
