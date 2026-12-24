@@ -382,6 +382,53 @@ class LabelPickerModal extends Modal {
   }
 }
 
+/** Every label with the words Rename and Delete beside it, as "Edit labels" in the web app. The view does the work. */
+class EditLabelsModal extends Modal {
+  private listEl!: HTMLElement;
+  private statusEl!: HTMLElement;
+
+  constructor(app: App, private labels: () => LabelInfo[], private rename: (name: string) => void, private remove: (name: string) => void) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText(t("label_edit_title"));
+    this.contentEl.createEl("p", { text: t("label_edit_hint") });
+    this.listEl = this.contentEl.createDiv({ cls: "jotdrop-labelpicker-list" });
+    this.statusEl = this.contentEl.createDiv({ attr: { role: "status" } });
+    this.render();
+  }
+
+  /** The labels as they are now. */
+  render(): void {
+    this.statusEl.empty();
+    this.listEl.empty();
+    const labels = this.labels();
+    if (!labels.length) this.listEl.createDiv({ text: t("label_empty") });
+    for (const { name, count } of labels) {
+      const row = this.listEl.createDiv({ cls: "jotdrop-labeledit-row" });
+      row.createSpan({ cls: "jotdrop-labeledit-name", text: `${name}  (${count})` });
+      const button = (text: string, label: string, run: (name: string) => void): HTMLElement => {
+        const el = row.createEl("button", { text, attr: { type: "button", "aria-label": `${label}: ${name}` } });
+        el.addEventListener("click", () => run(name));
+        return el;
+      };
+      button(t("label_edit_rename"), t("label_rename"), this.rename);
+      button(t("label_edit_delete"), t("label_delete"), this.remove).addClass("mod-warning");
+    }
+  }
+
+  /** Every note with the label is written, which takes a while with many notes. */
+  busy(): void {
+    this.statusEl.setText(t("label_edit_busy"));
+    this.listEl.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
 export class JotDropView extends ItemView {
   plugin: JotDropPlugin;
   private gridEl!: HTMLElement;
@@ -413,6 +460,7 @@ export class JotDropView extends ItemView {
   private selectedTags = new Set<string>();
   private selectedLabels = new Set<string>();
   private allLabels: { name: string; count: number }[] = [];
+  private labelEditor: EditLabelsModal | null = null;
   private selectionMode = false;
   private selectedPaths = new Set<string>();
   private lastCards: CardData[] = [];
@@ -2052,6 +2100,17 @@ export class JotDropView extends ItemView {
     }
     for (const d of discovered) merged.push(d);
     this.allLabels = merged.sort((a, b) => a.name.localeCompare(b.name));
+    this.labelEditor?.render();
+  }
+
+  private openLabelEditor(): void {
+    this.labelEditor = new EditLabelsModal(
+      this.app,
+      () => this.allLabels,
+      (name) => void this.promptRenameLabel(name),
+      (name) => void this.promptDeleteLabel(name),
+    );
+    this.labelEditor.open();
   }
 
   private showLabelMenu(event: MouseEvent): void {
@@ -2098,6 +2157,14 @@ export class JotDropView extends ItemView {
         );
         menu.addSeparator();
       }
+      if (this.allLabels.length > 0) {
+        menu.addItem((i) =>
+          i
+            .setTitle(t("label_edit"))
+            .setIcon("pencil")
+            .onClick(() => this.openLabelEditor()),
+        );
+      }
       menu.addItem((i) =>
         i
           .setTitle(t("label_create"))
@@ -2118,13 +2185,14 @@ export class JotDropView extends ItemView {
   }
 
   private async promptRenameLabel(oldName: string): Promise<void> {
-    const input = await this.prompt(t("label_confirm_rename"), t("label_placeholder"));
-    if (!input) return;
+    const input = await this.prompt(t("label_confirm_rename"), t("label_placeholder"), oldName);
+    if (!input || input.trim() === oldName) return;
     if (this.allLabels.some((label) => label.name.toLowerCase() === input.trim().toLowerCase()
       && label.name.toLowerCase() !== oldName.toLowerCase())) {
       new Notice(t("notice_target_exists"));
       return;
     }
+    this.labelEditor?.busy();
     const result = await managerRenameLabel(
       this.plugin.app,
       oldName,
@@ -2134,10 +2202,13 @@ export class JotDropView extends ItemView {
     );
     if (!result.success) {
       new Notice(result.error ?? t("notice_error", "Could not rename label"));
+      await this.refreshLabels();
       return;
     }
-    this.deleteLabelSelected(oldName);
-    this.selectedLabels.add(input.trim());
+    if (this.hasLabelSelected(oldName)) {
+      this.deleteLabelSelected(oldName);
+      this.selectedLabels.add(input.trim());
+    }
     // Every note was changed: the list follows, on all your devices (R5).
     await this.plugin.labels.change([{ op: "rename", name: oldName, to: input.trim() }]);
     await this.refreshLabels();
@@ -2159,6 +2230,7 @@ export class JotDropView extends ItemView {
   }
 
   private async doDeleteLabel(name: string): Promise<void> {
+    this.labelEditor?.busy();
     const result = await managerDeleteLabel(
       this.plugin.app,
       name,
@@ -2167,6 +2239,7 @@ export class JotDropView extends ItemView {
     );
     if (!result.success) {
       new Notice(result.error ?? t("notice_error", "Could not delete label"));
+      await this.refreshLabels();
       return;
     }
     this.deleteLabelSelected(name);
@@ -2199,7 +2272,7 @@ export class JotDropView extends ItemView {
     void this.render();
   }
 
-  private async prompt(label: string, placeholder: string): Promise<string | null> {
+  private async prompt(label: string, placeholder: string, value = ""): Promise<string | null> {
     return new Promise((resolve) => {
       const modal = new Modal(this.app);
       let resolved = false;
@@ -2213,6 +2286,7 @@ export class JotDropView extends ItemView {
         cls: "jotdrop-edit-taginput",
         attr: { type: "text", placeholder },
       });
+      input.value = value;
       modal.onClose = () => { if (!resolved) done(null); };
       const footer = modal.contentEl.createDiv({ cls: "jotdrop-edit-footer" });
       const cancel = footer.createEl("button", { text: t("action_cancel") });
@@ -2224,7 +2298,7 @@ export class JotDropView extends ItemView {
       });
       modal.scope.register([], "Escape", () => { done(null); modal.close(); return false; });
       modal.open();
-      input.focus();
+      input.select();
     });
   }
 

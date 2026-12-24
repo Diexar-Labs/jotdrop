@@ -3,6 +3,8 @@
 .jotdrop-labelpicker-search { width: 100%; box-sizing: border-box; }
 .jotdrop-labelpicker-list { max-height: 45vh; overflow-y: auto; margin: 12px 0; }
 .jotdrop-labelpicker-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; cursor: pointer; }
+.jotdrop-labeledit-row { display: flex; align-items: center; gap: 8px; padding: 6px 4px; }
+.jotdrop-labeledit-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .jotdrop-labelpicker-new { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
 .jotdrop-labelpicker-new input { flex: 1; min-width: 0; }
 .jotdrop-labelpicker-footer { display: flex; justify-content: flex-end; gap: 8px; }

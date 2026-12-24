@@ -373,6 +373,14 @@ const mockObsidianPath = path.join(__dirname, "mock-obsidian.cjs");
     await offline.keep(["Kept"]);
   }
 
+  // Renaming and deleting must be found without choosing a label as a filter first (Eric, 24 Dec 2026).
+  {
+    const view = fs.readFileSync(path.join(ROOT, "src/view.ts"), "utf8").replace(/\r\n/g, "\n");
+    const menu = view.slice(view.indexOf("private showLabelMenu("), view.indexOf("private async promptRenameLabel("));
+    if (!/\n      if \(this\.allLabels\.length > 0\) \{\n        menu\.addItem\(\(i\) =>\n          i\n            \.setTitle\(t\("label_edit"\)\)/.test(menu)) throw new Error("The label menu must offer Edit labels whenever there are labels");
+    if (!/if \(this\.hasLabelSelected\(oldName\)\) \{/.test(view)) throw new Error("A rename must not choose a label that was not chosen");
+  }
+
   console.log("Plugin label checks passed");
 })().catch((error) => {
   console.error(error);
