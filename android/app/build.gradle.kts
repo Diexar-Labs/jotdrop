@@ -15,8 +15,8 @@ android {
         applicationId = "com.diexar.keepcapture"
         minSdk = 26
         targetSdk = 36
-        versionCode = 156
-        versionName = "0.28.102"
+        versionCode = 157
+        versionName = "0.28.103"
     }
 
     // Stabiele debug-keystore in de repo. AGP's default genereert per CI-runner
