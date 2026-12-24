@@ -23,8 +23,8 @@ assert "isTableTool: (element) => this.formatBar?.owns(element) ?? false," in ed
 # Obsidian hears Escape before the editor: while the editor has work for it (an item on its way, an open table cell),
 # the window's Escape leaves the key to the editor instead of saving and closing.
 escape = re.search(r'scope\.register\(\[\], "Escape", \(\) => \{(.*?)\}\);', edit, re.S)
-assert escape and re.search(r"if \(this\.editor\?\.usesEscape\(\)\) return true;\s*void this\.saveAndClose\(\);\s*return false;", escape.group(1)), \
-    "The window's Escape must ask the editor (usesEscape) before it saves and closes"
+assert escape and re.search(r"if \(this\.editor\?\.usesEscape\(\)\) return true;\s*void this\.escapeWindow\(\);\s*return false;", escape.group(1)), \
+    "The window's Escape must ask the editor (usesEscape) before it closes"
 
 # Same buttons in the same order as the web app (design opmaak-editor, part 5.3 and 10b): Undo and Redo first in both
 # bars, then the text bar's buttons, or the table bar's; and the same emoji.

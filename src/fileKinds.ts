@@ -122,6 +122,18 @@ async function attachmentSize(plugin: JotDropPlugin, note: TFile, name: string):
   return null;
 }
 
+/** A file that goes into a new note when it is saved: the same chip, but with nothing to open yet. */
+export function renderPendingChip(parent: HTMLElement, file: File, remove: () => void): void {
+  const shown = visibleName(file.name);
+  const chip = parent.createDiv({ cls: "jotdrop-file-chip" });
+  const label = chip.createSpan({ cls: "jotdrop-file-chip-open jotdrop-file-chip-pending", attr: { title: shown } });
+  setIcon(label.createSpan({ cls: "jotdrop-file-chip-icon" }), FILE_KIND_ICON[fileKind(file.name)]);
+  label.createSpan({ cls: "jotdrop-file-chip-name", text: shown });
+  label.createSpan({ cls: "jotdrop-file-chip-size", text: formatFileSize(file.size) });
+  const cross = chip.createEl("button", { cls: "jotdrop-file-chip-remove", text: "×", attr: { "aria-label": t("attach_remove", shown), title: t("attach_remove", shown) } });
+  cross.addEventListener("click", remove);
+}
+
 /**
  * One attached file as a chip: kind icon, name and size, like the website. A click opens it (or calls [open]);
  * with [remove] a cross takes it off the note. Not a file (a note, a drawing) shows its name without a size.

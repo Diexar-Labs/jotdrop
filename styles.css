@@ -1222,9 +1222,14 @@
   content: "· ";
 }
 
-.jotdrop-edit-files .jotdrop-file-chip button {
+.jotdrop-edit-files .jotdrop-file-chip button,
+.jotdrop-file-chip-pending {
   padding: 4px 10px;
   font-size: 0.85em;
+}
+
+.jotdrop-file-chip-pending {
+  min-width: 0;
 }
 
 .jotdrop-edit-files .jotdrop-file-chip-remove {
@@ -1438,9 +1443,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Quick capture modal */
+/* Edit window, also of a new note */
 
-.jotdrop-capture-controls,
 .jotdrop-edit-controls {
   display: flex;
   flex-direction: column;
@@ -1463,7 +1467,8 @@
   flex-wrap: wrap;
 }
 
-.jotdrop-edit-tagrow {
+.jotdrop-edit-tagrow,
+.jotdrop-edit-labelrow {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1531,7 +1536,8 @@
   font-size: 0.9em;
 }
 
-.jotdrop-edit-pin.is-active {
+.jotdrop-edit-pin.is-active,
+.jotdrop-edit-pin.is-active:hover {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   border-color: var(--interactive-accent);
@@ -1599,6 +1605,11 @@
   height: auto;
   max-height: 260px;
   object-fit: contain;
+}
+
+/* A photo of a note that is not saved yet: nothing to open. */
+.jotdrop-edit-thumbnail-pending {
+  cursor: default;
 }
 
 .jotdrop-edit-thumbnail:hover {
@@ -1920,103 +1931,15 @@
   --jd-editor-max: none;
 }
 
-.jotdrop-capture-textarea {
-  width: 100%;
-  min-height: 160px;
-  resize: vertical;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-normal);
-  font-family: inherit;
-  font-size: 0.95em;
-  line-height: 1.5;
-}
-
-/* A tab in a list is one level (design kaarten-en-lijsten, part 7): 4 columns, in the text and its bullet layer. */
-.jotdrop-capture-textarea,
-.jotdrop-list-editor-preview {
-  tab-size: 4;
-}
-
-.jotdrop-capture-textarea:focus,
 .jotdrop-edit-taginput:focus {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 1px;
 }
 
-.jotdrop-list-editor {
-  position: relative;
-  flex-shrink: 0;
-  background: var(--background-primary);
-  border-radius: 8px;
-}
-
-.jotdrop-list-editor textarea {
-  position: relative;
-  display: block;
-  margin: 0;
-  background: transparent;
-  color: transparent;
-  caret-color: var(--text-normal);
-}
-
-.jotdrop-list-editor textarea::selection {
-  color: var(--text-normal);
-  background: var(--text-selection);
-}
-
-.jotdrop-list-editor-preview {
-  position: absolute;
-  inset: 1px auto auto 1px;
-  box-sizing: border-box;
-  overflow: hidden;
-  pointer-events: none;
-  padding: 10px 12px;
-  color: var(--text-normal);
-  font-family: inherit;
-  font-size: 0.95em;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-}
-
-.jotdrop-list-bullet {
-  position: relative;
-  color: transparent;
-}
-
-.jotdrop-list-bullet::after {
-  content: "\2022";
-  position: absolute;
-  inset: 0;
-  color: var(--text-normal);
-  text-align: center;
-}
-
-@media (forced-colors: active) {
-  .jotdrop-list-editor-preview { display: none; }
-  .jotdrop-list-editor textarea {
-    color: CanvasText;
-    caret-color: CanvasText;
-  }
-}
-
-.jotdrop-capture-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.jotdrop-capture-buttons {
-  display: flex;
-  gap: 8px;
-}
-
+/* A new note on a computer: what the keys do, in front of Cancel and Save. */
 .jotdrop-capture-hint {
+  align-self: center;
+  margin-inline-end: auto;
   font-size: 0.8em;
   color: var(--text-muted);
 }

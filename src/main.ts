@@ -371,16 +371,21 @@ export default class JotDropPlugin extends Plugin {
     return basename;
   }
 
-  /** Picked, dropped or pasted files for [note]; one over the plan's maximum is refused with the Plus line. Returns the saved basenames. */
-  async saveAttachedFiles(note: TFile, files: File[]): Promise<string[]> {
+  /** The files that fit the plan's maximum per file; one that is larger is refused with the Plus line. */
+  withinFileLimit(files: File[]): File[] {
     const limit = this.cloud?.enabled ? this.cloud.maxFileBytes : undefined;
+    return files.filter((file) => {
+      if (!limit || file.size <= limit) return true;
+      const plus = limit < MAX_CHUNKED_BYTES ? ` ${t("attach_plus")}` : "";
+      new Notice(`${t("attach_too_large", file.name, `${Math.round(limit / 1048576)} MB`)}${plus}`, 10000);
+      return false;
+    });
+  }
+
+  /** Picked, dropped or pasted files for [note], without the ones over the plan's maximum. Returns the saved basenames. */
+  async saveAttachedFiles(note: TFile, files: File[]): Promise<string[]> {
     const names: string[] = [];
-    for (const file of files) {
-      if (limit && file.size > limit) {
-        const plus = limit < MAX_CHUNKED_BYTES ? ` ${t("attach_plus")}` : "";
-        new Notice(`${t("attach_too_large", file.name, `${Math.round(limit / 1048576)} MB`)}${plus}`, 10000);
-        continue;
-      }
+    for (const file of this.withinFileLimit(files)) {
       try {
         names.push(await this.saveAttachment(file.name, await file.arrayBuffer(), note));
       } catch (err) {
