@@ -10,6 +10,7 @@ import { FILE_KIND_ICON, formatFileSize } from "./fileKinds";
 import { readMeta } from "./metadata";
 import { PAPER_DRAWER, SUGGESTED_DRAWERS, drawerName, validExpires } from "../cloud/shared/paper.mjs";
 import { ConfirmModal } from "./confirmModal";
+import { setToolbarButton } from "./toolbarButton";
 import {
   AI_OFF, AI_PROVIDER_IDS, type AiConfig, type AiFile, type AiNote, FILE_ACTIONS, type FileAction, KEY_REMOVED, KEY_REPLACED, type KeyLook, KeyRefused, aiExecutor, aiLabels,
   aiSettings, aiTitle, aiToday, applyReceipt, collectAiFiles, collectAiNotes, follows, keyAction, keyOffered, ownLook, readAiPart,
@@ -1021,8 +1022,8 @@ export function renderAiSettings(el: HTMLElement, plugin: JotDropPlugin): void {
 
 /** The toolbar button on the board. */
 export function addAskButton(parent: HTMLElement, label: string, onClick: () => void): HTMLButtonElement {
-  const button = parent.createEl("button", { cls: "jotdrop-mic-btn jotdrop-ask-btn", attr: { "aria-label": label, title: label } });
-  setIcon(button, "sparkles");
+  const button = parent.createEl("button", { cls: "jotdrop-mic-btn jotdrop-ask-btn", attr: { title: label } });
+  setToolbarButton(button, "sparkles", label);
   button.addEventListener("click", onClick);
   return button;
 }

@@ -46,6 +46,7 @@ import { EndListLinkModal, NoteLinkModal } from "./noteLink";
 import { SharedGroupsModal, restartText } from "./cloud";
 import { AskJotDropModal, type AskOptions, addAskButton } from "./askJotDrop";
 import { DuplicatesModal, addDuplicatesButton } from "./duplicates";
+import { setToolbarButton } from "./toolbarButton";
 import { aiFileKinds } from "./ai";
 import { betweenRank, rankForManualOrder, respaceRanks } from "./manualOrder";
 import { t } from "./i18n";
@@ -574,19 +575,16 @@ export class JotDropView extends ItemView {
       new QuickCaptureModal(this.app, this.plugin, Array.from(this.selectedLabels)).open();
     });
 
-    this.micBtnEl = this.normalToolbarEl.createEl("button", {
-      cls: "jotdrop-mic-btn",
-      attr: { "aria-label": t("action_start_recording") },
-    });
-    setIcon(this.micBtnEl, "mic");
+    this.micBtnEl = this.normalToolbarEl.createEl("button", { cls: "jotdrop-mic-btn" });
+    this.setMicButtonState(false);
     this.micBtnEl.addEventListener("click", () => void this.toggleRecord());
 
     // Like the Android main screen: a photo note, or a photo with its recognized text.
     const photoBtn = this.normalToolbarEl.createEl("button", {
       cls: "jotdrop-mic-btn",
-      attr: { "aria-label": t("action_photo"), "aria-haspopup": "true" },
+      attr: { "aria-haspopup": "true" },
     });
-    setIcon(photoBtn, "camera");
+    setToolbarButton(photoBtn, "camera", t("action_photo"));
     photoBtn.addEventListener("click", (e) => {
       const menu = new Menu();
       menu.addItem((item) => item.setTitle(t("action_add_photo")).setIcon("image-plus").onClick(() => this.pickPhoto(false)));
@@ -595,11 +593,8 @@ export class JotDropView extends ItemView {
     });
 
     // Like the Android main screen: draw with a finger or a pen; drawing is for everyone (Eric, 2 Nov).
-    const drawBtn = this.normalToolbarEl.createEl("button", {
-      cls: "jotdrop-mic-btn jotdrop-draw-btn",
-      attr: { "aria-label": t("action_new_drawing") },
-    });
-    setIcon(drawBtn, "pencil");
+    const drawBtn = this.normalToolbarEl.createEl("button", { cls: "jotdrop-mic-btn jotdrop-draw-btn" });
+    setToolbarButton(drawBtn, "pencil", t("action_new_drawing"));
     drawBtn.addEventListener("click", () => {
       new DrawingModal(this.app, null, (png) => this.saveDrawingNote(png)).open();
     });
@@ -638,10 +633,10 @@ export class JotDropView extends ItemView {
     });
 
     this.labelBtnEl = this.normalToolbarEl.createEl("button", {
-      cls: "jotdrop-toolbar-label-btn",
-      attr: { "aria-label": t("label_section"), "aria-haspopup": "true" },
+      cls: "jotdrop-mic-btn jotdrop-toolbar-label-btn",
+      attr: { "aria-haspopup": "true" },
     });
-    setIcon(this.labelBtnEl, "folder");
+    setToolbarButton(this.labelBtnEl, "folder", t("label_section"));
     this.labelBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
       this.showLabelMenu(e);
@@ -918,13 +913,9 @@ export class JotDropView extends ItemView {
 
   private setMicButtonState(recording: boolean): void {
     if (!this.micBtnEl) return;
-    this.micBtnEl.empty();
-    setIcon(this.micBtnEl, recording ? "square" : "mic");
+    if (recording) setToolbarButton(this.micBtnEl, "square", t("action_stop_recording"));
+    else setToolbarButton(this.micBtnEl, "mic", t("voice_memo_card_label"), t("action_start_recording"));
     this.micBtnEl.toggleClass("is-recording", recording);
-    this.micBtnEl.setAttribute(
-      "aria-label",
-      t(recording ? "action_stop_recording" : "action_start_recording"),
-    );
   }
 
   private openRecordConfirm(result: RecordResult): void {

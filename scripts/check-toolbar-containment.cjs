@@ -50,6 +50,9 @@ assertHasRule(".jotdrop-toolbar", [
   "flex-shrink: 0",
 ]);
 
+// The buttons above the board say what they do wherever there is room; only a narrow pane shows the icon alone.
+if (!/@container \(min-width: 640px\)[\s\S]*?\.jotdrop-mic-btn-word\s*\{\s*display: inline;/.test(css)) errors.push("The board's buttons lost their words in a wide pane");
+
 // Cards must keep content-visibility: auto for performance (not removed).
 assertHasRule(".jotdrop-card", ["content-visibility: auto"]);
 
