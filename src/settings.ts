@@ -60,6 +60,8 @@ export interface JotDropSettings {
   localLabels: string[];
   /** The Paper drawer tip was closed: it does not come back. */
   paperTipClosed: boolean;
+  /** The card about the Android app was closed, or this account has that app: it does not come back. */
+  phoneCardClosed: boolean;
 }
 
 export const DEFAULT_SETTINGS: JotDropSettings = {
@@ -80,6 +82,7 @@ export const DEFAULT_SETTINGS: JotDropSettings = {
   sortMigratedToCreated: false,
   localLabels: [],
   paperTipClosed: false,
+  phoneCardClosed: false,
 };
 
 export class JotDropSettingTab extends PluginSettingTab {
@@ -106,11 +109,17 @@ export class JotDropSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     // Most installs come from the in-app Browse listing and never see the README, so the settings page is where the
-    // other apps get discovered. Open until this vault is signed in to JotDrop Cloud.
+    // other apps get discovered. Open until this vault is signed in to JotDrop Cloud; from then on without the apps the
+    // account already has, and gone when it has them all.
     const elsewhere = containerEl.createEl("details", { cls: "jotdrop-companions" });
     elsewhere.open = !this.plugin.cloud?.signedIn;
     elsewhere.createEl("summary", { text: t("other_devices") });
-    renderOtherDevices(elsewhere);
+    const places = elsewhere.createDiv();
+    renderOtherDevices(places);
+    if (this.plugin.cloud?.signedIn) void this.plugin.cloud.connectedApps(true).then((apps) => {
+      places.empty();
+      if (!renderOtherDevices(places, apps)) elsewhere.remove();
+    });
 
     new Setting(containerEl)
       .setName(t("settings_notes_folder"))

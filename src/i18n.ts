@@ -509,6 +509,11 @@ const EN: Record<string, string> = {
     "The [JotDrop Web Clipper] saves web pages to your notes. Connect it with a pairing code, or with the token under Web clipper in JotDrop's settings.",
   other_devices_again: "You can find this list again at the top of JotDrop's settings.",
   other_devices_done: "Got it",
+  phone_card_title: "Get JotDrop on your Android phone.",
+  phone_card_text:
+    "Share a link from any app, speak a note or take a photo of a text. It comes to this board through JotDrop Cloud, or through the sync you already use for this vault. The app is free, and JotDrop Cloud Free syncs 2 devices.",
+  phone_card_get: "Get it on Google Play",
+  phone_card_close: "Don't show again",
 
   // Clip server (Chrome extension)
   settings_clip_server_section: "Web clipper (Chrome extension)",
@@ -1048,6 +1053,11 @@ const NL: Record<string, string> = {
     "De [JotDrop Web Clipper] bewaart webpagina's in je notities. Koppel hem met een koppelcode, of met het token onder Web-clipper in de instellingen van JotDrop.",
   other_devices_again: "Deze lijst staat ook bovenaan de instellingen van JotDrop.",
   other_devices_done: "Begrepen",
+  phone_card_title: "Zet JotDrop ook op je Android-telefoon.",
+  phone_card_text:
+    "Deel een link vanuit elke app, spreek een notitie in of maak een foto van een tekst. Het komt op dit bord via JotDrop Cloud, of via de sync die je al voor deze vault gebruikt. De app is gratis, en JotDrop Cloud Free synchroniseert 2 apparaten.",
+  phone_card_get: "Haal hem op Google Play",
+  phone_card_close: "Niet meer tonen",
 
   settings_clip_server_section: "Web-clipper (Chrome-extensie)",
   settings_clip_server_desc:

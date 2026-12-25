@@ -534,6 +534,8 @@ export class CloudController {
   private holdDevicesAt = 0;
   /** The pause date whose notice was put away with "Not now". */
   holdSkipped?: string;
+  /** The apps this account ever connected, asked at most once an hour ({@link connectedApps}). */
+  private apps?: { client: CloudClient; at: number; known: Promise<Set<string> | undefined> };
   /** A sync asked for as a check: on hold, only a check (or 30 minutes) asks the cloud again. */
   private pendingCheck = false;
   /** "Sync here instead" on the board: the settings open with this device ticked and the choice in sight. */
@@ -778,6 +780,21 @@ export class CloudController {
 
   /** The devices of the notice are read again at the next sync, after a choice made here. */
   resetHoldDevices(): void { this.holdKey = ""; this.holdDevicesAt = 0; this.holdDevices = []; }
+
+  /**
+   * The apps this account ever connected, as /devices names them ("android", "web", ...), signed-out ones too: who had an app
+   * knows it. Empty without an account, undefined when the cloud did not say.
+   */
+  async connectedApps(fresh = false): Promise<Set<string> | undefined> {
+    await this.ready;
+    const client = this.client;
+    if (!client) return new Set();
+    if (fresh || this.apps?.client !== client || Date.now() - this.apps.at >= 3_600_000) {
+      const known = (client.devices() as Promise<{ devices: HoldDevice[] }>).then(({ devices }) => new Set(devices.flatMap((device) => device.app ?? [])), () => undefined);
+      this.apps = { client, at: Date.now(), known };
+    }
+    return this.apps.known;
+  }
 
   /** The start-over that waits and was not put away here with "It was me": what the notice, the board and the settings show. */
   get restartWaiting(): WaitingRestart | null { return this.restartAsked && this.restartSeen !== this.restartAsked.requestedAt ? this.restartAsked : null; }
