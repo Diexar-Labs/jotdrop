@@ -50,8 +50,12 @@ assertHasRule(".jotdrop-toolbar", [
   "flex-shrink: 0",
 ]);
 
-// The buttons above the board say what they do wherever there is room; only a narrow pane shows the icon alone.
+// The buttons above the board say what they do wherever there is room; only a narrow pane and a phone, also on its side,
+// show the icon alone.
 if (!/@container \(min-width: 640px\)[\s\S]*?\.jotdrop-mic-btn-word\s*\{\s*display: inline;/.test(css)) errors.push("The board's buttons lost their words in a wide pane");
+const wide = css.match(/@container \(min-width: 640px\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+const forPhones = (wide.match(/^  \S.*[,{]$/gm) ?? []).filter((line) => !line.startsWith("  body:not(.is-phone) "));
+if (forPhones.length) errors.push(`The wide bar also reaches a phone on its side: ${forPhones.join(" ").trim()}`);
 
 // Cards must keep content-visibility: auto for performance (not removed).
 assertHasRule(".jotdrop-card", ["content-visibility: auto"]);

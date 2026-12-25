@@ -140,10 +140,11 @@
 }
 
 /* Room for words: the buttons say what they do. They stand 8px apart, so a usual pane keeps them on one row. A narrow pane
-   and a phone keep the round icons: words would fill rows of this bar, which stays on the screen. */
+   and a phone keep the round icons: words would fill rows of this bar, which stays on the screen. A phone on its side is
+   wide enough for words, but so low that a second row takes a third of it (Samsung A13, 25 Dec 2026). */
 @container (min-width: 640px) {
-  .jotdrop-toolbar > .jotdrop-new-btn,
-  .jotdrop-toolbar > .jotdrop-mic-btn {
+  body:not(.is-phone) .jotdrop-toolbar > .jotdrop-new-btn,
+  body:not(.is-phone) .jotdrop-toolbar > .jotdrop-mic-btn {
     width: auto;
     height: 38px;
     margin-right: -4px;
@@ -151,17 +152,17 @@
     font-size: var(--font-ui-medium);
   }
 
-  .jotdrop-toolbar > .jotdrop-mic-btn {
+  body:not(.is-phone) .jotdrop-toolbar > .jotdrop-mic-btn {
     gap: 6px;
     border-radius: 999px;
   }
 
   /* The search box comes last, so it takes the room that is left, or a row of its own. */
-  .jotdrop-toolbar > .jotdrop-searchbox {
+  body:not(.is-phone) .jotdrop-toolbar > .jotdrop-searchbox {
     order: 1;
   }
 
-  .jotdrop-mic-btn-word {
+  body:not(.is-phone) .jotdrop-mic-btn-word {
     display: inline;
   }
 }
