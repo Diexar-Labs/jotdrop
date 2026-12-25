@@ -112,6 +112,12 @@ for (const file of ["CloudSyncHold.kt", "CloudSyncHoldUi.kt", "CloudSyncManager.
   if (file.startsWith("CloudSyncHold")) check(!/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler/.test(code), `${file} must not open or show a link`);
 }
 
+// JotDrop on your other devices (25 Dec 2026): where else JotDrop runs, in words. The web app sells Plus, so its address is
+// text to copy: no link, no price, and no word about upgrading next to it.
+const otherDevices = read("android/app/src/main/kotlin/com/diexar/keepcapture/OtherDevices.kt");
+check(!/https?:\/\/|www\.|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler|LinkAnnotation|startActivity/.test(otherDevices), "OtherDevices must not open or show a link");
+check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year|checkout|stripe|upgrade|subscri/i.test(otherDevices), "OtherDevices must not name a price or ask to upgrade");
+
 if (errors.length) {
   for (const error of errors) console.error(`FAIL: ${error}`);
   process.exit(1);

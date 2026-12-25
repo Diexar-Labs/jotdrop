@@ -54,6 +54,7 @@ def check_login_error(browser, url, codes):
     laptop.locator("#recovery-saved").check()
     laptop.locator("#finish-recovery").click()
     laptop.locator("#secure-later").click()
+    laptop.locator("#other-devices-done").click()
     laptop.get_by_role("button", name="Lock workspace", exact=True).click()
 
     laptop.locator("#unlock-password").fill(PASSWORD + " but wrong")

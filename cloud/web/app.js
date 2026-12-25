@@ -3279,9 +3279,18 @@ async function reviewConflict(entry) {
   await sync();
 }
 
+// JotDrop on your other devices (Eric, 25 Dec 2026): where else JotDrop runs, in Devices & recovery and once after signing
+// up. Open while this is the only device, and from then on as the person leaves it.
+for (const place of document.querySelectorAll('.other-apps')) place.append($('other-apps').content.cloneNode(true));
+let otherDevicesSet = false;
+
 async function renderDevices() {
   renderOldCopies();
   const result = await client.devices();
+  if (!otherDevicesSet) {
+    otherDevicesSet = true;
+    $('other-devices').open = result.devices.filter((device) => !device.revoked).length === 1;
+  }
   $('device-list').replaceChildren();
   // While the plan syncs fewer devices than there are, each row says whether it syncs: a word and a sign, not a colour.
   const hold = syncPlan?.state === 'ending' || syncPlan?.state === 'limited' ? syncPlan : null;
@@ -3501,6 +3510,9 @@ function lock(notice = '') {
   $('totp-enable').hidden = true;
   $('totp-secret').value = '';
   $('totp-qr').replaceChildren();
+  newAccount = false;
+  otherDevicesSet = false;
+  $('other-devices-dialog').close();
   $('secure-dialog').close();
   $('workspace').hidden = true;
   $('account-actions').hidden = true;
@@ -3524,6 +3536,8 @@ let attaching;
 let totpOn = false;
 // The password of a brand-new account, kept only while the authenticator offer after signing up is open.
 let secureOffer;
+// A brand-new account, until it has seen where else JotDrop runs.
+let newAccount = false;
 let approvalRun = 0;
 const accessError = (error) => error?.message || 'Something went wrong. Try again.';
 // Account forms report the server's own reason (wrong password, wrong code), except a revoked device.
@@ -3663,6 +3677,7 @@ accessForm('code-form', async () => {
     const { client: connected, recoveryCode } = await confirmSignup(step.pending, code);
     await finishAccess(connected, { ...step, recoveryCode });
     secureOffer = step.password;
+    newAccount = true;
   }
 });
 accessForm('forgot-form', async () => {
@@ -3787,6 +3802,7 @@ providerAction('provider-create', async () => {
   const { client: connected, recoveryCode } = await providerSignUp(providerSignIn, { deviceName: DEVICE_NAME, newsletter: $('provider-newsletter').checked });
   providerSignIn = undefined;
   await finishAccess(connected, { ...access, recoveryCode });
+  newAccount = true;
 });
 providerAction('provider-recover', async () => {
   const access = providerAccess(), recoveryCode = $('provider-recovery').value.trim();
@@ -5454,10 +5470,17 @@ $('export-all').addEventListener('click', () => {
 $('download-recovery').addEventListener('click', () => download(encoder.encode($('recovery-code').value), 'jotdrop-recovery.txt', 'text/plain'));
 $('recovery-dialog').addEventListener('cancel', (event) => event.preventDefault());
 $('recovery-saved').addEventListener('change', () => { $('finish-recovery').disabled = !$('recovery-saved').checked; });
+// Whoever came with an invitation or to buy a plan goes on with that; the list stays in Devices & recovery.
+function offerOtherDevices() {
+  if (newAccount && ownClient && !invitation && !familyInvitation && !planChoice) $('other-devices-dialog').showModal();
+  else offerInvitation();
+  newAccount = false;
+}
+$('other-devices-done').addEventListener('click', () => $('other-devices-dialog').close());
 $('finish-recovery').addEventListener('click', () => {
   $('recovery-dialog').close();
   $('recovery-code').value = '';
-  if (secureOffer === undefined) { offerInvitation(); return; }
+  if (secureOffer === undefined) { offerOtherDevices(); return; }
   $('secure-choice').hidden = false;
   $('secure-form').hidden = true;
   $('secure-dialog').showModal();
@@ -5468,7 +5491,7 @@ $('secure-dialog').addEventListener('close', () => {
   secureOffer = undefined;
   $('secure-secret').value = $('secure-code').value = $('secure-message').textContent = '';
   $('secure-qr').replaceChildren();
-  offerInvitation();
+  offerOtherDevices();
 });
 $('secure-start').addEventListener('click', async () => {
   $('secure-start').disabled = true;

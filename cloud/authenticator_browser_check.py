@@ -79,6 +79,7 @@ def check_authenticator(browser, url, codes):
     phone.locator('#secure-form button[type="submit"]').click()
     offer.wait_for(state="hidden")
     assert "Authenticator app turned on" in phone.locator("#workspace-message").inner_text()
+    phone.locator("#other-devices-done").click()
     phone.locator('[data-view="devices"]').click()
     phone.locator("#totp-status").filter(has_text="On:").wait_for()
 
@@ -103,6 +104,7 @@ def check_authenticator(browser, url, codes):
     sign_up(later, "later@example.com")
     later.locator("#secure-later").click()
     later.locator("#secure-dialog").wait_for(state="hidden")
+    later.locator("#other-devices-done").click()
     later.locator('[data-view="devices"]').click()
     later.locator("#totp-status").filter(has_text="Off:").wait_for()
     later.locator("#totp-setup").click()

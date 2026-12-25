@@ -110,6 +110,7 @@ def check_sharing(browser, url, codes, directory):
     # --- Sharing a note. Eric has a pinned note with a label and a reminder; those stay behind.
     eric = open_page()
     sign_up(eric, "eric@example.com")
+    eric.locator("#other-devices-done").click()
     new_note(eric, "Groceries", "- [ ] milk\n- [ ] bread\n- [ ] eggs")
     card(eric, "Groceries").wait_for()
     synced(eric)
@@ -218,6 +219,7 @@ def check_sharing(browser, url, codes, directory):
     # --- Sharing a second note: the offer is about sharing, and the trial finishes what you were doing.
     frida = open_page()
     sign_up(frida, "frida@example.com")
+    frida.locator("#other-devices-done").click()
     new_note(frida, "First list", "- [ ] one")
     card(frida, "First list").wait_for()
     synced(frida)
@@ -248,6 +250,7 @@ def check_sharing(browser, url, codes, directory):
     # --- Share by link: someone without an account reads it, what the sender wrote stays text.
     gina = open_page()
     sign_up(gina, "gina@example.com")
+    gina.locator("#other-devices-done").click()
     new_note(gina, "Trip <img src=x onerror=window.hacked=1>", "- [ ] passport\n- [x] tickets\n\n<script>window.hacked=1</script>\n\n![[photo.png]]")
     card(gina, "passport").wait_for()
     synced(gina)

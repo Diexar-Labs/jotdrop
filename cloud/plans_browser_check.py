@@ -57,6 +57,7 @@ def check_plans(browser, url, codes, database):
     phone.locator("#recovery-saved").check()
     phone.locator("#finish-recovery").click()
     phone.locator("#secure-later").click()  # The authenticator offer after signing up.
+    phone.locator("#other-devices-done").click()
     phone.locator("#plan-status").filter(has_text="Free plan: 2 devices, 30 days of history").wait_for()
     # The trial shows only where a free limit is in the way, never as a standing button (Eric, 27 Oct).
     nudge = phone.locator("#plus-nudge")

@@ -47,6 +47,7 @@ def check_roadmap(browser, url, codes, shots):
     page.locator("#recovery-saved").check()
     page.locator("#finish-recovery").click()
     page.locator("#secure-later").click()
+    page.locator("#other-devices-done").click()
     page.locator("#plan-status").filter(has_text="JotDrop Plus trial").wait_for()
 
     # 1. A trial is Plus, but no support: no label.

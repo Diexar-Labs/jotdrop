@@ -87,6 +87,7 @@ def check(browser, url, provider):
     laptop.get_by_role("button", name="Create my JotDrop cloud").click()
     laptop.locator("#recovery-saved").check()
     laptop.locator("#finish-recovery").click()
+    laptop.locator("#other-devices-done").click()
     laptop.locator("#workspace").wait_for()
     # Without a password nothing could unlock a locked browser: only Log out.
     assert not laptop.locator("#lock").is_visible() and laptop.locator("#log-out").is_visible()
