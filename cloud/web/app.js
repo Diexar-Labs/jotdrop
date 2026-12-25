@@ -2089,7 +2089,7 @@ async function learnApps() {
   } catch { /* Not known: no card on this visit. */ }
 }
 function renderPhoneCard() {
-  $('phone-card').hidden = !(onPlainBoard && knownApps && !knownApps.has('android') && !phoneCardLater && !phoneCardClosed());
+  $('phone-card').hidden = !(!appleTouch && onPlainBoard && knownApps && !knownApps.has('android') && !phoneCardLater && !phoneCardClosed());
 }
 $('phone-card-get').addEventListener('click', () => window.open(PLAY_STORE, '_blank', 'noopener'));
 $('phone-card-close').addEventListener('click', () => {
