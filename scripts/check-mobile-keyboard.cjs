@@ -26,6 +26,9 @@ const fs = require("node:fs");
     "On a phone the editor's box must keep the editor's height");
   assert.match(css, /\.modal\.jotdrop-edit-fullscreen \.jotdrop-edit-editor-box\s*\{\s*display:\s*flex;\s*flex:\s*1 1 auto;\s*flex-direction:\s*column;\s*min-height:\s*220px;\s*\}/,
     "In the full window the editor's box must pass the room that is left on to the editor");
+  // The full window starts under the title bar Obsidian draws itself: the window's own buttons lay on top of ours there.
+  assert.match(css, /\.is-hidden-frameless:not\(\.is-fullscreen\) \.modal\.jotdrop-edit-fullscreen\s*\{[^}]*height:\s*calc\(100vh - var\(--header-height, 40px\)\);[^}]*margin-top:\s*var\(--header-height, 40px\);/,
+    "In the full window our buttons must stay clear of the window's own buttons");
   // Obsidian's scan counts display: contents as a warning; the box does without.
   assert.doesNotMatch(css, /display:\s*contents/, "No display: contents in the plugin's sheet");
   assert.match(edit, /const box = this\.editor\?\.element\.parentElement \?\? root\.createDiv\(\{ cls: "jotdrop-edit-editor-box" \}\);\s*root\.append\(box\);\s*const editor = this\.editor \?\? this\.createEditor\(box\);/,
