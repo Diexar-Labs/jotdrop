@@ -1929,6 +1929,14 @@
   border-radius: 0;
 }
 
+/* Where Obsidian draws the title bar itself, its strip stays free: the window's own buttons are in the top corner, and on
+   the rest of it a click drags the window instead of reaching ours. */
+.is-hidden-frameless:not(.is-fullscreen) .modal.jotdrop-edit-fullscreen {
+  height: calc(100vh - var(--header-height, 40px));
+  max-height: calc(100vh - var(--header-height, 40px));
+  margin-top: var(--header-height, 40px);
+}
+
 .modal.jotdrop-edit-fullscreen .modal-content {
   display: flex;
   flex: 1 1 auto;
