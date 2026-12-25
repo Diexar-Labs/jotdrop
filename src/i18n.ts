@@ -492,12 +492,23 @@ const EN: Record<string, string> = {
   settings_download_images_desc:
     "Download the article thumbnail and save it in your vault when capturing a URL. Turn off to save only the title and link.",
 
-  // Companion apps (the JotDrop trio)
-  section_companions: "JotDrop is a trio",
-  companions_blurb:
-    "This plugin is one third of JotDrop. For the full Google Keep experience, also install the free Android app (share-sheet capture, OCR, voice memos) and the Chrome web clipper. All three meet in your vault.",
-  companions_android: "Android app on Google Play",
-  companions_clipper: "Chrome web clipper",
+  // Where else JotDrop runs. In each "how" the text of the link stands between square brackets.
+  other_devices: "JotDrop on your other devices",
+  other_devices_next: "Next: JotDrop on your other devices",
+  other_devices_intro:
+    "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. Free syncs 2 devices, JotDrop Plus syncs them all.",
+  other_devices_computer: "On any computer",
+  other_devices_computer_how: "Open [app.jotdrop.net] in your browser and log in. There is nothing to install.",
+  other_devices_android: "On your Android phone or tablet",
+  other_devices_android_how: "Install [JotDrop from Google Play] and sign in, or open this vault there if it is on that device.",
+  other_devices_joplin: "In Joplin",
+  other_devices_joplin_how:
+    "Install the [JotDrop plugin for Joplin] on your computer and connect it with a pairing code, from Devices in JotDrop's settings. Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.",
+  other_devices_chrome: "In Chrome",
+  other_devices_chrome_how:
+    "The [JotDrop Web Clipper] saves web pages to your notes. Connect it with a pairing code, or with the token under Web clipper in JotDrop's settings.",
+  other_devices_again: "You can find this list again at the top of JotDrop's settings.",
+  other_devices_done: "Got it",
 
   // Clip server (Chrome extension)
   settings_clip_server_section: "Web clipper (Chrome extension)",
@@ -1021,11 +1032,22 @@ const NL: Record<string, string> = {
   settings_download_images_desc:
     "Download de thumbnail van een artikel en sla die op in je vault bij het vastleggen van een URL. Zet uit om alleen titel en link op te slaan.",
 
-  section_companions: "JotDrop is een trio",
-  companions_blurb:
-    "Deze plugin is een derde van JotDrop. Installeer voor de volledige Google Keep-ervaring ook de gratis Android-app (delen vanuit elke app, OCR, spraakmemo's) en de Chrome-web-clipper. Alle drie komen samen in je vault.",
-  companions_android: "Android-app op Google Play",
-  companions_clipper: "Chrome-webclipper",
+  other_devices: "JotDrop op je andere apparaten",
+  other_devices_next: "Hierna: JotDrop op je andere apparaten",
+  other_devices_intro:
+    "Met een JotDrop Cloud-account staan je notities ook op je andere apparaten: gebruik overal hetzelfde account. Elke app of browser die je koppelt telt als één apparaat. Free synchroniseert 2 apparaten, JotDrop Plus allemaal.",
+  other_devices_computer: "Op elke computer",
+  other_devices_computer_how: "Open [app.jotdrop.net] in je browser en log in. Je hoeft niets te installeren.",
+  other_devices_android: "Op je Android-telefoon of -tablet",
+  other_devices_android_how: "Installeer [JotDrop van Google Play] en log in, of open daar deze vault als hij op dat apparaat staat.",
+  other_devices_joplin: "In Joplin",
+  other_devices_joplin_how:
+    "Installeer de [JotDrop-plugin voor Joplin] op je computer en koppel hem met een koppelcode, via Devices in de instellingen van JotDrop. Je JotDrop-notities komen in Joplin. Notities die je in Joplin maakt, blijven daar.",
+  other_devices_chrome: "In Chrome",
+  other_devices_chrome_how:
+    "De [JotDrop Web Clipper] bewaart webpagina's in je notities. Koppel hem met een koppelcode, of met het token onder Web-clipper in de instellingen van JotDrop.",
+  other_devices_again: "Deze lijst staat ook bovenaan de instellingen van JotDrop.",
+  other_devices_done: "Begrepen",
 
   settings_clip_server_section: "Web-clipper (Chrome-extensie)",
   settings_clip_server_desc:

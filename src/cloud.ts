@@ -6,6 +6,7 @@ import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSp
 import { accountInfo, availableProviders, cancelRestart, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
 import type { LoginPending, SignupPending, WaitingRestart } from "../cloud/shared/account.mjs";
 import { AuthenticatorModal, RecoveryCodeModal } from "./cloudAccount";
+import { OtherDevicesModal } from "./otherDevices";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { type Envelope, base64ToBytes, decryptEnvelope, isSpacePath, MAX_CHUNKED_BYTES, MAX_FILE_BYTES, objectId, sha256Hex } from "../cloud/shared/crypto.mjs";
 import { cloudTimeline, conflictOriginal, copyName, fromHex, hash, isPreserved, remoteFiles, restorePlan, syncFolder, syncPath, unavailable } from "../cloud/shared/sync.mjs";
@@ -2134,7 +2135,7 @@ class CloudSignInModal extends Modal {
       new Setting(el).addButton((button) => button.setButtonText("Create my JotDrop cloud").setCta().onClick(() => this.busy(button.buttonEl, async () => {
         const { client, recoveryCode } = await providerSignUp(signIn, { ...options, newsletter }, { fetcher: cloudFetch });
         await this.cloud.finishSignIn(client, signIn.email, true);
-        this.done(recoveryCode);
+        this.done(recoveryCode, undefined, true);
       })));
     } else {
       el.createEl("p", { text: "Only your own devices hold the key to your notes. Get it from a device that is signed in, or with your recovery code." });
@@ -2165,7 +2166,7 @@ class CloudSignInModal extends Modal {
         const { client, recoveryCode } = await confirmSignup(pending as SignupPending, code, { fetcher: cloudFetch });
         if (!client || !recoveryCode) throw new Error("The server did not finish creating the account. Try again.");
         await this.cloud.finishSignIn(client, email, true);
-        this.done(recoveryCode, password);
+        this.done(recoveryCode, password, true);
         return;
       }
       await this.withDeviceChoice(choices, async (replaceDeviceId) => {
@@ -2285,11 +2286,13 @@ class CloudSignInModal extends Modal {
     window.setTimeout(() => void poll(), 3000);
   }
 
-  /** With `password` (a new account with a password) the recovery code is followed by the recommended authenticator step. */
-  private done(recoveryCode?: string, password?: string): void {
+  /** With `password` (a new account with a password) the recovery code is followed by the recommended authenticator step, and a
+   *  brand-new account ends with where else JotDrop runs. */
+  private done(recoveryCode?: string, password?: string, newAccount = false): void {
     this.close();
     new Notice("Signed in to JotDrop Cloud.");
-    const secure = password === undefined ? undefined : () => new AuthenticatorModal(this.app, this.cloud, { password }).open();
+    const elsewhere = newAccount ? () => new OtherDevicesModal(this.app).open() : undefined;
+    const secure = password === undefined ? elsewhere : () => new AuthenticatorModal(this.app, this.cloud, { password, then: elsewhere }).open();
     if (recoveryCode) new RecoveryCodeModal(this.app, recoveryCode, secure).open();
   }
 }

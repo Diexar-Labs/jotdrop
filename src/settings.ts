@@ -4,6 +4,7 @@ import { legacyAssetsPath, normalizeAssetsFolder } from "./attachments";
 import { t } from "./i18n";
 import { ConfirmModal } from "./confirmModal";
 import { renderCloudAccount } from "./cloudAccount";
+import { renderOtherDevices } from "./otherDevices";
 import { DEFAULT_CLOUD_SERVER, privacyLink, restartText } from "./cloud";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { renderAiSettings } from "./askJotDrop";
@@ -104,24 +105,12 @@ export class JotDropSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    // JotDrop is a trio (plugin + Android app + Chrome clipper). Most installs
-    // come from the in-app Browse listing and never see the README, so the
-    // settings page is where the other two parts get discovered.
-    const companions = containerEl.createDiv({ cls: "jotdrop-companions" });
-    new Setting(companions).setName(t("section_companions")).setHeading();
-    companions.createEl("p", { text: t("companions_blurb") });
-    const companionsRow = companions.createDiv({ cls: "jotdrop-support-buttons" });
-    const companionLinks: Array<[string, string]> = [
-      ["https://play.google.com/store/apps/details?id=com.diexar.keepcapture", t("companions_android")],
-      ["https://chromewebstore.google.com/detail/jotdrop-web-clipper/mkgcicjljogifeaccaclbcoemllmgjfo", t("companions_clipper")],
-    ];
-    for (const [href, label] of companionLinks) {
-      companionsRow.createEl("a", {
-        cls: "jotdrop-support-button",
-        text: label,
-        attr: { href, target: "_blank", rel: "noopener noreferrer" },
-      });
-    }
+    // Most installs come from the in-app Browse listing and never see the README, so the settings page is where the
+    // other apps get discovered. Open until this vault is signed in to JotDrop Cloud.
+    const elsewhere = containerEl.createEl("details", { cls: "jotdrop-companions" });
+    elsewhere.open = !this.plugin.cloud?.signedIn;
+    elsewhere.createEl("summary", { text: t("other_devices") });
+    renderOtherDevices(elsewhere);
 
     new Setting(containerEl)
       .setName(t("settings_notes_folder"))

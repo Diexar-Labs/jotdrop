@@ -2186,27 +2186,13 @@
   line-height: 1.5;
 }
 
-.jotdrop-support-buttons {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.jotdrop-support-buttons a.jotdrop-support-button {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 14px;
-  border-radius: 6px;
-  background: var(--interactive-normal);
-  color: var(--text-normal);
-  text-decoration: none;
-  font-size: var(--font-ui-small);
-  border: 1px solid var(--background-modifier-border);
-  transition: background 120ms ease;
-}
-.jotdrop-support-buttons a.jotdrop-support-button:hover {
-  background: var(--interactive-hover);
-  text-decoration: none;
-}
+.jotdrop-companions summary { cursor: pointer; font-weight: var(--font-semibold); }
+.jotdrop-companions[open] summary { margin-bottom: 8px; }
+
+/* Where else JotDrop runs: in the settings and in the window after making an account */
+.jotdrop-other-devices { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; line-height: 1.5; }
+.jotdrop-other-devices li { margin: 0; }
+.jotdrop-other-devices strong { display: block; }
 
 /* Read-only clip-server token field — full width, monospace for legibility */
 .jotdrop-clip-token-input {
