@@ -227,6 +227,7 @@
       <div id="restart-notice" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="sync-hold" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="plus-nudge" class="plus-nudge" hidden><p id="plus-reason" role="status"></p><button id="start-trial" class="primary" type="button">Try JotDrop Plus free for 14 days</button><button id="get-plus" class="primary" type="button">Get JotDrop Plus</button><button id="plus-not-now" type="button">Not now</button></div>
+      <div id="phone-card" class="plus-nudge phone-card" role="note" aria-label="JotDrop for Android" hidden><p><strong>Get JotDrop on your Android phone.</strong> Share a link from any app, speak a note or take a photo of a text, and it is here too. Sign in with the same account. Free syncs 2 devices.</p><button id="phone-card-get" class="primary" type="button">Get it on Google Play</button><button id="phone-card-close" type="button">Don't show again</button></div>
       <div id="selection-bar" class="selection-bar" role="toolbar" aria-label="Selected notes" hidden></div>
       <div id="tag-filter" class="tag-filter" role="group" aria-label="Filter by tag" hidden></div>
       <div id="paper-tip" class="paper-tip" role="note" aria-label="About the Paper drawer" hidden></div>
@@ -677,10 +678,10 @@
   <template id="other-apps">
     <p>Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. Free syncs 2 devices, JotDrop Plus syncs them all.</p>
     <ul>
-      <li><strong>On your Android phone or tablet</strong> Install <a href="https://play.google.com/store/apps/details?id=com.diexar.keepcapture" target="_blank" rel="noopener noreferrer">JotDrop from Google Play</a> and sign in with the same account.</li>
-      <li><strong>In Obsidian</strong> Install the <a href="https://community.obsidian.md/plugins/jotdrop" target="_blank" rel="noopener noreferrer">JotDrop plugin for Obsidian</a> and log in under Cloud sync in its settings.</li>
-      <li><strong>In Joplin</strong> Install the <a href="https://joplinapp.org/plugins/plugin/net.jotdrop.joplin/" target="_blank" rel="noopener noreferrer">JotDrop plugin for Joplin</a> on your computer and connect it with a pairing code from Devices &amp; recovery. Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.</li>
-      <li><strong>In Chrome</strong> The <a href="https://chromewebstore.google.com/detail/jotdrop-web-clipper/mkgcicjljogifeaccaclbcoemllmgjfo" target="_blank" rel="noopener noreferrer">JotDrop Web Clipper</a> saves web pages to your notes. Connect it with a pairing code from Devices &amp; recovery.</li>
+      <li data-app="android"><strong>On your Android phone or tablet</strong> Install <a href="https://play.google.com/store/apps/details?id=com.diexar.keepcapture" target="_blank" rel="noopener noreferrer">JotDrop from Google Play</a> and sign in with the same account.</li>
+      <li data-app="obsidian"><strong>In Obsidian</strong> Install the <a href="https://community.obsidian.md/plugins/jotdrop" target="_blank" rel="noopener noreferrer">JotDrop plugin for Obsidian</a> and log in under Cloud sync in its settings.</li>
+      <li data-app="joplin"><strong>In Joplin</strong> Install the <a href="https://joplinapp.org/plugins/plugin/net.jotdrop.joplin/" target="_blank" rel="noopener noreferrer">JotDrop plugin for Joplin</a> on your computer and connect it with a pairing code from Devices &amp; recovery. Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.</li>
+      <li data-app="clipper"><strong>In Chrome</strong> The <a href="https://chromewebstore.google.com/detail/jotdrop-web-clipper/mkgcicjljogifeaccaclbcoemllmgjfo" target="_blank" rel="noopener noreferrer">JotDrop Web Clipper</a> saves web pages to your notes. Connect it with a pairing code from Devices &amp; recovery.</li>
     </ul>
   </template>
   <dialog id="other-devices-dialog" aria-labelledby="other-devices-title">

@@ -27,25 +27,28 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Where else JotDrop runs (Eric, 25 Dec 2026). Words only, and the web app's address to copy instead of a link: the web app
- * sells JotDrop Plus, and Google Play allows no link to a page that can lead to a payment.
+ * sells JotDrop Plus, and Google Play allows no link to a page that can lead to a payment. Without the apps the account
+ * already has: [known], as the cloud's device list names them, signed-out devices too.
  */
 @Composable
-private fun OtherDevicesList(server: String) {
+private fun OtherDevicesList(server: String, known: Set<String> = emptySet()) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val address = server.substringAfter("//")
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. " +
             "Free syncs 2 devices, JotDrop Plus syncs them all.", style = MaterialTheme.typography.bodyMedium)
-        Place("On your computer", "Open $address in your browser and log in with the same account. There is nothing to install.")
-        OutlinedButton(onClick = {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("JotDrop web address", server))
-            copied = true
-        }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (copied) "Address copied" else "Copy the address") }
-        Place("In Obsidian", "Search for JotDrop under Community plugins, install it, and log in under Cloud sync in its settings.")
-        Place("In Joplin", "On your computer, search for JotDrop under Plugins in Joplin's options and connect it with a pairing code from Devices. " +
+        if ("web" !in known) {
+            Place("On your computer", "Open $address in your browser and log in with the same account. There is nothing to install.")
+            OutlinedButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("JotDrop web address", server))
+                copied = true
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (copied) "Address copied" else "Copy the address") }
+        }
+        if ("obsidian" !in known) Place("In Obsidian", "Search for JotDrop under Community plugins, install it, and log in under Cloud sync in its settings.")
+        if ("joplin" !in known) Place("In Joplin", "On your computer, search for JotDrop under Plugins in Joplin's options and connect it with a pairing code from Devices. " +
             "Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.")
-        Place("In Chrome", "The JotDrop Web Clipper from the Chrome Web Store saves web pages to your notes. Connect it with a pairing code from Devices.")
+        if ("clipper" !in known) Place("In Chrome", "The JotDrop Web Clipper from the Chrome Web Store saves web pages to your notes. Connect it with a pairing code from Devices.")
     }
 }
 
@@ -57,15 +60,16 @@ private fun Place(where: String, how: String) {
     }
 }
 
-/** On the Devices page, above the list: [open] while this phone is the only device, until the person chooses. */
+/** On the Devices page, above the list: [open] while this phone is the only device, until the person chooses. Gone once the account has every app. */
 @Composable
-internal fun OtherDevicesCard(server: String, open: Boolean) {
+internal fun OtherDevicesCard(server: String, known: Set<String>, open: Boolean) {
+    if (known.containsAll(listOf("web", "obsidian", "joplin", "clipper"))) return
     var chosen by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val shown = chosen ?: open
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("JotDrop on your other devices", style = MaterialTheme.typography.titleMedium)
-            if (shown) OtherDevicesList(server)
+            if (shown) OtherDevicesList(server, known)
             TextButton(onClick = { chosen = !shown }) { Text(if (shown) "Hide" else "Show where JotDrop runs") }
         }
     }
