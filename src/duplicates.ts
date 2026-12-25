@@ -2,10 +2,11 @@
 // notes are compared on this device with the shared code (cloud/shared/similar.mjs), without AI and without sending
 // anything. Per pair: Compare, move one note to the trash, Keep both, and, when the AI is on, Merge with AI (the Ask
 // window takes over). Moving a note to the trash is always the user's own click.
-import { type App, Modal, TFile, setIcon } from "obsidian";
+import { type App, Modal, TFile } from "obsidian";
 import type JotDropPlugin from "./main";
 import { type AiNote, DuplicatesKept, collectAiNotes } from "./ai";
 import { diffLines, findDuplicates, foldUnchanged, pairKey } from "./aiShared";
+import { setToolbarButton } from "./toolbarButton";
 
 export type DuplicatesOptions = {
   /** The board's own way to move a note to the JotDrop trash. */
@@ -119,8 +120,8 @@ export class DuplicatesModal extends Modal {
 
 /** The toolbar button on the board, next to Ask JotDrop. */
 export function addDuplicatesButton(parent: HTMLElement, label: string, onClick: () => void): HTMLButtonElement {
-  const button = parent.createEl("button", { cls: "jotdrop-mic-btn jotdrop-ask-btn", attr: { "aria-label": label, title: label } });
-  setIcon(button, "copy");
+  const button = parent.createEl("button", { cls: "jotdrop-mic-btn jotdrop-ask-btn", attr: { title: label } });
+  setToolbarButton(button, "copy", label);
   button.addEventListener("click", onClick);
   return button;
 }
