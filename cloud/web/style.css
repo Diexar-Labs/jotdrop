@@ -152,6 +152,24 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .note-media-photo { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); cursor: zoom-in; }
 .note-media-photo img { display: block; height: 96px; width: auto; max-width: 160px; object-fit: cover; }
 .note-media audio { width: min(100%, 320px); }
+/* On a narrow card the browser's own player pushes its speaker and three dots past its edge, most of all when the volume
+   slider comes out (joplin #52). The times make room: while the mouse is on the player, and for good where they never fit.
+   The narrowest players also get a shorter time bar and slider. Sizes of Chromium's player: 288px fits all of it. */
+:is(.note-card, .note-media) audio { container-type: inline-size; }
+@container (max-width: 304px) {
+  @media (hover: hover) {
+    :is(.note-card, .note-media) audio:is(:hover, :focus)::-webkit-media-controls-current-time-display,
+    :is(.note-card, .note-media) audio:is(:hover, :focus)::-webkit-media-controls-time-remaining-display { display: none; }
+  }
+}
+@container (max-width: 236px) {
+  :is(.note-card, .note-media) audio::-webkit-media-controls-current-time-display,
+  :is(.note-card, .note-media) audio::-webkit-media-controls-time-remaining-display { display: none; }
+  :is(.note-card, .note-media) audio::-webkit-media-controls-timeline { min-width: 0; padding: 0 6px; overflow: hidden; }
+  :is(.note-card, .note-media) audio::-webkit-media-controls-volume-control-container { min-width: 32px; }
+  :is(.note-card, .note-media) audio::-webkit-media-controls-volume-slider { flex-shrink: 1; min-width: 0; }
+  :is(.note-card, .note-media) audio::-webkit-media-controls-volume-control-hover-background { max-width: 100%; }
+}
 .photo-viewer { width: min(100% - 2rem, 960px); }
 .photo-viewer img { display: block; max-width: 100%; max-height: 70dvh; margin: 0 auto 1rem; object-fit: contain; border-radius: 8px; }
 /* Drawing (shared editor in cloud/shared/drawing-editor.mjs): the paper is always white, like the saved picture. */

@@ -1313,6 +1313,25 @@
   margin-top: 6px;
 }
 
+/* On a narrow card the browser's own player pushes its speaker and three dots past its edge, most of all when the volume
+   slider comes out (joplin #52). The times make room: while the mouse is on the player, and for good where they never fit.
+   The narrowest players also get a shorter time bar and slider. Sizes of Chromium's player: 288px fits all of it. */
+.jotdrop-card-voice-player { container-type: inline-size; }
+@container (max-width: 304px) {
+  @media (hover: hover) {
+    .jotdrop-card-voice-player:is(:hover, :focus)::-webkit-media-controls-current-time-display,
+    .jotdrop-card-voice-player:is(:hover, :focus)::-webkit-media-controls-time-remaining-display { display: none; }
+  }
+}
+@container (max-width: 236px) {
+  .jotdrop-card-voice-player::-webkit-media-controls-current-time-display,
+  .jotdrop-card-voice-player::-webkit-media-controls-time-remaining-display { display: none; }
+  .jotdrop-card-voice-player::-webkit-media-controls-timeline { min-width: 0; padding: 0 6px; overflow: hidden; }
+  .jotdrop-card-voice-player::-webkit-media-controls-volume-control-container { min-width: 32px; }
+  .jotdrop-card-voice-player::-webkit-media-controls-volume-slider { flex-shrink: 1; min-width: 0; }
+  .jotdrop-card-voice-player::-webkit-media-controls-volume-control-hover-background { max-width: 100%; }
+}
+
 .jotdrop-card-label {
   display: inline-flex;
   align-items: center;

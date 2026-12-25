@@ -5,12 +5,14 @@ the audio player on a card stay open until you tap somewhere else, and that tap 
 outside the player now only closes what the player has open. The browser draws those popups itself, so this checks the
 page's rule rather than the popup: a press on the player that did not play, pause, pick a speed or seek leaves it open;
 the next press outside it opens nothing and picks nothing up; the press after that opens the card. After play, pause or
-a drag along the time bar the next tap opens a card straight away. On the desktop and on a phone-sized touch screen."""
+a drag along the time bar the next tap opens a card straight away. On the desktop and on a phone-sized touch screen.
+On the desktop the volume slider also has to fit in the player on a narrow card (mrjo118, 9 Dec)."""
 import io
 import sys
 import wave
 sys.dont_write_bytecode = True
 from browser_check import main
+from playwright.sync_api import Error
 
 
 def silence(seconds):
@@ -21,6 +23,53 @@ def silence(seconds):
         w.setframerate(8000)
         w.writeframes(b"\x00\x00" * 8000 * seconds)
     return buf.getvalue()
+
+
+PARTS = {"-webkit-media-controls-volume-slider": "slider", "-webkit-media-controls-mute-button": "speaker", "-internal-media-controls-overflow-button": "dots"}
+
+
+def player_parts(page):
+    """Where the browser's own controls stand in the player: left and right edge, measured from the player's left edge."""
+    cdp = page.context.new_cdp_session(page)
+    left = page.locator(".note-card audio").bounding_box()["x"]
+    found = {}
+
+    def walk(node):
+        names = node.get("attributes") or []
+        part = PARTS.get(dict(zip(names[0::2], names[1::2])).get("pseudo"))
+        if part:
+            try:
+                quad = cdp.send("DOM.getBoxModel", {"backendNodeId": node["backendNodeId"]})["model"]["border"]
+                found[part] = min(quad[0::2]) - left, max(quad[0::2]) - left
+            except Error:
+                pass  # not on the screen
+        for child in (node.get("shadowRoots") or []) + (node.get("children") or []):
+            walk(child)
+    walk(cdp.send("DOM.getDocument", {"depth": -1, "pierce": True})["root"])
+    cdp.detach()
+    assert set(found) == set(PARTS.values()), f"the player of this browser has other parts: {found}"
+    return found
+
+
+def check_volume_fits(page):
+    """At every width a card gives the player, the speaker, the open volume slider and the three dots stay inside it (#52)."""
+    page.evaluate("() => { const card = document.querySelector('.note-card audio').closest('.note-card'); card.style.overflow = 'visible'; card.style.zIndex = '5'; }")
+    for width in (144, 160, 176, 194, 208, 220, 241, 262, 284, 300, 340):
+        page.evaluate("(w) => { document.querySelector('.note-card audio').style.width = w + 'px'; }", width)
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(250)
+        rest = player_parts(page)
+        assert rest["dots"][1] <= width - 8, f"{width}px: the three dots stick out of the player: {rest}"
+        box = page.locator(".note-card audio").bounding_box()
+        page.mouse.move(box["x"] + sum(rest["speaker"]) / 2, box["y"] + box["height"] / 2)
+        for _ in range(20):  # the slider takes a moment to slide out
+            page.wait_for_timeout(100)
+            out = player_parts(page)
+            if out["slider"][1] - out["slider"][0] >= (50 if width >= 194 else 14):
+                break
+        else:
+            raise AssertionError(f"{width}px: the volume slider did not come out: {out}")
+        assert out["slider"][0] >= 42 and out["dots"][1] <= width - 8, f"{width}px: with the volume slider out the controls do not fit: {out}"
 
 
 def check(browser, url, token, phone):
@@ -224,21 +273,18 @@ def check(browser, url, token, phone):
         close_editor()
 
         if not phone:
-            # The desktop volume slider stays out after it was moved, until a click elsewhere: that click only closes it. The
-            # player gets the size of the one on a Joplin card, where the slider sits at a known place.
-            page.evaluate("() => { const a = document.querySelector('.note-card audio'); a.style.width = '208px'; a.style.height = '36px'; }")
-            page.wait_for_timeout(300)
+            # The desktop volume slider stays out after it was moved, until a click elsewhere: that click only closes it.
             a = player()
             y = a["y"] + a["height"] / 2
-            page.mouse.move(a["x"] + a["width"] - 40, y)
+            page.mouse.move(a["x"] + sum(player_parts(page)["speaker"]) / 2, y)
             page.wait_for_timeout(500)
             page.evaluate("document.querySelector('.note-card audio').volume = 1")
             page.evaluate("window.mediaEvents = []")
-            box = player()
-            page.mouse.click(box["x"] + box["width"] - 20, y)
+            sx = a["x"] + sum(player_parts(page)["slider"]) / 2
+            page.mouse.click(sx, y)
             page.wait_for_timeout(300)
             if "volumechange" not in page.evaluate("window.mediaEvents"):
-                under = page.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); return e && (e.tagName + '.' + e.className); }", [box["x"] + box["width"] - 20, y])
+                under = page.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); return e && (e.tagName + '.' + e.className); }", [sx, y])
                 raise SystemExit(f"desktop: could not reach the volume slider in this browser ({page.evaluate('window.mediaEvents')}, under the pointer {under}); check the player layout")
             x, y = card_point("Card B")
             press(x, y)
@@ -246,6 +292,7 @@ def check(browser, url, token, phone):
             press(x, y)
             assert opened(), "desktop: the click after closing the volume slider did not open the card"
             close_editor()
+            check_volume_fits(page)
         assert not errors, errors
         return {where: "ok"}
     finally:
