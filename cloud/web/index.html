@@ -233,6 +233,7 @@
       <section id="items" class="note-grid" aria-label="Notes"></section>
       <input id="card-attach-file" type="file" multiple hidden aria-label="Attach files to a note">
       <section id="devices-panel" hidden aria-label="Devices and recovery">
+        <details id="other-devices" class="other-devices"><summary>JotDrop on your other devices</summary><div class="other-apps"></div></details>
         <h2>Connected devices</h2><p>Revoking access prevents future cloud requests. It cannot erase files already downloaded.</p>
         <div id="device-list"></div>
         <section id="sync-choice" class="sync-choice" aria-labelledby="sync-choice-heading" hidden></section>
@@ -672,6 +673,21 @@
       <p id="secure-message" role="status"></p>
       <div class="dialog-actions"><button id="secure-skip" type="button">Later</button><button class="primary" type="submit">Turn on</button></div>
     </form>
+  </dialog>
+  <template id="other-apps">
+    <p>Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. Free syncs 2 devices, JotDrop Plus syncs them all.</p>
+    <ul>
+      <li><strong>On your Android phone or tablet</strong> Install <a href="https://play.google.com/store/apps/details?id=com.diexar.keepcapture" target="_blank" rel="noopener noreferrer">JotDrop from Google Play</a> and sign in with the same account.</li>
+      <li><strong>In Obsidian</strong> Install the <a href="https://community.obsidian.md/plugins/jotdrop" target="_blank" rel="noopener noreferrer">JotDrop plugin for Obsidian</a> and log in under Cloud sync in its settings.</li>
+      <li><strong>In Joplin</strong> Install the <a href="https://joplinapp.org/plugins/plugin/net.jotdrop.joplin/" target="_blank" rel="noopener noreferrer">JotDrop plugin for Joplin</a> on your computer and connect it with a pairing code from Devices &amp; recovery. Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.</li>
+      <li><strong>In Chrome</strong> The <a href="https://chromewebstore.google.com/detail/jotdrop-web-clipper/mkgcicjljogifeaccaclbcoemllmgjfo" target="_blank" rel="noopener noreferrer">JotDrop Web Clipper</a> saves web pages to your notes. Connect it with a pairing code from Devices &amp; recovery.</li>
+    </ul>
+  </template>
+  <dialog id="other-devices-dialog" aria-labelledby="other-devices-title">
+    <h2 id="other-devices-title">Next: JotDrop on your other devices</h2>
+    <div class="other-apps"></div>
+    <p class="dialog-note">You can find this list again in Devices &amp; recovery.</p>
+    <div class="dialog-actions"><button id="other-devices-done" class="primary" type="button">Got it</button></div>
   </dialog>
   <dialog id="recovery-dialog" aria-labelledby="recovery-title">
     <h2 id="recovery-title">Keep your recovery code safe</h2>

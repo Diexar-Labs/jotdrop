@@ -61,6 +61,7 @@ def check_list_link(browser, url, codes):
         owner.locator("#recovery-saved").check()
         owner.locator("#finish-recovery").click()
         owner.locator("#secure-later").click()
+        owner.locator("#other-devices-done").click()
         owner.locator("#new-note").click()
         owner.locator("#note-title").fill("Groceries")
         fill_body(owner, "- [ ] milk\n- [ ] eggs\n- [ ] bread\n")

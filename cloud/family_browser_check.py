@@ -42,6 +42,9 @@ def check_family(browser, url, codes, database):
         page.locator("#recovery-saved").check()
         page.locator("#finish-recovery").click()
         page.locator("#secure-later").click()
+        # Whoever comes for an invitation or a plan goes straight on with that.
+        if path == "/":
+            page.locator("#other-devices-done").click()
         return page
 
     ana = sign_up("ana@example.com")

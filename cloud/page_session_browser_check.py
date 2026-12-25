@@ -71,6 +71,7 @@ def check_page_session(browser, url, codes, database):
         page.locator("#recovery-saved").check()
         page.locator("#finish-recovery").click()
         page.locator("#secure-later").click()
+        page.locator("#other-devices-done").click()
         page.locator("#workspace").wait_for()
 
     def log_in(page, email, stay):

@@ -59,6 +59,7 @@ def check_mail(browser, url, smtp_port, codes, shots):
     page.locator("#recovery-saved").check()
     page.locator("#finish-recovery").click()
     page.locator("#secure-later").click()
+    page.locator("#other-devices-done").click()
     page.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
 
     # 1. The section sits under Devices & recovery; without Plus the button explains instead of enabling.

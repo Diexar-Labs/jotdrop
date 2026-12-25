@@ -290,16 +290,16 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
             else {
                 // The recovery code and what follows it come first: a question opened now would lie on top of them.
                 snapshotFlow { CloudAccountFlow.recoveryCode == null && CloudAccountFlow.secureOffer == null && !CloudAccountFlow.totpTurnedOn &&
-                    CloudAccountFlow.heldBySignIn == null }.first { it }
+                    !CloudAccountFlow.otherDevices && CloudAccountFlow.heldBySignIn == null }.first { it }
                 askEnable()
             }
         }
         wasConnected = connected
     }
     // Just signed in, from anywhere: to the notes once sync runs and the recovery code is saved.
-    if (justSignedIn) LaunchedEffect(status?.enabled, CloudAccountFlow.recoveryCode, CloudAccountFlow.secureOffer, CloudAccountFlow.totpTurnedOn, CloudAccountFlow.heldBySignIn) {
+    if (justSignedIn) LaunchedEffect(status?.enabled, CloudAccountFlow.recoveryCode, CloudAccountFlow.secureOffer, CloudAccountFlow.totpTurnedOn, CloudAccountFlow.otherDevices, CloudAccountFlow.heldBySignIn) {
         if (status?.enabled == true && CloudAccountFlow.recoveryCode == null && CloudAccountFlow.secureOffer == null && !CloudAccountFlow.totpTurnedOn &&
-            CloudAccountFlow.heldBySignIn == null) onSignedIn()
+            !CloudAccountFlow.otherDevices && CloudAccountFlow.heldBySignIn == null) onSignedIn()
     }
     // From the line on the board: straight to Devices, with this phone ticked for "Sync here instead".
     LaunchedEffect(CloudActivity.openDevices, status?.connected) {
@@ -386,6 +386,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                     }
                 } else if (tab == 2) {
                     if (devices.isEmpty()) item { Text("Tap Refresh to see the devices connected to your cloud.") }
+                    else item(key = "other-devices") { OtherDevicesCard(status!!.server, open = devices.count { !it.optBoolean("revoked") } == 1) }
                     // Who syncs shows only while the plan syncs fewer devices than are signed in.
                     val choosing = status?.plan?.takeIf(CloudSyncHold::choosing)
                     items(devices, key = { it.getString("id") }) { device ->
@@ -536,6 +537,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     }
     CloudRecoveryDialog()
     CloudSecureOfferDialog { cloud() }
+    status?.takeIf { it.connected }?.let { OtherDevicesDialog(it.server) }
     CloudAccountFlow.heldBySignIn?.let { name -> AlertDialog(onDismissRequest = { CloudAccountFlow.heldBySignIn = null }, title = { Text("Sync runs on this phone") },
         text = { Text("Sync now runs on this phone, and $name is on hold. Your notes stay on it. You can change that under Devices.") },
         confirmButton = { TextButton(onClick = { CloudAccountFlow.heldBySignIn = null }) { Text("OK") } }) }

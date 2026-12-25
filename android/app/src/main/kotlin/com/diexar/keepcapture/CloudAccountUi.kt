@@ -79,6 +79,8 @@ internal object CloudAccountFlow {
     var secureOffer by mutableStateOf<CloudSecureOffer?>(null)
     /** The confirmation is still on screen, so the screen must not close under it. */
     var totpTurnedOn by mutableStateOf(false)
+    /** A brand-new account, until it has seen where else JotDrop runs ([OtherDevicesDialog]). */
+    var otherDevices by mutableStateOf(false)
     /** An authenticator being set up, in settings or in the offer, until it is turned on or cancelled. */
     var totpSetup by mutableStateOf<CloudTotpSetup?>(null)
     /** Signing in in place of another device put this device on hold: its name, until the person has read it. */
@@ -384,6 +386,7 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                     CloudSyncManager.connectAccount(context, result.client, own = true)
                     startAgain()
                     flow.secureOffer = result.secureOffer
+                    flow.otherDevices = true
                 } } }, enabled = !busy && code.length == 6) { Text("Create account") }
                 TextButton(onClick = ::startAgain, enabled = !busy) { Text("Start again") }
             }
@@ -400,6 +403,7 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                         keepRecoveryCode(context, result.recoveryCode)
                         CloudSyncManager.connectAccount(context, result.client, own = true)
                         startAgain()
+                        flow.otherDevices = true
                     } } }, enabled = !busy) { Text("Create my cloud and start syncing") }
                 } else {
                     Text("Only your own devices hold the key to your notes. Get it from a device that is signed in, or with your recovery code.")

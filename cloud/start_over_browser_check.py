@@ -59,6 +59,7 @@ def check_start_over(browser, url, codes, database):
         page.locator("#secure-dialog").wait_for()
         if not authenticator:
             page.locator("#secure-later").click()
+            page.locator("#other-devices-done").click()
             return None
         page.locator("#secure-start").click()
         page.locator("#secure-qr svg").wait_for()
@@ -66,6 +67,7 @@ def check_start_over(browser, url, codes, database):
         page.locator("#secure-code").fill(totp(secret))
         page.locator('#secure-form button[type="submit"]').click()
         page.locator("#secure-dialog").wait_for(state="hidden")
+        page.locator("#other-devices-done").click()
         return secret
 
     def start_over(page, email):
@@ -129,6 +131,7 @@ def check_start_over(browser, url, codes, database):
     other.locator("#finish-recovery").click()
     other.locator("#workspace").wait_for()
     assert other.locator("#restart-notice").is_hidden()
+    assert not other.locator("#other-devices-dialog").is_visible(), "Starting over is not a new account."
 
     # With an authenticator: its code is asked first, and "I lost my authenticator app too" turns it into the 7 days.
     guard = open_page()

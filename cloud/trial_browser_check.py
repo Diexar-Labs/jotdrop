@@ -43,6 +43,7 @@ def check_trial(browser, url, codes, shots):
     page.locator("#recovery-saved").check()
     page.locator("#finish-recovery").click()
     page.locator("#secure-later").click()
+    page.locator("#other-devices-done").click()
 
     # 1. Right after signing up: Plus, counting down from 14 days, no nudge yet and no trial button anywhere.
     status = page.locator("#plan-status")
