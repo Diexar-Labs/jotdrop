@@ -7,7 +7,6 @@
     <string name="sync_hold_here">Stattdessen hier synchronisieren</string>
     <string name="sync_hold_devices">Geräte</string>
     <string name="sync_hold_check">Erneut prüfen</string>
-    <string name="sync_hold_plus">JotDrop Plus synchronisiert alle deine Geräte. Upgraden kannst du auf unserer Website.</string>
     <string name="sync_ending_text">Dein Tarif synchronisiert %1$d Geräte. Ab %2$s ruht die Synchronisierung auf: %3$s. Deine Notizen bleiben dort.</string>
     <string name="sync_ending_some">einigen deiner Geräte</string>
     <string name="sync_ending_choose">Geräte wählen</string>

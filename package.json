@@ -23,6 +23,7 @@
     "check:android-navigation": "node scripts/check-android-navigation.cjs",
     "check:android-startup": "node scripts/check-android-startup.cjs",
     "check:android-play-policy": "node scripts/check-android-play-policy.cjs",
+    "check:android-variants": "node scripts/check-android-variants.mjs",
     "check:plugin-labels": "node scripts/check-plugin-labels.cjs",
     "check:plugin-expires": "node scripts/check-plugin-expires.cjs",
     "check:sync-hold-obsidian": "node scripts/check-sync-hold.cjs",

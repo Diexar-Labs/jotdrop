@@ -91,7 +91,7 @@ Step-by-step instructions for each part are under [Install](#install).
 
 - **Share from any app** on Android: links, text and images become a card. A shared link gets a preview with title, picture and source.
 - **Type, dictate or record.** Write a note, use Android's speech recognition, or record a voice memo with one tap, on Android (`.m4a`), in Obsidian (`.webm`) and in the web app.
-- **Text from photos (OCR).** Take or pick a photo and turn its text into a note. On Android this uses ML Kit on your phone; in Obsidian and the web app it runs on your own device too, for English and Dutch.
+- **Text from photos (OCR).** Take or pick a photo and turn its text into a note. On Android this happens on your phone; in Obsidian and the web app it runs on your own device too, for English and Dutch.
 - **Photo notes.** Add a photo as a card from the camera or the gallery.
 - **Attach any file.** Put a PDF, a spreadsheet or any other file on a note: with **Attach file** in the editor or the card menu, by dragging it onto a card in the web app and Obsidian, by pasting a screenshot, or by sharing it to JotDrop from another app on Android and choosing a new note or an existing one. The note shows it as a chip with the name and size.
 - **Clip the web.** Save the page you're on with Chrome, including your selected text, tags, color and pin.
@@ -330,7 +330,7 @@ Without JotDrop Cloud, the Obsidian plugin goes online only for these things:
 
 If you sign in to the optional JotDrop Cloud, the plugin also connects to `app.jotdrop.net` to sign in and to sync your notes and attachments, encrypted on your device first. With JotDrop Plus you can switch on "Use this key on all my devices" for Ask JotDrop. The plugin then seals the AI service, key and model, and your own address if you use one, with your workspace key, and sends only that sealed copy to `app.jotdrop.net`, which cannot open it. Your other devices offer the key, and use it after you agree. The plugin checks for a shared key when you open the Ask JotDrop settings, when you open Ask JotDrop without a key, and about once a day after a sync while it uses a shared key. The cloud needs an account. Its free plan needs no payment details; JotDrop Plus is a paid plan, bought on the website.
 
-On Android, text recognition in photos runs on your phone with Google's ML Kit, which sends technical diagnostics to Google, as the [Android privacy policy](docs/android-privacy-policy.md) explains.
+On Android, text recognition in photos runs on your phone. The Google Play version uses Google's ML Kit, which sends technical diagnostics to Google, as the [Android privacy policy](docs/android-privacy-policy.md) explains. The APK on GitHub uses the open source PaddleOCR instead, which sends nothing. It has none of Google's closed parts (ML Kit and Google Play services): a document is scanned with your phone's own camera app, Google sign-in opens in your browser, and it reads Latin letters only (the Google Play version also reads Chinese and Hindi). Both versions have LiteRT-LM, Google's open source library that runs Gemma if you choose AI on your phone.
 
 ## FAQ
 
@@ -435,9 +435,9 @@ npm run build
 
 ```bash
 npm run android:release
-# APK at android/app/build/outputs/apk/release/app-release.apk
-npm run android:verify -- android/app/build/outputs/apk/release/app-release.apk
-npm run android:install -- android/app/build/outputs/apk/release/app-release.apk
+# APK at android/app/build/outputs/apk/open/release/app-open-release.apk
+npm run android:verify -- android/app/build/outputs/apk/open/release/app-open-release.apk
+npm run android:install -- android/app/build/outputs/apk/open/release/app-open-release.apk
 ```
 
 Always use the optimized release build: debug APKs are disabled because Compose debug builds scroll too slowly. `npm run android:test-release` builds the same optimized variant for local testing; `android:release` requires a clean checkout at `origin/main`.
@@ -446,7 +446,7 @@ Always use the optimized release build: debug APKs are disabled because Compose 
 
 ## Credits
 
-Built by [Diexar Labs](https://github.com/Diexar-Labs) with [Obsidian's plugin API](https://docs.obsidian.md/Plugins/Getting+started/Build+a+plugin), [Jetpack Compose](https://developer.android.com/jetpack/compose), Google's [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition) and [Tesseract.js](https://github.com/naptha/tesseract.js). Inspired by Google Keep (the good parts) and by the belief that your notes belong to you.
+Built by [Diexar Labs](https://github.com/Diexar-Labs) with [Obsidian's plugin API](https://docs.obsidian.md/Plugins/Getting+started/Build+a+plugin), [Jetpack Compose](https://developer.android.com/jetpack/compose), Google's [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition), [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) with [ONNX Runtime](https://github.com/microsoft/onnxruntime) and [Tesseract.js](https://github.com/naptha/tesseract.js). Inspired by Google Keep (the good parts) and by the belief that your notes belong to you.
 
 The sample video card shows *Big Buck Bunny* by the Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), used without endorsement.
 

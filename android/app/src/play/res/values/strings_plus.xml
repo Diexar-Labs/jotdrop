@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every sentence about getting JotDrop Plus in the Google Play version. The app sells nothing itself, so it may name the
+     website in words: no price, no link and no button (Google Play payments policy, check:android-play-policy). The
+     sentences without a translation are on the JotDrop Cloud screens, which are in English. -->
+<resources>
+    <string name="plus_more">JotDrop Plus adds more storage, devices and history. Upgrade on our website.</string>
+    <string name="plus_restore">Replaced more than 30 days ago. JotDrop Plus restores it; see our website.</string>
+    <string name="plus_weekly_copy">A weekly copy of your notes in a folder of your choice is part of JotDrop Plus. See our website.</string>
+    <string name="plus_devices">JotDrop Plus syncs all your devices. Upgrade on our website.</string>
+    <string name="plus_mail">Mail to JotDrop is part of JotDrop Plus. Upgrade on our website.</string>
+    <string name="plus_try">You can try it free for 14 days on our website.</string>
+    <string name="plus_share">The free plan shares one note. JotDrop Plus shares more; see our website.</string>
+    <string name="attach_plus">JotDrop Plus takes files up to 200 MB. Upgrade on our website.</string>
+    <string name="sync_hold_plus">JotDrop Plus syncs all your devices. Upgrade on our website.</string>
+</resources>

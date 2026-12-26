@@ -10,7 +10,7 @@ import { findTool, runTool } from "./android-tools.mjs";
 // Android 8 can only read the v2 signature, which has to stay with the retired key.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = path.join(root, "android", "app");
-const apk = path.join(app, "build", "outputs", "apk", "release", "app-release.apk");
+const apk = path.join(app, "build", "outputs", "apk", "open", "release", "app-open-release.apk");
 const encoded = process.env.JOTDROP_GITHUB_KEYSTORE_BASE64;
 if (!encoded || !process.env.JOTDROP_GITHUB_KEYSTORE_PASSWORD) {
   throw new Error("The release key is not available, so this APK cannot be published.");

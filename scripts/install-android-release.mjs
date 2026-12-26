@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const apk = path.resolve(process.argv[2] || path.join(root, "android", "app", "build", "outputs", "apk", "release", "app-release.apk"));
+const apk = path.resolve(process.argv[2] || path.join(root, "android", "app", "build", "outputs", "apk", "open", "release", "app-open-release.apk"));
 
 execFileSync(process.execPath, ["scripts/verify-android-apk.mjs", apk], {
   cwd: root,

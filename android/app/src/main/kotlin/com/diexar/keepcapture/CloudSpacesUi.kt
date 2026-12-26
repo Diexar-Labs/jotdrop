@@ -40,9 +40,6 @@ import org.json.JSONObject
 internal class KnownSpace(val id: String, val key: String, val name: String, val others: List<String>, val frozen: Boolean, val gone: Boolean, val owner: Boolean)
 
 internal object CloudSpacesFlow {
-    // No link and no price: Google allows telling people where to upgrade, not sending them there.
-    private const val FREE_SHARES_ONE = "The free plan shares one note. JotDrop Plus shares more; see our website."
-
     /** From an invitation link, until it is used or put aside. */
     var invitation by mutableStateOf<String?>(null)
 
@@ -75,12 +72,12 @@ internal object CloudSpacesFlow {
             else try {
                 CloudSpaces.create(client, newName, me).also { remember(context, it.first, it.second, newName, true) }
             } catch (error: CloudRequestException) {
-                if (error.code == "plus-required") throw CloudSyncException(FREE_SHARES_ONE)
+                if (error.code == "plus-required") throw CloudSyncException(context.getString(R.string.plus_share))
                 throw error
             }
         if (spaceId != null) runCatching { CloudSpaces.setMemberName(client, id, key, me) }
         val files = CloudSpaces.files(client, id, key)
-        if (files.call("/status").optJSONObject("plan")?.optString("name") != "plus" && Storage.noteCountInSpace(context, id) >= 1) throw CloudSyncException(FREE_SHARES_ONE)
+        if (files.call("/status").optJSONObject("plan")?.optString("name") != "plus" && Storage.noteCountInSpace(context, id) >= 1) throw CloudSyncException(context.getString(R.string.plus_share))
         Storage.moveNoteToSpace(context, note, id).getOrThrow()
         return id
     }

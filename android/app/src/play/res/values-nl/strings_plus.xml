@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="attach_plus">JotDrop Plus neemt bestanden tot 200 MB. Upgraden kan op onze website.</string>
+    <string name="sync_hold_plus">JotDrop Plus synchroniseert al je apparaten. Upgraden kan op onze website.</string>
+</resources>

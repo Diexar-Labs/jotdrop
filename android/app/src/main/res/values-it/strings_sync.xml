@@ -7,7 +7,6 @@
     <string name="sync_hold_here">Sincronizza qui</string>
     <string name="sync_hold_devices">Dispositivi</string>
     <string name="sync_hold_check">Controlla di nuovo</string>
-    <string name="sync_hold_plus">JotDrop Plus sincronizza tutti i tuoi dispositivi. Puoi passare a Plus sul nostro sito web.</string>
     <string name="sync_ending_text">Il tuo piano sincronizza %1$d dispositivi. Dal %2$s la sincronizzazione va in attesa su: %3$s. Le tue note restano lì.</string>
     <string name="sync_ending_some">alcuni dei tuoi dispositivi</string>
     <string name="sync_ending_choose">Scegli i dispositivi</string>

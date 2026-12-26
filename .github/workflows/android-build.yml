@@ -122,16 +122,23 @@ jobs:
 
       - name: Validate Android compilation on pull request
         if: github.event_name == 'pull_request'
-        run: ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
+        run: ./gradlew :app:compilePlayDebugKotlin :app:compileOpenDebugKotlin --no-daemon --stacktrace
+
+      # Which parts each version has, and that no release of either can be built without the version gate.
+      - name: Check the two Android versions
+        working-directory: .
+        run: npm run check:android-variants && npm run check:android-play-policy
 
       - name: Verify release source
         if: github.event_name != 'pull_request'
         working-directory: .
         run: npm run verify:release
 
+      # The APK is the open version. Google Play's bundle is built here only to know that it builds; the one that is
+      # uploaded there is made on its own, with the upload key.
       - name: Build release APK
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:assembleOpenRelease :app:bundlePlayRelease -Pjotdrop.updateCheck=true --no-daemon --stacktrace
 
       # Builds of main stay on the public test key: only a release tag may use the release key.
       - name: Sign the public APK with the release key
@@ -146,7 +153,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p artifacts/plugin
-          cp app/build/outputs/apk/release/app-release.apk artifacts/jotdrop.apk
+          cp app/build/outputs/apk/open/release/app-open-release.apk artifacts/jotdrop.apk
           cp ../main.js ../manifest.json ../styles.css artifacts/plugin/
           node ../scripts/write-build-info.mjs artifacts/BUILD-INFO.txt
 

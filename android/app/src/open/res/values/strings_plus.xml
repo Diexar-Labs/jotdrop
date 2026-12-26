@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every sentence about getting JotDrop Plus in the open version (F-Droid and the APK on GitHub). PlusLine puts a button to
+     jotdrop.net under it. The sentences without a translation are on the JotDrop Cloud screens, which are in English. -->
+<resources>
+    <string name="plus_more">JotDrop Plus adds more storage, devices and history.</string>
+    <string name="plus_restore">Replaced more than 30 days ago. JotDrop Plus restores it.</string>
+    <string name="plus_weekly_copy">A weekly copy of your notes in a folder of your choice is part of JotDrop Plus.</string>
+    <string name="plus_devices">JotDrop Plus syncs all your devices.</string>
+    <string name="plus_mail">Mail to JotDrop is part of JotDrop Plus.</string>
+    <string name="plus_try">You can try it free for 14 days on jotdrop.net.</string>
+    <string name="plus_share">The free plan shares one note. JotDrop Plus shares more; see jotdrop.net.</string>
+    <string name="attach_plus">JotDrop Plus takes files up to 200 MB. See jotdrop.net.</string>
+    <string name="sync_hold_plus">JotDrop Plus syncs all your devices.</string>
+</resources>

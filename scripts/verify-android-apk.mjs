@@ -5,14 +5,14 @@ import { RELEASE_CERT_SHA256, RETIRED_CERT_SHA256, findTool, runTool } from "./a
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const androidDir = path.join(root, "android");
-const defaultApk = path.join(androidDir, "app", "build", "outputs", "apk", "release", "app-release.apk");
+const defaultApk = path.join(androidDir, "app", "build", "outputs", "apk", "open", "release", "app-open-release.apk");
 const args = process.argv.slice(2);
 const expectReleaseKey = args.includes("--github-key");
 const apk = path.resolve(args.find((arg) => !arg.startsWith("--")) || defaultApk);
 
-if (!apk.endsWith(`${path.sep}apk${path.sep}release${path.sep}app-release.apk`)) {
-  throw new Error(`Only the R8 release APK is accepted: ${defaultApk}`);
-}
+const variant = ["open", "play"].find((name) => apk.endsWith(path.join("apk", name, "release", `app-${name}-release.apk`)));
+if (!variant) throw new Error(`Only an R8 release APK is accepted: ${defaultApk}`);
+if (expectReleaseKey && variant !== "open") throw new Error("The public APK is the open version.");
 if (!fs.existsSync(apk)) throw new Error(`Release APK not found: ${apk}`);
 
 const gradle = fs.readFileSync(path.join(androidDir, "app", "build.gradle.kts"), "utf8");

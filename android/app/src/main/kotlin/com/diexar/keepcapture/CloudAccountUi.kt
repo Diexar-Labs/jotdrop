@@ -35,13 +35,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -196,18 +189,13 @@ internal fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, label: Stri
 
 /** Google first offers Android's own account picker; without it (no Play services, or not set up for this build) the browser signs in. */
 private suspend fun startProviderSignIn(context: Context, server: String, name: String) {
-    val clientId = if (name == "google") io { CloudAccount.googleClientId(server) } else null
+    val clientId = if (name == "google" && GooglePicker.AVAILABLE) io { CloudAccount.googleClientId(server) } else null
     if (clientId != null) {
         val verifier = CloudCrypto.token()
-        val option = GetSignInWithGoogleOption.Builder(clientId).setNonce(CloudCrypto.hashToken(verifier)).build()
-        val credential = try { CredentialManager.create(context).getCredential(context, GetCredentialRequest(listOf(option))).credential }
-            catch (_: GetCredentialCancellationException) { return }
-            catch (_: GetCredentialException) { null }
-        if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        val done = GooglePicker.pick(context, clientId, CloudCrypto.hashToken(verifier)) { token ->
             CloudAccountFlow.provider = io { CloudAccount.googleIdTicket(server, token, verifier) }
-            return
         }
+        if (done) return
     }
     val start = io { CloudAccount.startProviderSignIn(server, name) }
     io { CloudPreviewStore(context).saveProviderStart(JSONObject().put("url", start.url).put("verifier", start.verifier)) }
