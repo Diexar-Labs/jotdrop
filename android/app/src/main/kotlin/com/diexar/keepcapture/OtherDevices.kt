@@ -37,7 +37,7 @@ private fun OtherDevicesList(server: String, known: Set<String> = emptySet()) {
     val address = server.substringAfter("//")
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. " +
-            "Free syncs 2 devices, JotDrop Plus syncs them all.", style = MaterialTheme.typography.bodyMedium)
+            "How many of them sync depends on your plan, and JotDrop Plus syncs them all.", style = MaterialTheme.typography.bodyMedium)
         if ("web" !in known) {
             Place("On your computer", "Open $address in your browser and log in with the same account. There is nothing to install.")
             OutlinedButton(onClick = {
