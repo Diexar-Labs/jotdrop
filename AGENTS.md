@@ -23,10 +23,10 @@ implementation or release work.
    Run `npm run verify:base` yourself before trusting a local build.
 10. Never increase Android `versionCode` to force-install an older source tree.
 11. Debug APK generation and installation are disabled because debug Compose
-    builds have unusable scroll performance. Use `compileDebugKotlin` only for
+    builds have unusable scroll performance. Use `compilePlayDebugKotlin` and `compileOpenDebugKotlin` only for
     compile validation.
 12. Use `npm run android:release` for the R8 release APK. Use only the printed
-    `android/app/build/outputs/apk/release/app-release.apk` path.
+    `android/app/build/outputs/apk/open/release/app-open-release.apk` path.
 13. Before merge, use `npm run android:test-release` for a local R8 test APK;
     it is never a production release and remains distinct from
     `npm run android:release`.

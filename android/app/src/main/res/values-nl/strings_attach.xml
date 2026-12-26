@@ -4,7 +4,6 @@
     <string name="attach_done_one">%1$s toegevoegd.</string>
     <string name="attach_done_many">%1$d bestanden toegevoegd.</string>
     <string name="attach_too_large">\"%1$s\" is groter dan %2$s, het maximum per bestand van je abonnement. Het is niet toegevoegd.</string>
-    <string name="attach_plus">JotDrop Plus neemt bestanden tot 200 MB. Upgraden kan op onze website.</string>
     <string name="attach_failed">%1$s kon niet worden toegevoegd: %2$s</string>
     <string name="attach_unreadable">JotDrop kan dit bestand niet lezen.</string>
     <string name="attach_open">%1$s openen</string>

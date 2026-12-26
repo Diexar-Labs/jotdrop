@@ -71,6 +71,27 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Two versions of the same app, with one package name. "play" goes to Google Play. "open" has none
+    // of Google's closed parts (ML Kit, Play services): it is the APK on GitHub, and F-Droid can build it from source.
+    // What differs lives in src/play and src/open, nowhere else.
+    flavorDimensions += "store"
+    productFlavors {
+        create("play") {
+            dimension = "store"
+            buildConfigField("boolean", "UPDATE_CHECK", "false")
+        }
+        create("open") {
+            dimension = "store"
+            proguardFile("open-rules.pro")
+            // Off unless our own build asks for it: F-Droid brings its own updates, and an app there may not look for them itself.
+            buildConfigField("boolean", "UPDATE_CHECK", "${providers.gradleProperty("jotdrop.updateCheck").orNull == "true"}")
+        }
+    }
+
+    // The open text reader brings 23 MB for old 32-bit Intel chips, which no phone with Android 8 has. The app still installs
+    // there, because the small file next to it stays; only reading text in a photo says that it cannot.
+    packaging { jniLibs { excludes += "lib/x86/libonnxruntime.so" } }
+
     buildFeatures {
         viewBinding = true
         compose = true
@@ -102,24 +123,19 @@ val verifyReleaseSource = tasks.register<Exec>("verifyReleaseSource") {
     commandLine("node", "scripts/verify-release-source.mjs", verificationMode)
 }
 
-tasks.matching {
-    it.name == "assembleRelease" ||
-        it.name == "bundleRelease" ||
-        it.name == "packageRelease" ||
-        it.name == "installRelease"
-}.configureEach {
-    dependsOn(verifyReleaseSource)
+// F-Droid builds a release from its tag, which is never the head of main any more. Only that build skips this check, and
+// only for the open version; scripts/check-android-variants.mjs keeps the property out of our own builds.
+val fdroidBuild = providers.gradleProperty("jotdrop.fdroid").orNull == "true"
+val releaseTask = Regex("(assemble|bundle|package|install)(Play|Open)?Release")
+tasks.matching { releaseTask.matches(it.name) }.configureEach {
+    if (!(fdroidBuild && name.contains("Open"))) dependsOn(verifyReleaseSource)
 }
 
 // Debug APKs have no R8 optimization and make Compose scrolling appear broken.
-// Keep compileDebugKotlin available for CI validation, but make every debug APK
+// Keep compilePlayDebugKotlin and compileOpenDebugKotlin available for CI validation, but make every debug APK
 // or debug install fail instead of silently becoming a test artifact.
-tasks.matching {
-    it.name == "assembleDebug" ||
-        it.name == "bundleDebug" ||
-        it.name == "packageDebug" ||
-        it.name == "installDebug"
-}.configureEach {
+val debugTask = Regex("(assemble|bundle|package|install)(Play|Open)?Debug")
+tasks.matching { debugTask.matches(it.name) }.configureEach {
     outputs.upToDateWhen { false }
     doFirst {
         throw GradleException(
@@ -134,9 +150,13 @@ tasks.matching {
 // ./gradlew :app:generateBaselineProfile (emulator API 33+ or rooted device).
 baselineProfile {
     mergeIntoMain = true
-    // Never generate during assembleRelease/CI; use the checked-in profile.
+    // Never generate during a release build or CI; use the checked-in profile.
     automaticGenerationDuringBuild = false
 }
+
+// Written as names, without quotes: that is how F-Droid's scanner (and our own check) tells the two versions apart.
+val playImplementation by configurations
+val openImplementation by configurations
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
@@ -167,21 +187,24 @@ dependencies {
     // ML Kit Text Recognition v2 — standalone (geen Play Services nodig). Bundelt
     // het Latijns-schrift-model in de APK (~3-4MB), zodat de app ook werkt op
     // toestellen zonder Google Play (en op GitHub-gedistribueerde builds).
-    implementation("com.google.mlkit:text-recognition:16.0.1")
+    playImplementation("com.google.mlkit:text-recognition:16.0.1")
+    // The open version reads with PaddleOCR's models on ONNX Runtime. Keep it at 1.23.2: from 1.29.0 on the Android library
+    // starts by itself and sends usage data to Microsoft (its docs/Privacy.md); check:android-variants stops a newer one.
+    openImplementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     // Paper drawer in China and India: Chinese and Devanagari readers from Play services (small;
     // fetched when a scan starts). Without Play services the Latin reader above still works.
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.2")
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
+    playImplementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.2")
+    playImplementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
     // Paper drawer: Google's document scanner, delivered by Play services (camera, edges, PDF).
-    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    playImplementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     // Argon2id for cloud accounts (docs/cloud-accounts-design.md); used directly, not as a JCA provider.
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     // Ask JotDrop on this phone, without a key: Google's LiteRT-LM runs a Gemma model the user downloads (Apache 2.0).
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
     // Android's own Google account picker for "Continue with Google"; the browser stays the fallback.
     // 1.3.0: the newest that builds against compileSdk 34.
-    implementation("androidx.credentials:credentials:1.3.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    playImplementation("androidx.credentials:credentials:1.3.0")
+    playImplementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    playImplementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

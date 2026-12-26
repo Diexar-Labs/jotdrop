@@ -7,7 +7,6 @@
     <string name="sync_hold_here">Hier synchroniseren</string>
     <string name="sync_hold_devices">Apparaten</string>
     <string name="sync_hold_check">Opnieuw kijken</string>
-    <string name="sync_hold_plus">JotDrop Plus synchroniseert al je apparaten. Upgraden kan op onze website.</string>
     <string name="sync_ending_text">Je abonnement synchroniseert %1$d apparaten. Vanaf %2$s staat synchroniseren in de wacht op: %3$s. Je notities blijven daar staan.</string>
     <string name="sync_ending_some">een paar van je apparaten</string>
     <string name="sync_ending_choose">Apparaten kiezen</string>

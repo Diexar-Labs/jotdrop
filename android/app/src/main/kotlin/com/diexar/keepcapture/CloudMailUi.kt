@@ -36,7 +36,7 @@ import org.json.JSONObject
 
 /**
  * The Mail to JotDrop card in JotDrop Cloud: the secret address, a new one, the sender filter and off.
- * Google Play: the card names JotDrop Plus and the website, with no price, link or button to a checkout.
+ * What it says about JotDrop Plus differs per version (PlusLine): the Google Play one has no price, link or button.
  */
 @Composable
 fun CloudMailSection(busy: Boolean, mail: JSONObject?, run: (suspend () -> Unit) -> Unit, cloud: suspend () -> CloudClient, onMail: (JSONObject?) -> Unit) {
@@ -75,8 +75,7 @@ fun CloudMailSection(busy: Boolean, mail: JSONObject?, run: (suspend () -> Unit)
 
     Text("Email anything to your own secret address and it becomes a note here, attachments included. Our server seals every incoming mail the moment it arrives, with a key only your devices hold.", style = MaterialTheme.typography.bodyMedium)
     if (!mail.optBoolean("enabled")) {
-        // Google Play allows naming the website, without a link or button, when the app sells nothing itself.
-        Text("Mail to JotDrop is part of JotDrop Plus. Upgrade on our website.", style = MaterialTheme.typography.bodySmall)
+        PlusLine(R.string.plus_mail)
         Button(onClick = { run { register(rotate = false, senders = emptyList()); notice = "Mail to JotDrop is on." } }, enabled = !busy && !mail.optString("domain").isNullOrEmpty(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Turn on Mail to JotDrop") }
         if (mail.optInt("pending") > 0) Text("${mail.optInt("pending")} sealed mail(s) from before are still waiting and will still become notes.", style = MaterialTheme.typography.bodySmall)

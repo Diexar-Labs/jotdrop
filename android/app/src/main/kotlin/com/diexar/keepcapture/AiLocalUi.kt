@@ -85,7 +85,7 @@ internal fun AiLocalBlock(model: String, onModel: (String) -> Unit, say: (String
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.ai_local_intro), style = MaterialTheme.typography.bodySmall)
-        // Apache 2.0 asks for the licence and the notices of what the app carries along (LiteRT-LM); Gemma's is the same licence.
+        // Apache 2.0 asks for the licence and the notices of what the app carries along; Gemma's is the same licence.
         Text(stringResource(R.string.ai_local_credit), style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = { licences = true }) { Text(stringResource(R.string.ai_local_licences)) }
         if (!AiLocal.supported) {
@@ -160,15 +160,18 @@ internal fun AiLocalBlock(model: String, onModel: (String) -> Unit, say: (String
     }
 }
 
-/** LiteRT-LM's licence and its notices for the libraries inside it, as it ships them (about 42,000 lines), line by line. */
+/**
+ * The licences of what the app carries along, as they come with it, line by line: LiteRT-LM with the libraries inside it
+ * (about 42,000 lines), and in the open version first those of its text reader.
+ */
 @Composable
 private fun AiLocalLicences(onClose: () -> Unit) {
     val context = LocalContext.current
     var lines by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(Unit) {
         lines = withContext(Dispatchers.IO) {
-            listOf("licenses/litertlm-LICENSE.txt", "licenses/litertlm-THIRD_PARTY_NOTICE.txt").flatMap { name ->
-                context.assets.open(name).bufferedReader().use { it.readLines() } + ""
+            context.assets.list("licenses").orEmpty().sortedWith(compareBy({ it.startsWith("litertlm") }, { it })).flatMap { name ->
+                context.assets.open("licenses/$name").bufferedReader().use { it.readLines() } + ""
             }
         }
     }

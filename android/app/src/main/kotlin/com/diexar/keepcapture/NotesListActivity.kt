@@ -18,11 +18,7 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import java.io.File
@@ -356,10 +352,7 @@ class NotesListActivity : ThemedComponentActivity() {
     }
 
     // Paper drawer: Google's document scanner (Play services) hands back the pages and a PDF.
-    private val scanLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode != RESULT_OK) return@registerForActivityResult
-        GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.let(::saveScan)
-    }
+    private val scanner = PaperScanner(this, ::saveScan)
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -572,33 +565,15 @@ class NotesListActivity : ThemedComponentActivity() {
         )
     }
 
-    /** Opens Google's document scanner; without Play services a photo with text recognition goes in the drawer instead. */
-    private fun launchScanner() {
-        val options = GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true)
-            .setPageLimit(20)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG, GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .build()
-        val fallback = {
-            Toast.makeText(this, R.string.scan_unavailable, Toast.LENGTH_LONG).show()
-            pendingPaper = true
-            launchCamera(withOcr = true)
-        }
-        OcrService.prepareOtherScripts(this)
-        try {
-            GmsDocumentScanning.getClient(options).getStartScanIntent(this)
-                .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
-                .addOnFailureListener { fallback() }
-        } catch (e: Exception) {
-            fallback()
-        }
+    /** Opens the document scanner; where there is none, a photo with text recognition goes in the drawer instead. */
+    private fun launchScanner() = scanner.start {
+        pendingPaper = true
+        launchCamera(withOcr = true)
     }
 
     /** Every page is read on this device, so search finds the paper; the note goes in the Paper drawer. */
-    private fun saveScan(scan: GmsDocumentScanningResult) {
-        val pages = scan.pages.orEmpty().map { it.imageUri }
-        if (pages.isEmpty() && scan.pdf == null) return
+    private fun saveScan(pages: List<Uri>, pdf: Uri?) {
+        if (pages.isEmpty() && pdf == null) return
         stateEpoch++
         lifecycleScope.launch {
             Toast.makeText(this@NotesListActivity, R.string.scan_running, Toast.LENGTH_SHORT).show()
@@ -606,7 +581,7 @@ class NotesListActivity : ThemedComponentActivity() {
                 .joinToString("\n\n")
             val title = text.lineSequence().map(String::trim).firstOrNull { line -> line.count(Char::isLetter) >= 4 }?.take(60)
                 ?: getString(R.string.scan_note_title, java.text.DateFormat.getDateInstance().format(java.util.Date()))
-            pendingScan.value = PendingScan(scan.pdf?.uri, pages.firstOrNull(), text, title, PaperDrawer.findExpiry(text).ifEmpty { null })
+            pendingScan.value = PendingScan(pdf, pages.firstOrNull(), text, title, PaperDrawer.findExpiry(text).ifEmpty { null })
         }
     }
 
@@ -632,7 +607,7 @@ class NotesListActivity : ThemedComponentActivity() {
             if (withOcr) {
                 Toast.makeText(this@NotesListActivity, R.string.ocr_running, Toast.LENGTH_SHORT).show()
             }
-            // OCR draait op de bron-URI vóór de kopie, omdat ML Kit een leesbare
+            // OCR draait op de bron-URI vóór de kopie, omdat de lezer een leesbare
             // Uri nodig heeft die in de huidige flow nog gegrant is.
             val ocrText: String = if (withOcr) {
                 val ocrResult = OcrService.recognizeFromUri(this@NotesListActivity, uri)
@@ -1079,7 +1054,6 @@ private fun NotesListScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val isPlayInstall = remember(context) { UpdateChecker.isPlayInstall(context) }
     var oneColumn by remember { mutableStateOf(Storage.getOneColumn(context)) }
     var straightCards by remember { mutableStateOf(Storage.getStraightCards(context)) }
     var cardImages by remember { mutableStateOf(Storage.getCardImages(context)) }
@@ -1597,13 +1571,14 @@ private fun NotesListScreen(
                                         context.startActivity(Intent(context, DuplicatesActivity::class.java))
                                     },
                                 )
-                                DropdownMenuItem(
+                                // F-Droid brings its own updates, so its build has nothing to look for.
+                                if (BuildConfig.FLAVOR == "play" || BuildConfig.UPDATE_CHECK) DropdownMenuItem(
                                     text = { Text(stringResource(R.string.update_check)) },
                                     leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) },
                                     onClick = {
                                         overflowOpen = false
                                         scope.launch {
-                                            if (isPlayInstall) {
+                                            if (BuildConfig.FLAVOR == "play") {
                                                 try {
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.diexar.keepcapture")))
                                                 } catch (e: Exception) {

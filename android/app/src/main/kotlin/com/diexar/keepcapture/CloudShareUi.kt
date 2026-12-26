@@ -265,9 +265,8 @@ internal fun ShareNoteScreen(note: Uri, startWithLink: Boolean, onOpenCloud: () 
                                 }
                                 loadLinks()
                             } catch (failure: CloudRequestException) {
-                                // No link and no price: Google allows telling people where to upgrade, not sending them there.
                                 if (failure.code != "plus-required") throw failure
-                                error = "${failure.serverMessage} You can try it free for 14 days on our website."
+                                error = "${failure.serverMessage} ${context.getString(R.string.plus_try)}"
                             }
                         } }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Make link") }
                     }

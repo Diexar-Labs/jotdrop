@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-// Run after :app:compileDebugKotlin with its classes, android.jar and Kotlin stdlib on the classpath.
+// Run after :app:compilePlayDebugKotlin with its classes, android.jar and Kotlin stdlib on the classpath.
 class CheckAndroidTransport {
     static final List<String> requests = new ArrayList<>();
 

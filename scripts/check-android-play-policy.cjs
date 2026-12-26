@@ -1,4 +1,6 @@
-// Google Play rules that a later change could quietly break:
+// Google Play rules that a later change could quietly break. They are about the Google Play version of the app: what it
+// shares with the open one (src/main) and what is only its own (src/play). Which closed parts the open version may not
+// have is checked by check-android-variants.mjs.
 // - no direct link to a payment page in the app, and no Ko-fi anywhere (Payments policy);
 // - link previews do not pretend to be a crawler or to come from Google;
 // - the account deletion page has its own section and no link onward to the web app,
@@ -50,12 +52,32 @@ check(spacesUi.includes("reported = true") && !spacesUi.includes('setNotice("Tha
 const terms = read("cloud/web/terms.html");
 check(!/href="\/"|href="https?:\/\/[^"]*jotdrop\.net/.test(terms), "the terms must not link onward to the web app or the site");
 
-// Mail to JotDrop (Payments policy): the card may name JotDrop Plus and the website,
-// but no price, no currency and no tappable link or button to a checkout.
+// Everything the app says about getting JotDrop Plus is in one file per version, strings_plus.xml, and is shown by that
+// version's PlusLine. The Google Play version sells nothing itself, so it may name the website in words only: no price, no
+// currency, no link and no button (Payments policy). Selling through Google Play will turn this rule around.
+const aboutPlus = ["", "-nl", "-de", "-es", "-fr", "-it"].map((locale) => `android/app/src/play/res/values${locale}/strings_plus.xml`);
+const priceOrCheckout = /€|\$\d|\bEUR\b|\bUSD\b|per month|per year|per maand|per jaar|pro Monat|por mes|par mois|al mese|checkout|stripe/i;
+for (const file of aboutPlus) {
+  const text = read(file).replace(/<!--[^]*?-->/g, "");
+  check(!priceOrCheckout.test(text), `${file} must not name a price or a checkout`);
+  check(!/https?:\/\/|www\.|jotdrop\.net/i.test(text), `${file} must not show an address`);
+}
+for (const key of ["plus_more", "plus_mail", "attach_plus", "sync_hold_plus"]) {
+  check(new RegExp(`name="${key}">[^<]*Upgrade on our website\\.<`).test(read(aboutPlus[0])), `${key} names the website in words only`);
+}
+const plusLine = read("android/app/src/play/kotlin/com/diexar/keepcapture/PlusLine.kt");
+check(!/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler|startActivity|Button|clickable/.test(plusLine), "the Google Play version's PlusLine must be words only");
+// No sentence about it anywhere else in the shared code or texts, or the two versions would say the same again.
+const walk = (folder) => fs.readdirSync(path.join(root, folder), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(`${folder}/${entry.name}`) : [`${folder}/${entry.name}`]);
+for (const file of [...walk("android/app/src/main/kotlin"), ...walk("android/app/src/main/res").filter((name) => name.endsWith(".xml"))]) {
+  const lines = read(file).split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line) && /our website|onze website|unserer Website|nuestro sitio web|notre site web|nostro sito web|jotdrop\.net\/#pricing|plan=plus/i.test(line));
+  check(!lines.length, `${file}: a sentence about getting JotDrop Plus belongs in strings_plus.xml (${lines[0]?.trim().slice(0, 80)})`);
+}
+
 const mailUi = read("android/app/src/main/kotlin/com/diexar/keepcapture/CloudMailUi.kt");
 check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year/i.test(mailUi), "CloudMailUi must not name a price or currency");
 check(!/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler/.test(mailUi), "CloudMailUi must not open or show a link");
-check(mailUi.includes("Upgrade on our website."), "CloudMailUi names the website in words only");
+check(mailUi.includes("PlusLine(R.string.plus_mail)"), "CloudMailUi says in PlusLine that Mail to JotDrop is part of Plus");
 
 // Attach file and Share to JotDrop (11 Nov 2026): a file over the plan's maximum names Plus and the website in words
 // only, without a price, a currency or a link, and the code that shows it opens nothing.
@@ -65,7 +87,6 @@ for (const locale of ["", "-nl"]) {
   check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year|per maand|per jaar|checkout|stripe/i.test(text), `${file} must not name a price or a checkout`);
   check(!/https?:\/\/|www\./i.test(text), `${file} must not show a web link`);
 }
-check(read("android/app/src/main/res/values/strings_attach.xml").includes("Upgrade on our website."), "the attach Plus line names the website in words only");
 for (const file of ["Attachments.kt", "AttachProblemsDialog.kt", "ShareFilesChooser.kt"]) {
   const code = read(`android/app/src/main/kotlin/com/diexar/keepcapture/${file}`);
   check(!/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler/.test(code), `${file} must not open or show a link`);
@@ -105,7 +126,6 @@ for (const locale of ["", "-nl", "-de", "-es", "-fr", "-it"]) {
   check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year|per maand|per jaar|pro Monat|por mes|par mois|al mese|checkout|stripe/i.test(text), `${file} must not name a price or a checkout`);
   check(!/https?:\/\/|www\./i.test(text), `${file} must not show a web link`);
 }
-check(read("android/app/src/main/res/values/strings_sync.xml").includes("Upgrade on our website."), "the sync-on-hold Plus line names the website in words only");
 for (const file of ["CloudSyncHold.kt", "CloudSyncHoldUi.kt", "CloudSyncManager.kt", "CloudActivity.kt"]) {
   const code = read(`android/app/src/main/kotlin/com/diexar/keepcapture/${file}`);
   check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year|checkout|stripe/i.test(code), `${file} must not name a price or a checkout`);

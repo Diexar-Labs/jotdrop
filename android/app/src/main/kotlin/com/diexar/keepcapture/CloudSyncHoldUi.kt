@@ -83,7 +83,7 @@ internal fun SyncHoldLine() {
                 Icon(if (held) Icons.Filled.CloudOff else Icons.Filled.Info, contentDescription = null)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(text, style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.sync_hold_plus), style = MaterialTheme.typography.bodySmall)
+                    PlusLine(R.string.sync_hold_plus)
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 24.dp)) {

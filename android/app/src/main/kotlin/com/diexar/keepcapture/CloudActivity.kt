@@ -500,8 +500,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                             Text("JotDrop Plus trial: ${if (days == 1L) "1 day" else "$days days"} left, until $date. After that you are on Free and nothing is deleted.", style = MaterialTheme.typography.bodyMedium)
                         }
                         status?.plan?.takeIf(CloudSyncHold::choosing)?.let { Text(planLine(it), style = MaterialTheme.typography.bodyMedium) }
-                        // Google Play allows naming the website, without a link or button, when the app sells nothing itself.
-                        Text("JotDrop Plus adds more storage, devices and history. Upgrade on our website.", style = MaterialTheme.typography.bodySmall)
+                        PlusLine(R.string.plus_more)
                     }
                 }
                 if (mailStatus?.let { it.optBoolean("enabled") || !it.optString("domain").isNullOrEmpty() } == true) item(key = "mail") {
@@ -569,8 +568,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                 val revision = version.getInt("revision")
                 Text("Revision $revision | ${version.optString("updatedAt")}${if (version.optBoolean("deleted")) " | Deleted" else ""}")
                 if (version.optBoolean("locked")) {
-                    // No link and no price: Google allows telling people where to upgrade, not sending them there.
-                    Text("Replaced more than 30 days ago. JotDrop Plus restores it; see our website.", style = MaterialTheme.typography.bodySmall)
+                    PlusLine(R.string.plus_restore)
                 } else {
                     if (revision != file.revision && !version.optBoolean("deleted") && !file.deleted && file.path.endsWith(".md", true)) {
                         TextButton(onClick = {
@@ -660,8 +658,7 @@ private fun BackupSection(busy: Boolean, run: (suspend () -> Unit) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (plus) {
             null -> Unit
-            // No link and no price: Google allows telling people where to upgrade, not sending them there.
-            false -> Text("A weekly copy of your notes in a folder of your choice is part of JotDrop Plus. See our website.", style = MaterialTheme.typography.bodySmall)
+            false -> PlusLine(R.string.plus_weekly_copy)
             true -> {
                 Text("Every week a ZIP of your notes goes to a folder you choose. Drive and Dropbox work if their apps offer a folder here. The ZIP is not encrypted: anyone who can open that folder can read it.", style = MaterialTheme.typography.bodySmall)
                 val chosen = folder
@@ -746,7 +743,7 @@ private fun SyncChoice(plan: CloudSyncPlan, devices: List<JSONObject>, hereId: S
         if (extra != 0) Text(if (extra > 0) "${picked.size} chosen: untick ${if (extra == 1) "the device that makes" else "$extra devices that make"} room." else "${picked.size} of $limit chosen.",
             style = MaterialTheme.typography.bodySmall)
         Button(onClick = { onSave(picked.toList()) }, enabled = !busy && wait == null && extra == 0, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save choice") }
-        Text("JotDrop Plus syncs all your devices. Upgrade on our website.", style = MaterialTheme.typography.bodySmall)
+        PlusLine(R.string.plus_devices)
     }
 }
 

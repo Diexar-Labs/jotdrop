@@ -13,7 +13,8 @@ data class UpdateInfo(val version: String, val url: String)
 /**
  * Lichtgewicht update-check tegen de GitHub Releases-API. Geen extra libs:
  * HttpURLConnection + org.json (beide in de Android-runtime). Faalt stil bij
- * netwerk-/parse-problemen zodat het nooit de app stoort.
+ * netwerk-/parse-problemen zodat het nooit de app stoort. Alleen in de open versie
+ * die wij zelf op GitHub zetten: Google Play en F-Droid werken de app zelf bij.
  */
 object UpdateChecker {
     private const val LATEST_RELEASE_API =
@@ -28,7 +29,7 @@ object UpdateChecker {
      * netwerk-verkeer (throttle via prefs).
      */
     suspend fun check(context: Context, force: Boolean): UpdateInfo? {
-        if (isPlayInstall(context)) return null
+        if (!BuildConfig.UPDATE_CHECK) return null
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val now = System.currentTimeMillis()
         if (!force && now - prefs.getLong(KEY_LAST_CHECK, 0L) < CHECK_INTERVAL_MS) return null
@@ -51,13 +52,6 @@ object UpdateChecker {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     } catch (_: Exception) {
         null
-    }
-
-    @Suppress("DEPRECATION")
-    fun isPlayInstall(context: Context): Boolean = try {
-        context.packageManager.getInstallerPackageName(context.packageName) == "com.android.vending"
-    } catch (_: Exception) {
-        false
     }
 
     private fun fetchLatest(): UpdateInfo? {

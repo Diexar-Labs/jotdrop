@@ -36,7 +36,7 @@ val cloudCryptoCompile = tasks.register<JavaExec>("cloudCryptoCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", cloudCryptoClasses.get().asFile.absolutePath)
         args(cloudCryptoSources.files.map { it.absolutePath })
     }
@@ -45,7 +45,7 @@ val cloudCryptoCompile = tasks.register<JavaExec>("cloudCryptoCompile") {
 tasks.register<JavaExec>("checkCloudCrypto") {
     dependsOn(cloudCryptoCompile)
     classpath(cloudCryptoClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudCryptoCheckKt")
     doFirst {
         args(requireNotNull(System.getenv("JOTDROP_CRYPTO_INPUT")), requireNotNull(System.getenv("JOTDROP_CRYPTO_OUTPUT")))
@@ -55,7 +55,7 @@ tasks.register<JavaExec>("checkCloudCrypto") {
 tasks.register<JavaExec>("checkCloudSync") {
     dependsOn(cloudCryptoCompile)
     classpath(cloudCryptoClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudSyncEngineCheckKt")
     // The sync scale check moves 300 MB through this heap; holding them all at once would fail.
     maxHeapSize = "160m"
@@ -72,7 +72,7 @@ val cloudMailCompile = tasks.register<JavaExec>("cloudMailCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", cloudMailClasses.get().asFile.absolutePath)
         args(cloudMailSources.files.map { it.absolutePath })
     }
@@ -81,7 +81,7 @@ val cloudMailCompile = tasks.register<JavaExec>("cloudMailCompile") {
 tasks.register<JavaExec>("checkCloudMail") {
     dependsOn(cloudMailCompile)
     classpath(cloudMailClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudMailCheckKt")
     doFirst {
         args(requireNotNull(System.getenv("JOTDROP_MAIL_INPUT")))
@@ -98,7 +98,7 @@ val listEditorCompile = tasks.register<JavaExec>("listEditorCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", listEditorClasses.get().asFile.absolutePath)
         args(listEditorSources.files.map { it.absolutePath })
     }
@@ -107,7 +107,7 @@ val listEditorCompile = tasks.register<JavaExec>("listEditorCompile") {
 tasks.register<JavaExec>("checkListEditor") {
     dependsOn(listEditorCompile)
     classpath(listEditorClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.ListEditorCheckKt")
 }
 
@@ -115,7 +115,7 @@ tasks.register<JavaExec>("checkListEditor") {
 tasks.register<JavaExec>("checkEditHistory") {
     dependsOn(listEditorCompile)
     classpath(listEditorClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.EditHistoryCheckKt")
 }
 
@@ -130,7 +130,7 @@ val tikTokPageCompile = tasks.register<JavaExec>("tikTokPageCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", tikTokPageClasses.get().asFile.absolutePath)
         args(tikTokPageSources.files.map { it.absolutePath })
     }
@@ -139,7 +139,7 @@ val tikTokPageCompile = tasks.register<JavaExec>("tikTokPageCompile") {
 tasks.register<JavaExec>("checkTikTokPage") {
     dependsOn(tikTokPageCompile)
     classpath(tikTokPageClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.TikTokPageCheckKt")
 }
 
@@ -152,7 +152,7 @@ val versionDiffCompile = tasks.register<JavaExec>("versionDiffCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", versionDiffClasses.get().asFile.absolutePath)
         args(versionDiffSources.files.map { it.absolutePath })
     }
@@ -161,8 +161,31 @@ val versionDiffCompile = tasks.register<JavaExec>("versionDiffCompile") {
 tasks.register<JavaExec>("checkVersionDiff") {
     dependsOn(versionDiffCompile)
     classpath(versionDiffClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.VersionDiffCheckKt")
+}
+
+// The open version's text reader: finding lines, letters and reading order, without its models.
+val openReaderClasses = layout.buildDirectory.dir("open-reader-check")
+val openReaderSources = files("app/src/open/kotlin/com/diexar/keepcapture/PaddleLines.kt", "checks/PaddleLinesCheck.kt")
+val openReaderCompile = tasks.register<JavaExec>("openReaderCompile") {
+    inputs.files(openReaderSources)
+    outputs.dir(openReaderClasses)
+    classpath(kotlinCompiler)
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    doFirst {
+        args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+            project(":app").configurations.getByName("openDebugCompileClasspath").asPath,
+            "-d", openReaderClasses.get().asFile.absolutePath)
+        args(openReaderSources.files.map { it.absolutePath })
+    }
+}
+
+tasks.register<JavaExec>("checkOpenReader") {
+    dependsOn(openReaderCompile)
+    classpath(openReaderClasses)
+    classpath(provider { project(":app").configurations.getByName("openDebugCompileClasspath") })
+    mainClass.set("com.diexar.keepcapture.PaddleLinesCheckKt")
 }
 
 // Sync on hold above the plan's devices: when this phone stops trying, and when the board says so.
@@ -175,7 +198,7 @@ val syncHoldCompile = tasks.register<JavaExec>("syncHoldCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", syncHoldClasses.get().asFile.absolutePath)
         args(syncHoldSources.files.map { it.absolutePath })
     }
@@ -184,7 +207,7 @@ val syncHoldCompile = tasks.register<JavaExec>("syncHoldCompile") {
 tasks.register<JavaExec>("checkSyncHold") {
     dependsOn(syncHoldCompile)
     classpath(syncHoldClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudSyncHoldCheckKt")
 }
 
@@ -198,7 +221,7 @@ val startOverCompile = tasks.register<JavaExec>("startOverCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", startOverClasses.get().asFile.absolutePath)
         args(startOverSources.files.map { it.absolutePath })
     }
@@ -207,7 +230,7 @@ val startOverCompile = tasks.register<JavaExec>("startOverCompile") {
 tasks.register<JavaExec>("checkStartOver") {
     dependsOn(startOverCompile)
     classpath(startOverClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudStartOverCheckKt")
 }
 
@@ -221,7 +244,7 @@ val drawingFormatCompile = tasks.register<JavaExec>("drawingFormatCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", drawingFormatClasses.get().asFile.absolutePath)
         args(drawingFormatSources.files.map { it.absolutePath })
     }
@@ -230,7 +253,7 @@ val drawingFormatCompile = tasks.register<JavaExec>("drawingFormatCompile") {
 tasks.register<JavaExec>("checkDrawingFormat") {
     dependsOn(drawingFormatCompile)
     classpath(drawingFormatClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.DrawingFormatCheckKt")
     args(file("checks/fixtures/drawing-v1.png").absolutePath)
 }
@@ -246,7 +269,7 @@ val paperDrawerCompile = tasks.register<JavaExec>("paperDrawerCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", paperDrawerClasses.get().asFile.absolutePath)
         args(paperDrawerSources.files.map { it.absolutePath })
     }
@@ -256,7 +279,7 @@ val paperDrawerCompile = tasks.register<JavaExec>("paperDrawerCompile") {
 tasks.register<JavaExec>("checkPaperDrawer") {
     dependsOn(paperDrawerCompile)
     classpath(paperDrawerClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.PaperDrawerCheckKt")
     args(file("../cloud/shared/fixtures/expiry-cases.tsv").absolutePath)
 }
@@ -271,7 +294,7 @@ val inlineTagsCompile = tasks.register<JavaExec>("inlineTagsCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", inlineTagsClasses.get().asFile.absolutePath)
         args(inlineTagsSources.files.map { it.absolutePath })
     }
@@ -280,7 +303,7 @@ val inlineTagsCompile = tasks.register<JavaExec>("inlineTagsCompile") {
 tasks.register<JavaExec>("checkInlineTags") {
     dependsOn(inlineTagsCompile)
     classpath(inlineTagsClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.InlineTagsCheckKt")
 }
 
@@ -295,7 +318,7 @@ val listLinkCompile = tasks.register<JavaExec>("listLinkCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", listLinkClasses.get().asFile.absolutePath)
         args(listLinkSources.files.map { it.absolutePath })
     }
@@ -304,7 +327,7 @@ val listLinkCompile = tasks.register<JavaExec>("listLinkCompile") {
 tasks.register<JavaExec>("checkListLinks") {
     dependsOn(listLinkCompile)
     classpath(listLinkClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.ListLinkCheckKt")
     doFirst {
         args(requireNotNull(System.getenv("JOTDROP_LIST_LINK_INPUT")), requireNotNull(System.getenv("JOTDROP_LIST_LINK_OUTPUT")))
@@ -321,7 +344,7 @@ val formatCompile = tasks.register<JavaExec>("formatCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", formatClasses.get().asFile.absolutePath)
         args(formatSources.files.map { it.absolutePath })
     }
@@ -330,7 +353,7 @@ val formatCompile = tasks.register<JavaExec>("formatCompile") {
 tasks.register<JavaExec>("checkFormat") {
     dependsOn(formatCompile)
     classpath(formatClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.FormatCheckKt")
     doFirst {
         args(requireNotNull(System.getenv("JOTDROP_FORMAT_INPUT")), requireNotNull(System.getenv("JOTDROP_FORMAT_OUTPUT")))
@@ -348,7 +371,7 @@ val aiCompile = tasks.register<JavaExec>("aiCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", aiClasses.get().asFile.absolutePath)
         args(aiSources.files.map { it.absolutePath })
     }
@@ -357,7 +380,7 @@ val aiCompile = tasks.register<JavaExec>("aiCompile") {
 tasks.register<JavaExec>("checkAi") {
     dependsOn(aiCompile)
     classpath(aiClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.AiCheckKt")
     doFirst {
         args(listOf("JOTDROP_AI_VECTORS", "JOTDROP_AI_TOOLS", "JOTDROP_AI_PROMPT", "JOTDROP_AI_EDITS", "JOTDROP_AI_VECTORS_V2", "JOTDROP_AI_KEY_VECTORS", "JOTDROP_AI_KEY_CROSS", "JOTDROP_AI_KEY_OUT").map { requireNotNull(System.getenv(it)) { "Run through npm run check:ai-android" } })
@@ -374,7 +397,7 @@ val aiLocalCompile = tasks.register<JavaExec>("aiLocalCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", aiLocalClasses.get().asFile.absolutePath)
         args(aiLocalSources.files.map { it.absolutePath })
     }
@@ -383,7 +406,7 @@ val aiLocalCompile = tasks.register<JavaExec>("aiLocalCompile") {
 tasks.register<JavaExec>("checkAiLocal") {
     dependsOn(aiLocalCompile)
     classpath(aiLocalClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.AiLocalCheckKt")
 }
 
@@ -398,7 +421,7 @@ val labelsCompile = tasks.register<JavaExec>("labelsCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", labelsClasses.get().asFile.absolutePath)
         args(labelsSources.files.map { it.absolutePath })
     }
@@ -407,7 +430,7 @@ val labelsCompile = tasks.register<JavaExec>("labelsCompile") {
 tasks.register<JavaExec>("checkLabels") {
     dependsOn(labelsCompile)
     classpath(labelsClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.LabelsCheckKt")
 }
 
@@ -422,7 +445,7 @@ val cloudAccountCompile = tasks.register<JavaExec>("cloudAccountCompile") {
     mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
     doFirst {
         args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
-            project(":app").configurations.getByName("debugCompileClasspath").asPath,
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
             "-d", cloudAccountClasses.get().asFile.absolutePath)
         args(cloudAccountSources.files.map { it.absolutePath })
     }
@@ -431,7 +454,7 @@ val cloudAccountCompile = tasks.register<JavaExec>("cloudAccountCompile") {
 tasks.register<JavaExec>("checkCloudAccount") {
     dependsOn(cloudAccountCompile)
     classpath(cloudAccountClasses)
-    classpath(provider { project(":app").configurations.getByName("debugCompileClasspath") })
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
     mainClass.set("com.diexar.keepcapture.CloudAccountCryptoCheckKt")
     doFirst {
         args(requireNotNull(System.getenv("JOTDROP_ACCOUNT_INPUT")), requireNotNull(System.getenv("JOTDROP_ACCOUNT_OUTPUT")))

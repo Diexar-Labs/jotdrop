@@ -28,6 +28,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // The same two versions as :app; the journey does not touch what differs between them.
+    flavorDimensions += "store"
+    productFlavors { create("play") { dimension = "store" }; create("open") { dimension = "store" } }
+
     targetProjectPath = ":app"
 }
 
