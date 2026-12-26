@@ -58,7 +58,7 @@ check(!/href="\/"|href="https?:\/\/[^"]*jotdrop\.net/.test(terms), "the terms mu
 const aboutPlus = ["", "-nl", "-de", "-es", "-fr", "-it"].map((locale) => `android/app/src/play/res/values${locale}/strings_plus.xml`);
 const priceOrCheckout = /€|\$\d|\bEUR\b|\bUSD\b|per month|per year|per maand|per jaar|pro Monat|por mes|par mois|al mese|checkout|stripe/i;
 for (const file of aboutPlus) {
-  const text = read(file).replace(/<!--[^]*?-->/g, "");
+  const text = (read(file).match(/<string [^]*?<\/string>/g) || []).join("\n");
   check(!priceOrCheckout.test(text), `${file} must not name a price or a checkout`);
   check(!/https?:\/\/|www\.|jotdrop\.net/i.test(text), `${file} must not show an address`);
 }
