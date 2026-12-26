@@ -230,6 +230,11 @@ for (const [folder, hint] of [['values', 'Voice memo'], ['values-nl', 'Spraakmem
   const balloon = strings.split('\n').find(line => line.includes('name="tutorial_voice_memo"'));
   assert(balloon.includes(hint), `${folder}: the microphone balloon must explain the shortcut, with the label people see`);
 }
+// Turning the phone builds a screen from scratch, and what it was still busy with is gone: these four lay themselves out again.
+for (const name of ['EditorActivity', 'AskActivity', 'DrawingActivity', 'ShareActivity']) {
+  const entry = manifest.slice(manifest.indexOf(`android:name=".${name}"`)).split('>')[0];
+  assert(entry.includes('android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"'), `${name}: turning the phone must not drop work in progress`);
+}
 // Holding the app icon also offers a new note, a new list and a photo (issue #91), each through a screen of its own task.
 assert(manifest.includes('android:name=".CaptureShortcutActivity"'), 'The capture shortcuts need their own screen');
 const captureEntry = manifest.slice(manifest.indexOf('android:name=".CaptureShortcutActivity"'));

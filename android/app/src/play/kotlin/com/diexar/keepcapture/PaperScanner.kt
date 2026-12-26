@@ -31,9 +31,10 @@ class PaperScanner(private val activity: ComponentActivity, onScan: (pages: List
         }
         OcrService.prepareOtherScripts(activity)
         try {
+            // Tied to this board: turned before Google answers, it is gone, and a launch from it would end the app.
             GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
-                .addOnSuccessListener { sender -> launcher.launch(IntentSenderRequest.Builder(sender).build()) }
-                .addOnFailureListener { fallback() }
+                .addOnSuccessListener(activity) { sender -> launcher.launch(IntentSenderRequest.Builder(sender).build()) }
+                .addOnFailureListener(activity) { fallback() }
         } catch (e: Exception) {
             fallback()
         }

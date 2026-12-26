@@ -63,8 +63,11 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- configChanges: these screens hold work in progress (a drawing, a photo being read, files being copied, an answer
+             on its way), so turning the phone lays them out again instead of building them from scratch. -->
         <activity
             android:name=".EditorActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:label="@string/editor_title_edit"
             android:windowSoftInputMode="adjustResize" />
@@ -76,12 +79,12 @@
             android:theme="@style/Theme.JotDrop.Settings" />
 
         <!-- Ask JotDrop: AI with the user's own key, straight from this phone to the service they chose. -->
-        <activity android:name=".AskActivity" android:exported="false" android:label="@string/ai_title" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".AskActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" android:label="@string/ai_title" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AiSettingsActivity" android:exported="false" android:label="@string/ai_settings_title" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".DuplicatesActivity" android:exported="false" android:label="@string/dup_title" />
 
         <!-- singleTask: the way back from Google or GitHub returns to the open sign-in, not a second copy in the browser's task. -->
-        <activity android:name=".DrawingActivity" android:exported="false" android:label="@string/drawing_title" />
+        <activity android:name=".DrawingActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" android:label="@string/drawing_title" />
         <activity android:name=".CloudActivity" android:exported="true" android:label="JotDrop Cloud" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -155,6 +158,7 @@
 
         <activity
             android:name=".ShareActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:label="@string/share_target_label"
             android:theme="@style/Theme.JotDrop.Transparent"
