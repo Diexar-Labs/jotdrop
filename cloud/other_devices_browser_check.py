@@ -1,5 +1,7 @@
 """Run: python cloud/other_devices_browser_check.py. Synthetic check of "JotDrop on your other devices" (Eric, 25 Dec 2026):
-a new account hears once where else JotDrop runs, and Devices & recovery keeps the list, open while there is one device."""
+a new account hears once where else JotDrop runs, and Devices & recovery keeps the list, open while there is one device.
+Neither the list nor the card about the Android app on the board names an app the account already has."""
+import json
 import os
 import queue
 import re
@@ -113,7 +115,96 @@ def check_other_devices(browser, url, codes, shots):
     devices(second)
     assert second.locator("#other-devices").get_attribute("open") is not None
 
-    # 4. A narrow phone in the dark: nothing sticks out. Locked under the window, it is gone, and so is the offer.
+    # 4. The card about the Android app: on the plain board with notes, never next to a notice, and closed is closed.
+    def write_note(page, title):
+        page.locator('[data-view="notes"]').click()
+        page.locator("#new-note").click()
+        page.locator("#note-title").fill(title)
+        page.locator('#editor-form button[type="submit"]').click()
+        page.locator("#items").get_by_text(title).first.wait_for()
+
+    def answer_devices(page, apps):
+        """What /devices says, with these apps added as signed-out devices."""
+        def handle(route):
+            response = route.fetch()
+            body = response.json()
+            own = body["devices"][0]
+            body["devices"] += [{**own, "id": f"00000000-0000-4000-8000-00000000000{index}", "app": app, "revoked": True} for index, app in enumerate(apps)]
+            route.fulfill(response=response, body=json.dumps(body))
+        page.route("**/api/v1/devices", handle)
+
+    card = second.locator("#phone-card")
+    second.locator('[data-view="notes"]').click()
+    assert not card.is_visible(), "Not on an empty board."
+    write_note(second, "Milk and bread")
+    card.wait_for()
+    assert "Free syncs 2 devices." in card.inner_text()
+    shot(second, "web-card")
+    with second.expect_popup() as store:
+        card.get_by_role("button", name="Get it on Google Play").click()
+    assert "com.diexar.keepcapture" in store.value.url or store.value.url == "about:blank"
+    store.value.close()
+    devices(second)
+    assert not card.is_visible(), "Only on the board."
+    second.locator('[data-view="notes"]').click()
+    card.wait_for()
+    second.locator("#search").fill("milk")
+    card.wait_for(state="hidden")
+    second.locator("#search").fill("")
+    card.wait_for()
+    for notice in ("restart-notice", "sync-hold", "plus-nudge", "resolve-now"):
+        second.evaluate("id => { document.getElementById(id).hidden = false; }", notice)
+        assert not card.is_visible(), f"{notice} comes first."
+        second.evaluate("id => { document.getElementById(id).hidden = true; }", notice)
+        assert card.is_visible()
+    # The same account in browsers whose account also has the Android app, or every app. Signed out counts: that person knows it.
+    for apps, rows in ((["android"], 3), (["android", "obsidian", "joplin", "clipper"], 0)):
+        answer_devices(second, apps)
+        second.reload(wait_until="networkidle")
+        second.locator("#items").get_by_text("Milk and bread").first.wait_for()
+        second.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
+        second.wait_for_timeout(300)
+        assert not card.is_visible(), "This account has the Android app."
+        devices(second)
+        assert second.locator("#other-devices [data-app]:not([hidden])").count() == rows
+        assert second.locator("#other-devices").is_visible() == bool(rows)
+        if rows:
+            shot(second, "web-devices-known")
+        second.unroute("**/api/v1/devices")
+    # The cloud does not say: no card.
+    second.route("**/api/v1/devices", lambda route: route.abort())
+    second.reload(wait_until="networkidle")
+    second.locator("#items").get_by_text("Milk and bread").first.wait_for()
+    second.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
+    second.wait_for_timeout(300)
+    assert not card.is_visible()
+    second.unroute("**/api/v1/devices")
+    # An iPhone gets no card, also not after a look at Devices & recovery, which learns the apps on its own.
+    cdp = second.context.new_cdp_session(second)
+    own_agent = second.evaluate("navigator.userAgent")
+    cdp.send("Emulation.setUserAgentOverride", {"userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"})
+    second.reload(wait_until="networkidle")
+    second.locator("#items").get_by_text("Milk and bread").first.wait_for()
+    assert "iPhone" in second.evaluate("navigator.userAgent")
+    devices(second)
+    second.locator("#device-list > *").first.wait_for()
+    second.locator('[data-view="notes"]').click()
+    second.locator("#items").get_by_text("Milk and bread").first.wait_for()
+    second.wait_for_timeout(300)
+    assert not card.is_visible(), "Not on an iPhone."
+    cdp.send("Emulation.setUserAgentOverride", {"userAgent": own_agent})
+    cdp.detach()
+    second.reload(wait_until="networkidle")
+    card.wait_for()
+    card.get_by_role("button", name="Don't show again").click()
+    assert not card.is_visible()
+    second.reload(wait_until="networkidle")
+    second.locator("#items").get_by_text("Milk and bread").first.wait_for()
+    second.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
+    second.wait_for_timeout(300)
+    assert not card.is_visible(), "Closed is closed."
+
+    # 5. A narrow phone in the dark: nothing sticks out. Locked under the window, it is gone, and so is the offer.
     phone = open_page(360, 740, "dark")
     sign_up(phone, "two@example.com")
     phone.locator("#secure-later").click()
@@ -138,7 +229,7 @@ def check_other_devices(browser, url, codes, shots):
     assert not third.locator("#other-devices-dialog").is_visible()
 
     assert not errors, errors
-    return {"newAccount": True, "devicesBlock": True, "loginIsNotNew": True, "narrow": True, "locked": True}
+    return {"newAccount": True, "devicesBlock": True, "phoneCard": True, "loginIsNotNew": True, "narrow": True, "locked": True}
 
 
 def main():

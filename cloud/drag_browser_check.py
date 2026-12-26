@@ -68,7 +68,8 @@ def check(browser, url, token, phone, failed):
     where = "phone" if phone else "desktop"
     # The phone screen is tall: under the menu and the heading every card is in sight, clear of the edges where a drag
     # scrolls the page.
-    context = browser.new_context(viewport={"width": 412, "height": 3400} if phone else {"width": 1280, "height": 900}, has_touch=phone, is_mobile=phone)
+    # 1100 high on the desktop: the card about the Android app stands above the notes, and every card must be in view.
+    context = browser.new_context(viewport={"width": 412, "height": 3400} if phone else {"width": 1280, "height": 1100}, has_touch=phone, is_mobile=phone)
     context.route("https://example.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body="synthetic page"))
     page = context.new_page()
     cdp = context.new_cdp_session(page) if phone else None

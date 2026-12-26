@@ -918,7 +918,11 @@ function render() {
   $('view-title').textContent = activeSpace ? spaceName(activeSpace) : descriptions[view][0];
   $('view-description').textContent = activeSpace ? `${sharedWith(activeSpace)}. The server cannot read these.` : descriptions[view][1];
   if (!activeSpace) $('note-count').textContent = String([...files.values()].filter((entry) => !entry.deleted && isMarkdown(entry.file.path) && !isSpacePath(entry.file.path) && !/^notes\/(Archive|Trash)\//.test(entry.file.path)).length);
-  if (view === 'devices') return releaseMedia();
+  if (view === 'devices') {
+    onPlainBoard = false;
+    renderPhoneCard();
+    return releaseMedia();
+  }
   const source = moment ? moment.files : files;
   const query = $('search').value.toLowerCase().trim();
   // Where the board puts a note: a note on its way shows where it goes (A15); its content stays its own.
@@ -970,6 +974,8 @@ function render() {
   const draggable = $('sort').value === 'manual' && !moment && !activeSpace && (view === 'notes' || view === 'archive');
   manualOrder = draggable ? () => [...source.values()].filter((entry) => inView(entry) && isMarkdown(entry.file.path)).sort(compare) : undefined;
   renderPaperTip(view === 'notes' && !activeSpace && isPaperDrawer(labelFilter) && shown.length > 0);
+  onPlainBoard = view === 'notes' && !activeSpace && !labelFilter && !query && !selectedTags.size && !moment && shown.length > 0;
+  renderPhoneCard();
   // Only archived notes in a label: they show under their heading, without an empty message (R6).
   if (!shown.length && view === 'notes' && isPaperDrawer(labelFilter) && !query && !selectedTags.size) $('items').append(paperIntro());
   else if (!shown.length) {
@@ -2057,8 +2063,40 @@ async function showPlan(activeClient, activeGeneration) {
   renderRestart(status.restart);
   await showSync(plan.sync, activeClient, activeGeneration);
   await renderMail(status.mail);
+  void learnApps();
   return status;
 }
+
+// The card about the Android app (Eric, 25 Dec 2026): on the plain board of whoever never connected that app, until it is
+// closed. The cloud's own list of devices says who has it, signed-out devices too; not known yet is not shown.
+let knownApps, appsAsked = false, onPlainBoard = false, phoneCardLater = false;
+const PLAY_STORE = 'https://play.google.com/store/apps/details?id=com.diexar.keepcapture';
+const appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const phoneCardKey = () => `jotdrop-phone-card:${ownClient?.credentials.vaultId}`;
+function phoneCardClosed() {
+  try { return localStorage.getItem(phoneCardKey()) === 'closed'; } catch { return false; }
+}
+const appsOf = (devices) => new Set(devices.map((device) => device.app).filter(Boolean));
+async function learnApps() {
+  if (appsAsked || appleTouch || !ownClient || phoneCardClosed()) return;
+  appsAsked = true;
+  const own = ownClient;
+  try {
+    const { devices } = await own.devices();
+    if (own !== ownClient) return;
+    knownApps = appsOf(devices);
+    renderPhoneCard();
+  } catch { /* Not known: no card on this visit. */ }
+}
+function renderPhoneCard() {
+  $('phone-card').hidden = !(!appleTouch && onPlainBoard && knownApps && !knownApps.has('android') && !phoneCardLater && !phoneCardClosed());
+}
+$('phone-card-get').addEventListener('click', () => window.open(PLAY_STORE, '_blank', 'noopener'));
+$('phone-card-close').addEventListener('click', () => {
+  try { localStorage.setItem(phoneCardKey(), 'closed'); } catch { /* Hidden for this page only. */ }
+  phoneCardLater = true;
+  renderPhoneCard();
+});
 
 // Sync on hold (Hand-off/ontwerp-sync-pauzeren-boven-free.md, deel 8): the account has more devices than its plan syncs,
 // and this browser is not one of the chosen ones. It then stops trying: it asks /status when it opens, on "Check again"
@@ -3280,7 +3318,8 @@ async function reviewConflict(entry) {
 }
 
 // JotDrop on your other devices (Eric, 25 Dec 2026): where else JotDrop runs, in Devices & recovery and once after signing
-// up. Open while this is the only device, and from then on as the person leaves it.
+// up. Open while this is the only device, and from then on as the person leaves it. In Devices & recovery without the apps the
+// account already has, and gone when it has them all.
 for (const place of document.querySelectorAll('.other-apps')) place.append($('other-apps').content.cloneNode(true));
 let otherDevicesSet = false;
 
@@ -3291,6 +3330,10 @@ async function renderDevices() {
     otherDevicesSet = true;
     $('other-devices').open = result.devices.filter((device) => !device.revoked).length === 1;
   }
+  knownApps = appsOf(result.devices);
+  const places = [...$('other-devices').querySelectorAll('[data-app]')];
+  for (const place of places) place.hidden = knownApps.has(place.dataset.app);
+  $('other-devices').hidden = places.every((place) => place.hidden);
   $('device-list').replaceChildren();
   // While the plan syncs fewer devices than there are, each row says whether it syncs: a word and a sign, not a colour.
   const hold = syncPlan?.state === 'ending' || syncPlan?.state === 'limited' ? syncPlan : null;
@@ -3512,6 +3555,9 @@ function lock(notice = '') {
   $('totp-qr').replaceChildren();
   newAccount = false;
   otherDevicesSet = false;
+  knownApps = undefined;
+  appsAsked = phoneCardLater = false;
+  renderPhoneCard();
   $('other-devices-dialog').close();
   $('secure-dialog').close();
   $('workspace').hidden = true;
@@ -5472,7 +5518,12 @@ $('recovery-dialog').addEventListener('cancel', (event) => event.preventDefault(
 $('recovery-saved').addEventListener('change', () => { $('finish-recovery').disabled = !$('recovery-saved').checked; });
 // Whoever came with an invitation or to buy a plan goes on with that; the list stays in Devices & recovery.
 function offerOtherDevices() {
-  if (newAccount && ownClient && !invitation && !familyInvitation && !planChoice) $('other-devices-dialog').showModal();
+  if (newAccount && ownClient && !invitation && !familyInvitation && !planChoice) {
+    // This visit already heard it: the card on the board can wait for the next one.
+    phoneCardLater = true;
+    renderPhoneCard();
+    $('other-devices-dialog').showModal();
+  }
   else offerInvitation();
   newAccount = false;
 }

@@ -386,7 +386,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                     }
                 } else if (tab == 2) {
                     if (devices.isEmpty()) item { Text("Tap Refresh to see the devices connected to your cloud.") }
-                    else item(key = "other-devices") { OtherDevicesCard(status!!.server, open = devices.count { !it.optBoolean("revoked") } == 1) }
+                    else item(key = "other-devices") { OtherDevicesCard(status!!.server, devices.map { it.optString("app") }.toSet(), open = devices.count { !it.optBoolean("revoked") } == 1) }
                     // Who syncs shows only while the plan syncs fewer devices than are signed in.
                     val choosing = status?.plan?.takeIf(CloudSyncHold::choosing)
                     items(devices, key = { it.getString("id") }) { device ->
