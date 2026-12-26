@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -51,6 +53,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -225,6 +229,14 @@ internal class DrawerChoice(initial: String) {
     var newName by mutableStateOf("")
     /** The label: "Paper drawer" or "Paper drawer/Work". */
     fun chosen(): String = if (adding && newName.isNotBlank()) PaperDrawer.drawerLabel(newName) else drawer
+
+    companion object {
+        /** Keeps the choice and a name that is being typed when the phone turns. */
+        val Saver = listSaver<DrawerChoice, Any>(
+            save = { listOf(it.drawer, it.adding, it.newName) },
+            restore = { (drawer, adding, name) -> DrawerChoice(drawer as String).also { it.adding = adding as Boolean; it.newName = name as String } },
+        )
+    }
 }
 
 /** The drawers as chips; the chosen one has a check mark, never only a colour. drawers: small-drawer labels. */
@@ -260,8 +272,8 @@ internal fun DrawerChips(choice: DrawerChoice, drawers: List<String>) {
 /** After a scan: which small drawer, and keep the expiry date found on the paper with a warning a week before. */
 @Composable
 internal fun ScanSaveDialog(expiresFound: String?, drawers: List<String>, onSave: (String, String?, String?) -> Unit) {
-    val choice = remember { DrawerChoice(PaperDrawer.LABEL) }
-    var keepExpiry by remember { mutableStateOf(expiresFound != null) }
+    val choice = rememberSaveable(saver = DrawerChoice.Saver) { DrawerChoice(PaperDrawer.LABEL) }
+    var keepExpiry by rememberSaveable { mutableStateOf(expiresFound != null) }
     val save = {
         val chosen = choice.chosen()
         val expires = expiresFound?.takeIf { keepExpiry }
@@ -274,7 +286,8 @@ internal fun ScanSaveDialog(expiresFound: String?, drawers: List<String>, onSave
         onDismissRequest = save,
         title = { Text(stringResource(R.string.scan_save_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // It scrolls on a phone on its side: without that the name field was pressed flat.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DrawerChips(choice, drawers)
                 if (expiresFound != null) {
                     val date = LocalDate.parse(expiresFound).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))

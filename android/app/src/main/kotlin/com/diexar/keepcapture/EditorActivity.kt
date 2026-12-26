@@ -3,6 +3,7 @@ package com.diexar.keepcapture
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -15,6 +16,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -224,6 +227,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class EditorActivity : ThemedComponentActivity() {
+
+    /**
+     * The note stays as it is when the phone is turned (see the manifest). On its side a phone has no room for a line
+     * of the note above the keyboard, so there the keyboard closes, as it always did on turning.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE && newConfig.screenHeightDp < 480) {
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

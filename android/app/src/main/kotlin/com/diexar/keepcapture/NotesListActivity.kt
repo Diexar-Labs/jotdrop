@@ -280,8 +280,14 @@ private const val STATE_CAMERA_URI = "camera_uri"
 private const val STATE_OCR = "camera_ocr"
 private const val STATE_PAPER = "camera_paper"
 
-/** Counts the photos that became a note, so the board on screen shows them whichever board took them. */
-private val photosSaved = MutableStateFlow(0)
+/** Counts the photos, drawings, scans and files that reached a note, so the board on screen shows them whichever board started them. */
+private val notesSaved = MutableStateFlow(0)
+
+/** A scan that was read and waits for its drawer. Not in the board: turning the phone builds a new one, and that asks again. */
+private val pendingScan = MutableStateFlow<PendingScan?>(null)
+
+/** Files that "Attach file" on a card refused, each with its reason; also for the board that comes after a turn. */
+private val attachProblems = MutableStateFlow<List<String>>(emptyList())
 
 class NotesListActivity : ThemedComponentActivity() {
 
@@ -301,7 +307,6 @@ class NotesListActivity : ThemedComponentActivity() {
     private var pendingOcr: Boolean = false
     // Paper drawer: the camera stands in for the document scanner, so the photo goes in the drawer.
     private var pendingPaper: Boolean = false
-    private val pendingScan = MutableStateFlow<PendingScan?>(null)
 
     // Sorteermodus (newest/manual), gepersisteerd in prefs. Gedeeld met Compose
     // zodat de top-bar het actieve vinkje kan tonen en de grid weet of slepen aan staat.
@@ -348,13 +353,17 @@ class NotesListActivity : ThemedComponentActivity() {
         val path = result.data?.getStringExtra(DrawingActivity.RESULT_FILE) ?: return@registerForActivityResult
         val file = File(path)
         stateEpoch++
+        val app = applicationContext
         lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                Storage.saveImageNote(this@NotesListActivity, Uri.fromFile(file), subject = getString(R.string.drawing_note_title), extraText = null, name = file.name)
-            }
-            file.delete()
-            saved.onSuccess { reload() }.onFailure { err ->
-                Toast.makeText(this@NotesListActivity, getString(R.string.toast_error, err.message ?: err.javaClass.simpleName), Toast.LENGTH_LONG).show()
+            // Not cancellable, as in saveCapturedImage: the drawing exists nowhere else.
+            withContext(NonCancellable) {
+                val saved = withContext(Dispatchers.IO) {
+                    Storage.saveImageNote(app, Uri.fromFile(file), subject = app.getString(R.string.drawing_note_title), extraText = null, name = file.name)
+                }
+                file.delete()
+                saved.onSuccess { notesSaved.value++ }.onFailure { err ->
+                    Toast.makeText(app, app.getString(R.string.toast_error, err.message ?: err.javaClass.simpleName), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -421,7 +430,7 @@ class NotesListActivity : ThemedComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { CloudSyncManager.changes.drop(1).collect { reload(rescheduleReminders = true) } }
-                launch { photosSaved.drop(1).collect { reload() } }
+                launch { notesSaved.drop(1).collect { reload(rescheduleReminders = true) } }
                 // While the app is open, what someone else changed in a shared group shows within 30 seconds.
                 launch { while (true) { kotlinx.coroutines.delay(30_000); if (runCatching { CloudSyncManager.spacesChanged(this@NotesListActivity) }.getOrDefault(false)) CloudSyncManager.request(this@NotesListActivity) } }
                 launch {
@@ -600,28 +609,35 @@ class NotesListActivity : ThemedComponentActivity() {
     private fun saveScan(pages: List<Uri>, pdf: Uri?) {
         if (pages.isEmpty() && pdf == null) return
         stateEpoch++
+        val app = applicationContext
         lifecycleScope.launch {
-            Toast.makeText(this@NotesListActivity, R.string.scan_running, Toast.LENGTH_SHORT).show()
-            val text = pages.mapNotNull { OcrService.recognizeFromUri(this@NotesListActivity, it).getOrNull()?.takeIf(String::isNotBlank) }
-                .joinToString("\n\n")
-            val title = text.lineSequence().map(String::trim).firstOrNull { line -> line.count(Char::isLetter) >= 4 }?.take(60)
-                ?: getString(R.string.scan_note_title, java.text.DateFormat.getDateInstance().format(java.util.Date()))
-            pendingScan.value = PendingScan(pdf, pages.firstOrNull(), text, title, PaperDrawer.findExpiry(text).ifEmpty { null })
+            // Not cancellable, as in saveCapturedImage: the board that is there by then asks for the drawer.
+            withContext(NonCancellable) {
+                Toast.makeText(app, R.string.scan_running, Toast.LENGTH_SHORT).show()
+                val text = pages.mapNotNull { OcrService.recognizeFromUri(app, it).getOrNull()?.takeIf(String::isNotBlank) }
+                    .joinToString("\n\n")
+                val title = text.lineSequence().map(String::trim).firstOrNull { line -> line.count(Char::isLetter) >= 4 }?.take(60)
+                    ?: app.getString(R.string.scan_note_title, java.text.DateFormat.getDateInstance().format(java.util.Date()))
+                pendingScan.value = PendingScan(pdf, pages.firstOrNull(), text, title, PaperDrawer.findExpiry(text).ifEmpty { null })
+            }
         }
     }
 
     /** Saves the scan in the chosen drawer, with the expiry date and its warning when the user kept them. */
     private fun finishScan(scan: PendingScan, drawer: String, expires: String?, lead: String?) {
-        pendingScan.value = null
+        if (!pendingScan.compareAndSet(scan, null)) return
+        val app = applicationContext
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                Storage.saveScanNote(this@NotesListActivity, scan.pdf, scan.firstPage, scan.text, scan.title, drawer, expires, PaperDrawer.warnReminder(expires, lead))
-            }
-            result.onSuccess { filename ->
-                Toast.makeText(this@NotesListActivity, getString(R.string.toast_saved, filename), Toast.LENGTH_SHORT).show()
-                reload(rescheduleReminders = true)
-            }.onFailure { err ->
-                Toast.makeText(this@NotesListActivity, getString(R.string.scan_failed, err.message ?: err.javaClass.simpleName), Toast.LENGTH_LONG).show()
+            withContext(NonCancellable) {
+                val result = withContext(Dispatchers.IO) {
+                    Storage.saveScanNote(app, scan.pdf, scan.firstPage, scan.text, scan.title, drawer, expires, PaperDrawer.warnReminder(expires, lead))
+                }
+                result.onSuccess { filename ->
+                    Toast.makeText(app, app.getString(R.string.toast_saved, filename), Toast.LENGTH_SHORT).show()
+                    notesSaved.value++
+                }.onFailure { err ->
+                    Toast.makeText(app, app.getString(R.string.scan_failed, err.message ?: err.javaClass.simpleName), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -670,7 +686,7 @@ class NotesListActivity : ThemedComponentActivity() {
                         Toast.LENGTH_SHORT,
                     ).show()
                     // This board may be gone by now: the one in its place reads the folder again.
-                    photosSaved.value++
+                    notesSaved.value++
                 }.onFailure { err ->
                     Toast.makeText(
                         app,
@@ -1302,25 +1318,29 @@ private fun NotesListScreen(
     }
     // Attach file from the card's menu: the files go into the note without opening it, like the plugin and the website.
     var attachTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var attachProblems by remember { mutableStateOf<List<String>>(emptyList()) }
+    val refused by attachProblems.collectAsState()
     val attachFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val target = attachTarget?.let(Uri::parse)
         attachTarget = null
         if (target == null || uris.isEmpty()) return@rememberLauncherForActivityResult
+        val app = context.applicationContext
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) { Attachments.copy(context, uris, Storage.spaceIdOf(target)) }
-            val written = if (outcome.names.isEmpty()) Result.success(Unit) else withContext(Dispatchers.IO) {
-                Storage.noteWriteMutex.withLock { Storage.appendAttachmentEmbeds(context, target, outcome.names) }
+            // Not cancellable: turning the phone between the copy and the note would leave the files in no note at all.
+            withContext(NonCancellable) {
+                val outcome = withContext(Dispatchers.IO) { Attachments.copy(app, uris, Storage.spaceIdOf(target)) }
+                val written = if (outcome.names.isEmpty()) Result.success(Unit) else withContext(Dispatchers.IO) {
+                    Storage.noteWriteMutex.withLock { Storage.appendAttachmentEmbeds(app, target, outcome.names) }
+                }
+                written.fold(
+                    { Attachments.toastAttached(app, outcome.names) },
+                    { Toast.makeText(app, app.getString(R.string.toast_error, it.message ?: ""), Toast.LENGTH_SHORT).show() },
+                )
+                attachProblems.value = outcome.problems
+                if (outcome.names.isNotEmpty()) notesSaved.value++
             }
-            written.fold(
-                { Attachments.toastAttached(context, outcome.names) },
-                { Toast.makeText(context, context.getString(R.string.toast_error, it.message ?: ""), Toast.LENGTH_SHORT).show() },
-            )
-            attachProblems = outcome.problems
-            if (outcome.names.isNotEmpty()) onRefresh()
         }
     }
-    if (attachProblems.isNotEmpty()) AttachProblemsDialog(attachProblems) { attachProblems = emptyList() }
+    if (refused.isNotEmpty()) AttachProblemsDialog(refused) { attachProblems.value = emptyList() }
     val onCardAction: (NoteSummary, CardAction) -> Unit = { note, action ->
         when (action) {
             CardAction.ATTACH -> {
