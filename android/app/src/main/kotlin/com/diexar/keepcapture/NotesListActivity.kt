@@ -275,6 +275,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
+private const val STATE_CAMERA_FILE = "camera_file"
+private const val STATE_CAMERA_URI = "camera_uri"
+private const val STATE_OCR = "camera_ocr"
+private const val STATE_PAPER = "camera_paper"
+
+/** Counts the photos that became a note, so the board on screen shows them whichever board took them. */
+private val photosSaved = MutableStateFlow(0)
+
 class NotesListActivity : ThemedComponentActivity() {
 
     private val notesState = MutableStateFlow<NotesUiState>(NotesUiState.Loading)
@@ -402,10 +410,18 @@ class NotesListActivity : ThemedComponentActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Here and not in onRestoreInstanceState: the camera's answer can come before that one.
+        savedInstanceState?.let { state ->
+            pendingCameraFile = state.getString(STATE_CAMERA_FILE)?.let(::File)
+            pendingCameraUri = state.getString(STATE_CAMERA_URI)?.let(Uri::parse)
+            pendingOcr = state.getBoolean(STATE_OCR)
+            pendingPaper = state.getBoolean(STATE_PAPER)
+        }
         VoiceMemoRecordingService.restorePending(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { CloudSyncManager.changes.drop(1).collect { reload(rescheduleReminders = true) } }
+                launch { photosSaved.drop(1).collect { reload() } }
                 // While the app is open, what someone else changed in a shared group shows within 30 seconds.
                 launch { while (true) { kotlinx.coroutines.delay(30_000); if (runCatching { CloudSyncManager.spacesChanged(this@NotesListActivity) }.getOrDefault(false)) CloudSyncManager.request(this@NotesListActivity) } }
                 launch {
@@ -514,6 +530,15 @@ class NotesListActivity : ThemedComponentActivity() {
         if (savedInstanceState == null) handleWidgetAction(intent)
     }
 
+    /** The camera is another app: when the phone turns under it, or Android closes this app, its photo still has to find its way. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_CAMERA_FILE, pendingCameraFile?.path)
+        outState.putString(STATE_CAMERA_URI, pendingCameraUri?.toString())
+        outState.putBoolean(STATE_OCR, pendingOcr)
+        outState.putBoolean(STATE_PAPER, pendingPaper)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleWidgetAction(intent)
@@ -603,51 +628,56 @@ class NotesListActivity : ThemedComponentActivity() {
 
     private fun saveCapturedImage(uri: Uri, deleteSourceAfter: File?, withOcr: Boolean, paper: Boolean = false) {
         stateEpoch++
+        val app = applicationContext
         lifecycleScope.launch {
-            if (withOcr) {
-                Toast.makeText(this@NotesListActivity, R.string.ocr_running, Toast.LENGTH_SHORT).show()
-            }
-            // OCR draait op de bron-URI vóór de kopie, omdat de lezer een leesbare
-            // Uri nodig heeft die in de huidige flow nog gegrant is.
-            val ocrText: String = if (withOcr) {
-                val ocrResult = OcrService.recognizeFromUri(this@NotesListActivity, uri)
-                ocrResult.getOrElse { err ->
-                    Toast.makeText(
-                        this@NotesListActivity,
-                        getString(R.string.ocr_failed, err.message ?: err.javaClass.simpleName),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    ""
+            // Not cancellable: reading takes seconds, and turning the phone back after the photo must not drop it.
+            withContext(NonCancellable) {
+                if (withOcr) {
+                    Toast.makeText(app, R.string.ocr_running, Toast.LENGTH_SHORT).show()
                 }
-            } else ""
+                // OCR draait op de bron-URI vóór de kopie, omdat de lezer een leesbare
+                // Uri nodig heeft die in de huidige flow nog gegrant is.
+                val ocrText: String = if (withOcr) {
+                    val ocrResult = OcrService.recognizeFromUri(app, uri)
+                    ocrResult.getOrElse { err ->
+                        Toast.makeText(
+                            app,
+                            getString(R.string.ocr_failed, err.message ?: err.javaClass.simpleName),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        ""
+                    }
+                } else ""
 
-            if (withOcr && ocrText.isBlank()) {
-                Toast.makeText(this@NotesListActivity, R.string.ocr_no_text, Toast.LENGTH_SHORT).show()
-            }
+                if (withOcr && ocrText.isBlank()) {
+                    Toast.makeText(app, R.string.ocr_no_text, Toast.LENGTH_SHORT).show()
+                }
 
-            val result = withContext(Dispatchers.IO) {
-                Storage.saveImageNote(
-                    this@NotesListActivity,
-                    uri,
-                    subject = null,
-                    extraText = ocrText.ifBlank { null },
-                    labels = if (paper) listOf(PaperDrawer.LABEL) else emptyList(),
-                )
-            }
-            deleteSourceAfter?.delete()
-            result.onSuccess { filename ->
-                Toast.makeText(
-                    this@NotesListActivity,
-                    getString(R.string.toast_saved, filename),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                reload()
-            }.onFailure { err ->
-                Toast.makeText(
-                    this@NotesListActivity,
-                    getString(R.string.toast_error, err.message ?: "onbekende fout"),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                val result = withContext(Dispatchers.IO) {
+                    Storage.saveImageNote(
+                        app,
+                        uri,
+                        subject = null,
+                        extraText = ocrText.ifBlank { null },
+                        labels = if (paper) listOf(PaperDrawer.LABEL) else emptyList(),
+                    )
+                }
+                deleteSourceAfter?.delete()
+                result.onSuccess { filename ->
+                    Toast.makeText(
+                        app,
+                        getString(R.string.toast_saved, filename),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    // This board may be gone by now: the one in its place reads the folder again.
+                    photosSaved.value++
+                }.onFailure { err ->
+                    Toast.makeText(
+                        app,
+                        getString(R.string.toast_error, err.message ?: "onbekende fout"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
     }
