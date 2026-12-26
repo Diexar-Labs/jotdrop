@@ -412,7 +412,7 @@ function drawQr(parent: HTMLElement, rows: string[]): void {
  * (the password was just typed); without it, from the settings, where the password is asked again.
  */
 export class AuthenticatorModal extends FormModal {
-  constructor(app: App, cloud: CloudController, private options: { password?: string; onChange?: () => void } = {}) { super(app, cloud); }
+  constructor(app: App, cloud: CloudController, private options: { password?: string; onChange?: () => void; then?: () => void } = {}) { super(app, cloud); }
   onOpen(): void {
     if (this.options.password === undefined) { void this.setup(); return; }
     this.titleEl.setText("Secure your account with an authenticator app (recommended)");
@@ -449,7 +449,7 @@ export class AuthenticatorModal extends FormModal {
       this.options.onChange?.();
     });
   }
-  onClose(): void { this.options.password = undefined; super.onClose(); }
+  onClose(): void { this.options.password = undefined; super.onClose(); this.options.then?.(); }
 }
 
 class TurnOffAuthenticatorModal extends FormModal {

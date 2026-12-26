@@ -6,6 +6,7 @@ import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSp
 import { accountInfo, availableProviders, cancelRestart, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
 import type { LoginPending, SignupPending, WaitingRestart } from "../cloud/shared/account.mjs";
 import { AuthenticatorModal, RecoveryCodeModal } from "./cloudAccount";
+import { OtherDevicesModal } from "./otherDevices";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { type Envelope, base64ToBytes, decryptEnvelope, isSpacePath, MAX_CHUNKED_BYTES, MAX_FILE_BYTES, objectId, sha256Hex } from "../cloud/shared/crypto.mjs";
 import { cloudTimeline, conflictOriginal, copyName, fromHex, hash, isPreserved, remoteFiles, restorePlan, syncFolder, syncPath, unavailable } from "../cloud/shared/sync.mjs";
@@ -533,6 +534,8 @@ export class CloudController {
   private holdDevicesAt = 0;
   /** The pause date whose notice was put away with "Not now". */
   holdSkipped?: string;
+  /** The apps this account ever connected, asked at most once an hour ({@link connectedApps}). */
+  private apps?: { client: CloudClient; at: number; known: Promise<Set<string> | undefined> };
   /** A sync asked for as a check: on hold, only a check (or 30 minutes) asks the cloud again. */
   private pendingCheck = false;
   /** "Sync here instead" on the board: the settings open with this device ticked and the choice in sight. */
@@ -777,6 +780,21 @@ export class CloudController {
 
   /** The devices of the notice are read again at the next sync, after a choice made here. */
   resetHoldDevices(): void { this.holdKey = ""; this.holdDevicesAt = 0; this.holdDevices = []; }
+
+  /**
+   * The apps this account ever connected, as /devices names them ("android", "web", ...), signed-out ones too: who had an app
+   * knows it. Empty without an account, undefined when the cloud did not say.
+   */
+  async connectedApps(fresh = false): Promise<Set<string> | undefined> {
+    await this.ready;
+    const client = this.client;
+    if (!client) return new Set();
+    if (fresh || this.apps?.client !== client || Date.now() - this.apps.at >= 3_600_000) {
+      const known = (client.devices() as Promise<{ devices: HoldDevice[] }>).then(({ devices }) => new Set(devices.flatMap((device) => device.app ?? [])), () => undefined);
+      this.apps = { client, at: Date.now(), known };
+    }
+    return this.apps.known;
+  }
 
   /** The start-over that waits and was not put away here with "It was me": what the notice, the board and the settings show. */
   get restartWaiting(): WaitingRestart | null { return this.restartAsked && this.restartSeen !== this.restartAsked.requestedAt ? this.restartAsked : null; }
@@ -2134,7 +2152,7 @@ class CloudSignInModal extends Modal {
       new Setting(el).addButton((button) => button.setButtonText("Create my JotDrop cloud").setCta().onClick(() => this.busy(button.buttonEl, async () => {
         const { client, recoveryCode } = await providerSignUp(signIn, { ...options, newsletter }, { fetcher: cloudFetch });
         await this.cloud.finishSignIn(client, signIn.email, true);
-        this.done(recoveryCode);
+        this.done(recoveryCode, undefined, true);
       })));
     } else {
       el.createEl("p", { text: "Only your own devices hold the key to your notes. Get it from a device that is signed in, or with your recovery code." });
@@ -2165,7 +2183,7 @@ class CloudSignInModal extends Modal {
         const { client, recoveryCode } = await confirmSignup(pending as SignupPending, code, { fetcher: cloudFetch });
         if (!client || !recoveryCode) throw new Error("The server did not finish creating the account. Try again.");
         await this.cloud.finishSignIn(client, email, true);
-        this.done(recoveryCode, password);
+        this.done(recoveryCode, password, true);
         return;
       }
       await this.withDeviceChoice(choices, async (replaceDeviceId) => {
@@ -2285,11 +2303,13 @@ class CloudSignInModal extends Modal {
     window.setTimeout(() => void poll(), 3000);
   }
 
-  /** With `password` (a new account with a password) the recovery code is followed by the recommended authenticator step. */
-  private done(recoveryCode?: string, password?: string): void {
+  /** With `password` (a new account with a password) the recovery code is followed by the recommended authenticator step, and a
+   *  brand-new account ends with where else JotDrop runs. */
+  private done(recoveryCode?: string, password?: string, newAccount = false): void {
     this.close();
     new Notice("Signed in to JotDrop Cloud.");
-    const secure = password === undefined ? undefined : () => new AuthenticatorModal(this.app, this.cloud, { password }).open();
+    const elsewhere = newAccount ? () => new OtherDevicesModal(this.app).open() : undefined;
+    const secure = password === undefined ? elsewhere : () => new AuthenticatorModal(this.app, this.cloud, { password, then: elsewhere }).open();
     if (recoveryCode) new RecoveryCodeModal(this.app, recoveryCode, secure).open();
   }
 }

@@ -1,4 +1,4 @@
-import { App, ItemView, Menu, Modal, Notice, Scope, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
+import { App, ItemView, Menu, Modal, Notice, Platform, Scope, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { PAPER_DRAWER, drawerLabel, drawerName, inDrawer, isPaperDrawer } from "../cloud/shared/paper.mjs";
 import { cardPreview, tagOnly } from "../cloud/shared/card-preview.mjs";
 import { cardTable } from "../cloud/shared/format-dom.mjs";
@@ -7,6 +7,7 @@ import { cardDrag } from "../cloud/shared/card-drag.mjs";
 import { watchFocusRing } from "./focusRing";
 import { type PreviewRow, type Side, checklistPreviewRows, plainPreviewRows, previewPlain, wrapTaskText } from "./metadata";
 import type JotDropPlugin from "./main";
+import { ANDROID_APP } from "./otherDevices";
 import { QuickCaptureModal } from "./capture";
 import { AttachmentPreviewHint, EditNoteModal } from "./edit";
 import { DrawingModal, saveDrawingFile } from "./drawing";
@@ -453,6 +454,9 @@ export class JotDropView extends ItemView {
   private holdBarEl: HTMLElement | null = null;
   /** Notes that are gone from this device and wait in the cloud for an answer. */
   private missingBarEl: HTMLElement | null = null;
+  /** One closable card about the Android app, for whoever does not have it. */
+  private phoneCardEl: HTMLElement | null = null;
+  private phoneCardWanted = false;
   private offCloud: (() => void) | null = null;
   // Like the Android app: deleted notes go to <notes folder>/Trash and this
   // view can show that folder instead of the notes.
@@ -651,7 +655,9 @@ export class JotDropView extends ItemView {
     this.restartBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
     this.holdBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
     this.missingBarEl = root.createDiv({ cls: "jotdrop-hold-bar is-hidden", attr: { role: "status" } });
-    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderRestartBar(); this.renderHoldBar(); this.renderMissingBar(); this.sealFresh(); }) ?? null;
+    this.phoneCardEl = root.createDiv({ cls: "jotdrop-hold-bar jotdrop-phone-card is-hidden" });
+    this.buildPhoneCard(this.phoneCardEl);
+    this.offCloud = this.plugin.cloud?.onChange(() => { this.renderCloudLine(); this.renderRestartBar(); this.renderHoldBar(); this.renderMissingBar(); this.renderPhoneCard(); this.sealFresh(); }) ?? null;
     this.renderCloudLine();
     this.renderRestartBar();
     this.renderHoldBar();
@@ -1521,6 +1527,48 @@ export class JotDropView extends ItemView {
       .addEventListener("click", () => new MissingReviewModal(this.app, cloud).open());
   }
 
+  private buildPhoneCard(el: HTMLElement): void {
+    setIcon(el.createSpan({ cls: "jotdrop-hold-bar-icon", attr: { "aria-hidden": "true" } }), "smartphone");
+    const text = el.createSpan({ cls: "jotdrop-hold-bar-text" });
+    text.createEl("strong", { text: t("phone_card_title") });
+    text.appendText(` ${t("phone_card_text")}`);
+    const buttons = el.createDiv({ cls: "jotdrop-hold-bar-actions" });
+    buttons.createEl("button", { text: t("phone_card_get"), cls: "mod-cta" }).addEventListener("click", () => { window.open(ANDROID_APP, "_blank"); });
+    buttons.createEl("button", { text: t("phone_card_close") }).addEventListener("click", () => this.closePhoneCard());
+  }
+
+  private closePhoneCard(): void {
+    this.plugin.settings.phoneCardClosed = true;
+    void this.plugin.saveSettings();
+    this.renderPhoneCard();
+  }
+
+  /**
+   * Where else JotDrop runs, on the board: the Android app, until the card is closed or the account has that app. Never
+   * next to a notice that needs an answer, never on an iPhone, and only once there are notes. With an account it waits
+   * for the cloud to say which apps there are; without one nobody can know, so then it shows until it is closed.
+   */
+  private renderPhoneCard(): void {
+    const { settings, cloud } = this.plugin;
+    if (!settings.phoneCardClosed && !Platform.isIosApp) {
+      void (cloud?.connectedApps() ?? Promise.resolve(new Set<string>())).then((apps) => {
+        if (apps?.has("android") && !settings.phoneCardClosed) { this.closePhoneCard(); return; }
+        const wanted = !!apps && !apps.has("android");
+        if (wanted === this.phoneCardWanted) return;
+        this.phoneCardWanted = wanted;
+        this.showPhoneCard();
+      });
+    }
+    this.showPhoneCard();
+  }
+
+  private showPhoneCard(): void {
+    const notices = [this.restartBarEl, this.holdBarEl, this.missingBarEl, this.conflictBarEl];
+    const shown = this.phoneCardWanted && !this.plugin.settings.phoneCardClosed && this.lastCards.length > 0 && !this.showTrash
+      && notices.every((bar) => !bar || bar.hasClass("is-hidden"));
+    this.phoneCardEl?.toggleClass("is-hidden", !shown);
+  }
+
   applyCardWidth(): void {
     if (this.gridEl) {
       this.gridEl.style.setProperty("--jotdrop-card-width", `${this.plugin.settings.cardWidth}px`);
@@ -1553,7 +1601,7 @@ export class JotDropView extends ItemView {
     // they are read drops the scroll position to the top (a tick, every sync).
     // A newer render that started meanwhile wins, so cards are never doubled.
     const generation = ++this.renderGeneration;
-    void this.renderConflictBar();
+    const conflictBar = this.renderConflictBar();
     const cards = await this.collectCards();
     await this.refreshLabels();
     if (generation !== this.renderGeneration) return;
@@ -1572,6 +1620,7 @@ export class JotDropView extends ItemView {
     this.layout = null;
 
     this.lastCards = cards;
+    void conflictBar.then(() => this.renderPhoneCard());
     this.renderFilterBar(cards);
 
     // Drop selected tags that no longer exist after note mutations, so the

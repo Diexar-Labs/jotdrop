@@ -4,6 +4,7 @@ import { legacyAssetsPath, normalizeAssetsFolder } from "./attachments";
 import { t } from "./i18n";
 import { ConfirmModal } from "./confirmModal";
 import { renderCloudAccount } from "./cloudAccount";
+import { renderOtherDevices } from "./otherDevices";
 import { DEFAULT_CLOUD_SERVER, privacyLink, restartText } from "./cloud";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { renderAiSettings } from "./askJotDrop";
@@ -59,6 +60,8 @@ export interface JotDropSettings {
   localLabels: string[];
   /** The Paper drawer tip was closed: it does not come back. */
   paperTipClosed: boolean;
+  /** The card about the Android app was closed, or this account has that app: it does not come back. */
+  phoneCardClosed: boolean;
 }
 
 export const DEFAULT_SETTINGS: JotDropSettings = {
@@ -79,6 +82,7 @@ export const DEFAULT_SETTINGS: JotDropSettings = {
   sortMigratedToCreated: false,
   localLabels: [],
   paperTipClosed: false,
+  phoneCardClosed: false,
 };
 
 export class JotDropSettingTab extends PluginSettingTab {
@@ -104,24 +108,18 @@ export class JotDropSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    // JotDrop is a trio (plugin + Android app + Chrome clipper). Most installs
-    // come from the in-app Browse listing and never see the README, so the
-    // settings page is where the other two parts get discovered.
-    const companions = containerEl.createDiv({ cls: "jotdrop-companions" });
-    new Setting(companions).setName(t("section_companions")).setHeading();
-    companions.createEl("p", { text: t("companions_blurb") });
-    const companionsRow = companions.createDiv({ cls: "jotdrop-support-buttons" });
-    const companionLinks: Array<[string, string]> = [
-      ["https://play.google.com/store/apps/details?id=com.diexar.keepcapture", t("companions_android")],
-      ["https://chromewebstore.google.com/detail/jotdrop-web-clipper/mkgcicjljogifeaccaclbcoemllmgjfo", t("companions_clipper")],
-    ];
-    for (const [href, label] of companionLinks) {
-      companionsRow.createEl("a", {
-        cls: "jotdrop-support-button",
-        text: label,
-        attr: { href, target: "_blank", rel: "noopener noreferrer" },
-      });
-    }
+    // Most installs come from the in-app Browse listing and never see the README, so the settings page is where the
+    // other apps get discovered. Open until this vault is signed in to JotDrop Cloud; from then on without the apps the
+    // account already has, and gone when it has them all.
+    const elsewhere = containerEl.createEl("details", { cls: "jotdrop-companions" });
+    elsewhere.open = !this.plugin.cloud?.signedIn;
+    elsewhere.createEl("summary", { text: t("other_devices") });
+    const places = elsewhere.createDiv();
+    renderOtherDevices(places);
+    if (this.plugin.cloud?.signedIn) void this.plugin.cloud.connectedApps(true).then((apps) => {
+      places.empty();
+      if (!renderOtherDevices(places, apps)) elsewhere.remove();
+    });
 
     new Setting(containerEl)
       .setName(t("settings_notes_folder"))

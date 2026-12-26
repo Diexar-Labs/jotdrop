@@ -19,7 +19,7 @@ See it in action on [jotdrop.net, the private Google Keep alternative](https://j
 
 > ### Free forever. No cloud required.
 >
-> The JotDrop apps (the Android app, the Obsidian and Joplin plugins and the Chrome clipper) are free and will always stay free. No ads, no trial, no paywall.
+> The JotDrop apps (the Android app, the Obsidian and Joplin plugins and the Chrome clipper) are free and will always stay free. No ads for other companies, no trial, no paywall.
 >
 > You don't need our cloud to sync. Use your own: [Syncthing](https://syncthing.net/) with [Syncthing-Fork](https://github.com/researchxxl/syncthing-android) on Android, Obsidian Sync, iCloud, Dropbox or any folder sync. JotDrop Cloud is simply the easiest option, end-to-end encrypted, with a free plan.
 
@@ -209,6 +209,8 @@ The apps are free and always will be. Pay only when you want more from the cloud
 3. Click the JotDrop icon in the left ribbon, or run the command "JotDrop: Open Keep view".
 
 Notes go to the `Mini Notes` folder of your vault; you can choose another folder in the settings.
+
+**JotDrop mentions its own other apps.** The settings list where else JotDrop runs, a new account shows that list once, and the board can show one card about the JotDrop Android app. Close the card and it stays away; with the Android app on your account it does not show. The texts are part of the plugin: nothing is loaded over the internet for them, and there are no ads for other companies.
 
 **Manual install** (offline or pre-release): download `manifest.json`, `main.js` and `styles.css` from the [latest plugin release](https://github.com/Diexar-Labs/jotdrop/releases/tag/0.31.0), put them in `<your-vault>/.obsidian/plugins/jotdrop/` and enable JotDrop under Community plugins.
 
