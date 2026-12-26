@@ -496,7 +496,7 @@ const EN: Record<string, string> = {
   other_devices: "JotDrop on your other devices",
   other_devices_next: "Next: JotDrop on your other devices",
   other_devices_intro:
-    "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. Free syncs 2 devices, JotDrop Plus syncs them all.",
+    "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. How many of them sync depends on your plan, and JotDrop Plus syncs them all.",
   other_devices_computer: "On any computer",
   other_devices_computer_how: "Open [app.jotdrop.net] in your browser and log in. There is nothing to install.",
   other_devices_android: "On your Android phone or tablet",
@@ -511,7 +511,7 @@ const EN: Record<string, string> = {
   other_devices_done: "Got it",
   phone_card_title: "Get JotDrop on your Android phone.",
   phone_card_text:
-    "Share a link from any app, speak a note or take a photo of a text. It comes to this board through JotDrop Cloud, or through the sync you already use for this vault. The app is free, and JotDrop Cloud Free syncs 2 devices.",
+    "Share a link from any app, speak a note or take a photo of a text. It comes to this board through JotDrop Cloud, or through the sync you already use for this vault. The app is free. How many devices JotDrop Cloud syncs depends on your plan.",
   phone_card_get: "Get it on Google Play",
   phone_card_close: "Don't show again",
 
@@ -1040,7 +1040,7 @@ const NL: Record<string, string> = {
   other_devices: "JotDrop op je andere apparaten",
   other_devices_next: "Hierna: JotDrop op je andere apparaten",
   other_devices_intro:
-    "Met een JotDrop Cloud-account staan je notities ook op je andere apparaten: gebruik overal hetzelfde account. Elke app of browser die je koppelt telt als één apparaat. Free synchroniseert 2 apparaten, JotDrop Plus allemaal.",
+    "Met een JotDrop Cloud-account staan je notities ook op je andere apparaten: gebruik overal hetzelfde account. Elke app of browser die je koppelt telt als één apparaat. Hoeveel ervan synchroniseren, hangt af van je abonnement, en JotDrop Plus synchroniseert ze allemaal.",
   other_devices_computer: "Op elke computer",
   other_devices_computer_how: "Open [app.jotdrop.net] in je browser en log in. Je hoeft niets te installeren.",
   other_devices_android: "Op je Android-telefoon of -tablet",
@@ -1055,7 +1055,7 @@ const NL: Record<string, string> = {
   other_devices_done: "Begrepen",
   phone_card_title: "Zet JotDrop ook op je Android-telefoon.",
   phone_card_text:
-    "Deel een link vanuit elke app, spreek een notitie in of maak een foto van een tekst. Het komt op dit bord via JotDrop Cloud, of via de sync die je al voor deze vault gebruikt. De app is gratis, en JotDrop Cloud Free synchroniseert 2 apparaten.",
+    "Deel een link vanuit elke app, spreek een notitie in of maak een foto van een tekst. Het komt op dit bord via JotDrop Cloud, of via de sync die je al voor deze vault gebruikt. De app is gratis. Hoeveel apparaten JotDrop Cloud synchroniseert, hangt af van je abonnement.",
   phone_card_get: "Haal hem op Google Play",
   phone_card_close: "Niet meer tonen",
 
