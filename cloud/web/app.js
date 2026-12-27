@@ -244,7 +244,7 @@ function plusChoice() {
 function showPlusNudge() {
   const nearlyFull = !plusQuiet && storageShare >= .8 ? `Your cloud storage is ${Math.round(storageShare * 100)}% full${storageFilesShare > .5 ? ', mostly with attached files' : ''}. JotDrop Plus has 10 GB and takes files up to 200 MB.` : '';
   const days = trialDaysLeft(currentPlan);
-  const trialEnding = !plusQuiet && days && days <= 3 ? `Your JotDrop Plus trial ends in ${days === 1 ? '1 day' : `${days} days`}. After that you are on Free: nothing is deleted. Free has 250 MB, 30 days of history and sync on 2 devices. With more devices signed in, sync can go on hold on the others. We email you first, and their notes stay on them.` : '';
+  const trialEnding = !plusQuiet && days && days <= 3 ? `Your JotDrop Plus trial ends in ${days === 1 ? '1 day' : `${days} days`}. After that you are on Free: nothing is deleted. Free has 250 MB, 30 days of history and sync on ${deviceCount(currentPlan.freeDevices)}. With more devices signed in, sync can go on hold on the others. We email you first, and their notes stay on them.` : '';
   const reason = plusReason || trialEnding || nearlyFull, choice = plusChoice();
   $('plus-nudge').hidden = !reason || !choice;
   $('plus-reason').textContent = reason;
@@ -252,6 +252,8 @@ function showPlusNudge() {
   $('get-plus').hidden = choice !== 'buy';
 }
 function offerPlus(reason) { plusReason = reason; showPlusNudge(); }
+const deviceCount = (count) => (count === 1 ? '1 device' : `${count} devices`);
+const ALL_DEVICES = 'JotDrop Plus has no device limit.';
 function fileTooLarge(text) { offerPlus(filePlus); return new Error(text); }
 const errorText = (error) => {
   // The owner's plan and storage: a member cannot do anything about those.
@@ -259,6 +261,7 @@ const errorText = (error) => {
   if (activeSpace && activeSpace.role !== 'owner' && error?.code === 'plus-required') return error.message;
   if (error?.code === 'storage-full') offerPlus('JotDrop Plus has 10 GB of cloud storage.');
   else if (error?.code === 'plus-required') offerPlus(error.status === 413 ? filePlus : 'JotDrop Plus keeps every version and deleted note.');
+  else if (error?.code === 'device-limit') offerPlus(ALL_DEVICES);
   return errorMessage(error);
 };
 // This browser's device was signed out somewhere else: revoked on another device, replaced at the device limit, or
@@ -2046,20 +2049,21 @@ async function showPlan(activeClient, activeGeneration) {
   if (status.pieces?.maxFileBytes) maxFileBytes = status.pieces.maxFileBytes;
   const plan = status.plan;
   const trialDays = trialDaysLeft(plan);
-  $('plan-status').textContent = trialDays ? `JotDrop Plus trial: ${trialDays === 1 ? '1 day' : `${trialDays} days`} left, until ${new Date(plan.trialEnds).toLocaleDateString()}` : plan.name === 'plus' ? `JotDrop Plus${plan.family === 'member' ? ' through your family' : ''} until ${new Date(plan.plusUntil).toLocaleDateString()}` : `Free plan: ${plan.deviceLimit} devices, ${plan.historyDays} days of history`;
+  $('plan-status').textContent = trialDays ? `JotDrop Plus trial: ${trialDays === 1 ? '1 day' : `${trialDays} days`} left, until ${new Date(plan.trialEnds).toLocaleDateString()}` : plan.name === 'plus' ? `JotDrop Plus${plan.family === 'member' ? ' through your family' : ''} until ${new Date(plan.plusUntil).toLocaleDateString()}` : `Free plan: ${deviceCount(plan.deviceLimit)}, ${plan.historyDays} days of history`;
   currentPlan = plan;
   storageShare = plan.name === 'plus' ? 0 : status.usedBytes / status.quotaBytes;
   showPlusNudge();
   $('plus-offer').hidden = !plan.checkout || plan.subscribed || (plan.family === 'member' && plan.name === 'plus');
   $('buy-month').textContent = `${money(3.99)} per month`;
-  $('buy-year').textContent = plan.founderPrice ? '€29 per year (founder price)' : `${money(39)} per year`;
+  $('buy-year').textContent = plan.founderPrice ? FOUNDER_PRICES['plus-year'] : `${money(39)} per year`;
   $('family-offer').hidden = !plan.familyCheckout;
   $('buy-family-month').textContent = `${money(6.99)} per month`;
-  $('buy-family-year').textContent = plan.founderPrice ? '€45 per year (founder price)' : `${money(59)} per year`;
+  $('buy-family-year').textContent = plan.founderPrice ? FOUNDER_PRICES['family-year'] : `${money(59)} per year`;
   $('open-family').hidden = !plan.family;
   $('supporter-badge').hidden = !plan.supporter;
   $('plus-manage').hidden = !plan.subscribed;
   $('plan-status').textContent += syncLine(plan.sync);
+  renderFreeDevices(plan);
   renderRestart(status.restart);
   await showSync(plan.sync, activeClient, activeGeneration);
   await renderMail(status.mail);
@@ -2092,6 +2096,18 @@ function renderPhoneCard() {
   $('phone-card').hidden = !(!appleTouch && onPlainBoard && knownApps && !knownApps.has('android') && !phoneCardLater && !phoneCardClosed());
 }
 $('phone-card-get').addEventListener('click', () => window.open(PLAY_STORE, '_blank', 'noopener'));
+// How many devices Free syncs for this account, in the texts that say so. With one device on Free another one needs Plus,
+// so the texts that invite you to add one say that, with the way to get it (Hand-off/ontwerp-free-een-apparaat.md, deel 7).
+function renderFreeDevices(plan) {
+  const one = plan.name !== 'plus' && plan.freeDevices === 1, buy = one && plan.checkout && !plan.subscribed;
+  $('plan-end-devices').textContent = deviceCount(plan.freeDevices);
+  $('phone-card-free').textContent = one ? 'With JotDrop Plus your notes are on your phone too.' : `Sign in with the same account. Free syncs ${deviceCount(plan.freeDevices)}.`;
+  $('phone-card-get').hidden = buy;
+  $('phone-card-plus').hidden = !buy;
+  for (const line of document.querySelectorAll('.other-apps .free-devices')) line.textContent = one ? 'Free syncs 1 device. With JotDrop Plus your notes are on all your devices.' : `Free syncs ${deviceCount(plan.freeDevices)}, JotDrop Plus syncs them all.`;
+  for (const choice of document.querySelectorAll('.other-apps .get-plus')) choice.hidden = !buy;
+}
+$('phone-card-plus').addEventListener('click', showPlusOffer);
 $('phone-card-close').addEventListener('click', () => {
   try { localStorage.setItem(phoneCardKey(), 'closed'); } catch { /* Hidden for this page only. */ }
   phoneCardLater = true;
@@ -2175,14 +2191,14 @@ function renderHold() {
   let text = '', wait = '', actions = () => [];
   if (onHold) {
     wait = hold?.changeAt && Date.parse(hold.changeAt) > Date.now() ? hold.changeAt : '';
-    const limit = hold?.limit ? `Your plan syncs ${hold.limit} devices, and this browser is not one of them. ` : '';
+    const limit = hold?.limit === 1 ? 'Your plan syncs 1 device, and that is another one. ' : hold?.limit ? `Your plan syncs ${hold.limit} devices, and this browser is not one of them. ` : '';
     text = `Sync is on hold on this browser. ${limit}Your notes here are read-only. Changes that were already waiting stay on this browser and go up once it syncs again.${wait ? ` You can change your devices again from ${shortTime(wait)}.` : ''}`;
     actions = () => [...(wait ? [] : [button('Sync here instead', () => openDevices(true), 'primary')]), button('Devices', () => openDevices()), ...(plus ? [button('Get JotDrop Plus', showPlusOffer)] : []), button('Check again', () => sync(true))];
   } else if (hold?.state === 'ending' && !holdNoticeHidden(hold)) {
     const own = ownClient?.credentials.deviceId;
     const names = holdDevices.filter((device) => !device.revoked && !device.syncing).map((device) => (device.id === own ? 'this browser' : deviceLabel(device)));
-    text = `Your plan syncs ${hold.limit} devices. From ${shortDate(hold.pauseAt)} sync goes on hold on: ${names.join(', ') || 'some of your devices'}. Your notes stay on them.`;
-    actions = () => [button('Choose devices', () => openDevices(), 'primary'), ...(plus ? [button('Get JotDrop Plus', showPlusOffer)] : []), button('Not now', () => {
+    text = `Your plan syncs ${deviceCount(hold.limit)}. From ${shortDate(hold.pauseAt)} sync goes on hold on: ${names.join(', ') || 'some of your devices'}. Your notes stay on them.`;
+    actions = () => [button(hold.limit === 1 ? 'Choose device' : 'Choose devices', () => openDevices(), 'primary'), ...(plus ? [button('Get JotDrop Plus', showPlusOffer)] : []), button('Not now', () => {
       holdNoticeSkipped = hold.pauseAt;
       try { localStorage.setItem(holdNoticeKey(), hold.pauseAt); } catch { /* Hidden for this page only. */ }
       renderHold();
@@ -2228,14 +2244,17 @@ function renderSyncChoice(devices) {
   chooseHere = false;
   if (!hold || hold.state === 'all' || !hold.limit || activeSpace) { box.hidden = true; box.replaceChildren(); return; }
   const own = ownClient.credentials.deviceId, active = devices.filter((device) => !device.revoked);
+  // A plan of one device: choosing another one is a swap, so there is nothing to untick first.
+  const single = hold.limit === 1;
   const picked = new Set(active.filter((device) => device.syncing).map((device) => device.id));
+  if (here && single) picked.clear();
   if (here) picked.add(own);
   const wait = hold.changeAt && Date.parse(hold.changeAt) > Date.now() ? hold.changeAt : '';
   const count = paragraph('');
   const save = button('Save choice', async () => {
     await ownClient.setSyncDevices([...picked]);
     holdKey = '';
-    message('Saved. The devices you chose sync from now on.');
+    message(single ? 'Saved. The device you chose syncs from now on.' : 'Saved. The devices you chose sync from now on.');
     if (syncing) await syncing;
     await sync(true);
     await renderDevices();
@@ -2247,18 +2266,19 @@ function renderSyncChoice(devices) {
   const rows = active.map((device) => {
     const label = document.createElement('label'), input = document.createElement('input');
     label.className = 'check-label';
-    input.type = 'checkbox';
+    input.type = single ? 'radio' : 'checkbox';
+    if (single) input.name = 'sync-device';
     input.checked = picked.has(device.id);
     input.disabled = Boolean(wait);
-    input.addEventListener('change', () => { if (input.checked) picked.add(device.id); else picked.delete(device.id); update(); });
+    input.addEventListener('change', () => { if (single) picked.clear(); if (input.checked) picked.add(device.id); else picked.delete(device.id); update(); });
     label.append(input, `${deviceLabel(device)}${device.id === own ? ', this browser' : ''}, last used ${shortDate(device.lastSeenAt)}`);
     return label;
   });
   const heading = document.createElement('h3');
   heading.id = 'sync-choice-heading';
-  heading.textContent = 'Devices that sync';
+  heading.textContent = single ? 'Device that syncs' : 'Devices that sync';
   const about = hold.state === 'ending' ? `From ${shortDate(hold.pauseAt)} the others go on hold.` : 'The others are on hold. After a change you can change again a day later.';
-  box.replaceChildren(heading, paragraph(`Your plan syncs ${hold.limit} devices. Choose which ones. ${about} Notes stay on every device.${wait ? ` You can change your devices again from ${shortTime(wait)}.` : ''}`), ...rows, count, save);
+  box.replaceChildren(heading, paragraph(`Your plan syncs ${deviceCount(hold.limit)}. Choose which ${single ? 'one' : 'ones'}. ${about} Notes stay on every device.${wait ? ` You can change your devices again from ${shortTime(wait)}.` : ''}`), ...rows, count, save);
   update();
   box.hidden = false;
 }
@@ -3321,6 +3341,7 @@ async function reviewConflict(entry) {
 // up. Open while this is the only device, and from then on as the person leaves it. In Devices & recovery without the apps the
 // account already has, and gone when it has them all.
 for (const place of document.querySelectorAll('.other-apps')) place.append($('other-apps').content.cloneNode(true));
+for (const choice of document.querySelectorAll('.other-apps .get-plus')) choice.addEventListener('click', () => { $('other-devices-dialog').close(); showPlusOffer(); });
 let otherDevicesSet = false;
 
 async function renderDevices() {
@@ -3415,8 +3436,8 @@ async function openWorkspace(connected) {
   await loadAiSettings();
   render();
   // Back from the Stripe payment page.
-  if (new URLSearchParams(location.search).get('plus') === 'welcome') {
-    history.replaceState(null, '', '/');
+  if (justPaid()) {
+    forgetPayment();
     message('Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment.');
   }
   // Signed in in place of a device while the cloud has more devices than its plan syncs (sync pause rule 11).
@@ -3430,7 +3451,7 @@ async function openWorkspace(connected) {
 // the server ends the session two minutes after the page's goodbye. The browser's own storage (connection, session) is
 // left alone in this mode, so a remembered browser in another tab stays as it is.
 const PAGE_SESSION = 'jotdrop-page-session', PAGE_SESSION_AAD = 'jotdrop:page-session:v1';
-const SESSION_ENDED = 'You were signed out because the page was closed.';
+const SESSION_ENDED = 'You were signed out: this page was closed, or another device signed it out.';
 let pageSession = false, leavingAway = false;
 function dropPageSession() {
   pageSession = false;
@@ -3608,11 +3629,11 @@ function loadHumanCheck() {
 
 function showAccess(id) {
   approvalRun++;
+  hideDeviceWall();
   if (id === 'signup-form') loadHumanCheck().catch((error) => { $('access-message').textContent = error.message; });
   for (const element of document.querySelectorAll('[data-access]')) element.hidden = element.id !== id;
   $('provider-buttons').hidden = !providerList.length || !['login-form', 'signup-form'].includes(id);
   $('unlock-form').hidden = true;
-  $('device-limit').hidden = true;
   $('access-message').textContent = '';
   $(id).querySelector('input:not([type="checkbox"]):not([type="radio"]), select, textarea')?.focus();
 }
@@ -3635,6 +3656,8 @@ document.addEventListener('click', (event) => {
 // A remembered browser keeps the connection sealed with the account password, like a device unlock passphrase.
 // Without a password (Google or GitHub) it only stays signed in.
 async function finishAccess(connected, { password, remember, recoveryCode }) {
+  // "Get JotDrop Plus" on the wall: nobody is signed in yet, the payment page comes first. The plan is chosen now.
+  if (connected.checkoutUrl) { dropPlanChoice(); location.assign(connected.checkoutUrl); return; }
   if (remember) await store('put', 'connection', password === undefined ? { provider: true } : await sealLocal(connected.credentials, password));
   else await store('delete', 'connection');
   // Without "Stay signed in" the page keeps a sealed packet in its tab; when that fails it gives its device back as it goes.
@@ -3673,28 +3696,90 @@ function accessForm(id, action) {
   });
 }
 
-// At the free device limit this browser takes the place of a device the person no longer uses.
-// `connect(replaceDeviceId)` repeats the sign-in; the server kept the code, so it still works.
-async function withDeviceChoice(connect) {
-  try { await connect(undefined); }
+// The wall (Hand-off/ontwerp-free-een-apparaat.md, deel 5): the account has all the devices its plan allows, so this browser
+// takes the place of one of them, or JotDrop Plus lifts the limit. Paying needs no device place.
+// `signIn({ replaceDeviceId } or { checkout })` repeats the sign-in; the server kept the code or ticket, so it still works.
+// `first` is a choice made before; `expired(choice)` asks for a new code when the old one ran out on the wall, and `isOld()`
+// says that it probably did: such a code is not sent, because the server counts it as a wrong guess.
+async function withDeviceChoice(signIn, { first = {}, expired, isOld = () => false } = {}) {
+  const connect = async (choice) => {
+    const sells = !justPaid() && !familyInvitation;
+    await signIn(choice);
+    if (choice.replaceDeviceId && sells) offerPlus(ALL_DEVICES);
+  };
+  try { await connect(first); }
   catch (error) {
     if (error.code !== 'device-limit') throw error;
-    const box = $('device-limit');
-    box.replaceChildren(paragraph(`${error.message} Choose the device this browser replaces:`));
-    for (const device of error.devices) {
-      const choice = button(`Sign out ${device.name} (last used ${new Date(device.lastSeenAt).toLocaleDateString()})`, async () => {
-        choice.disabled = true;
-        try { await connect(device.id); box.hidden = true; offerPlus('JotDrop Plus has no device limit.'); }
-        catch (failure) { $('access-message').textContent = accessError(failure); }
-        finally { choice.disabled = false; }
-      });
-      box.append(choice);
-    }
-    box.hidden = false;
-    $('access-message').textContent = '';
+    showDeviceWall(error, connect, expired, isOld);
   }
 }
+function hideDeviceWall() {
+  $('device-limit').hidden = true;
+  $('device-limit').replaceChildren();
+}
+// Android, Obsidian and Joplin keep the notes as files of their own; a browser, the clipper or an AI agent only shows the cloud's.
+const keepsNotes = (device) => ['android', 'obsidian', 'joplin'].includes(device.app);
+function showDeviceWall(full, connect, expired, isOld) {
+  const box = $('device-limit'), { devices, deviceLimit } = full, paid = justPaid();
+  // Whoever was invited into a family gets Plus there, so nothing is sold here.
+  const sells = Boolean(full.checkout) && !paid && !familyInvitation, choices = [];
+  const act = async (choice) => {
+    if (isOld()) { expired(choice); return; }
+    for (const each of choices) each.disabled = true;
+    $('access-message').textContent = 'Working securely on this device...';
+    try {
+      await connect(choice);
+      if (choice.checkout && $('workspace').hidden) { $('access-message').textContent = 'Opening the payment page...'; return; }
+      hideDeviceWall();
+    } catch (failure) {
+      if (failure.code === 'device-limit') { showDeviceWall(failure, connect, expired, isOld); if (paid && !choice.replaceDeviceId) $('access-message').textContent = 'Not confirmed yet. Wait a moment and try again.'; }
+      else if (failure.status === 401 && expired) expired(choice);
+      else if (failure.status === 401) { showAccess('login-form'); $('access-message').textContent = 'The sign-in has expired. Start again.'; }
+      else $('access-message').textContent = accessError(failure);
+    } finally { for (const each of choices) each.disabled = false; }
+  };
+  const add = (text, action, kind) => { const choice = button(text, action, kind); choices.push(choice); return choice; };
+  const heading = document.createElement('h2');
+  heading.id = 'device-limit-title';
+  heading.tabIndex = -1;
+  heading.textContent = paid ? 'Thank you. Your payment is being confirmed.' : `Your plan syncs ${deviceCount(deviceLimit)}`;
+  const inUse = devices.length === 1 ? `JotDrop Cloud is in use on ${deviceLabel(devices[0])}, last used ${shortDate(devices[0].lastSeenAt)}.` : `${devices.length} devices are signed in.`;
+  const about = paid ? 'JotDrop Plus turns on as soon as Stripe confirms it, usually within a minute. Then you can log in here as well.'
+    : familyInvitation ? `${inUse} You were invited to a family plan, and that has no device limit. Use JotDrop Cloud here first and join the family. After that you can log in on your other devices again.`
+      : full.subscribed ? `${inUse} We have not received the last payment for your JotDrop Plus subscription. Check it at link.com. Once it is paid, you can log in here as well.`
+      : `${inUse}${sells ? ` With JotDrop Plus your notes sync on every device.${salesTax()}` : ''}`;
+  const buttons = [];
+  if (paid) buttons.push(add('Try again', () => act({}), 'primary'));
+  if (sells) {
+    // The plan chosen on jotdrop.net, or both ways to pay for Plus.
+    const chosen = planChoices[planChoice] && (full.familyCheckout || !planChoice.startsWith('family')) ? [planChoice] : ['plus-month', 'plus-year'];
+    for (const key of chosen) {
+      const [plan, interval] = key.split('-'), price = full.founderPrice && FOUNDER_PRICES[key] || planChoices[key].price();
+      buttons.push(add(`Get ${planChoices[key].title}, ${price}`, () => act({ checkout: { interval, plan, currency: payCurrency() } }), 'primary'));
+    }
+  }
+  for (const device of devices) buttons.push(add(devices.length === 1 ? 'Use JotDrop Cloud here instead' : `Sign out ${deviceLabel(device)}, last used ${shortDate(device.lastSeenAt)}`, () => {
+    if (confirm(`${device.name} will be signed out of JotDrop Cloud. ${keepsNotes(device) ? 'The notes on it stay there.' : 'Your notes stay in the cloud.'}`)) return act({ replaceDeviceId: device.id });
+  }));
+  buttons.push(add('Cancel', () => showAccess('login-form')));
+  box.replaceChildren(heading, paragraph(about), ...buttons);
+  // The wall is the whole screen: the form above it would push it out of view on a phone.
+  for (const element of document.querySelectorAll('[data-access]')) element.hidden = true;
+  $('provider-buttons').hidden = true;
+  box.hidden = false;
+  $('access-message').textContent = '';
+  heading.focus();
+}
 
+// The codes of an authenticator app run out in about a minute: a new one goes on with the choice made on the wall.
+// Half a minute after it was typed the app shows another one, and until then the server still takes it.
+const CODE_FRESH = 30 * 1000;
+function askNewCode(step, choice) {
+  Object.assign(step, { choice, refused: 0 });
+  showAccess('code-form');
+  $('code-input').value = '';
+  $('access-message').textContent = 'That code has expired. Enter the new code from your authenticator app to go on.';
+}
 function askCode(kind, pending, password, remember) {
   codeStep = { kind, pending, password, remember };
   $('code-label').textContent = pending.secondFactor === 'totp' ? 'Enter the 6-digit code from your authenticator app' : 'Enter the 6-digit code we emailed to you';
@@ -3718,8 +3803,18 @@ accessForm('signup-form', async () => {
 accessForm('code-form', async () => {
   const step = codeStep, code = $('code-input').value.trim();
   if (!step) throw new Error('Start again from the log in screen.');
-  if (step.kind === 'login') await withDeviceChoice(async (replaceDeviceId) => finishAccess(await confirmLogin(step.pending, code, { replaceDeviceId }), step));
-  else {
+  if (step.kind === 'login') {
+    const typedAt = Date.now(), renew = step.pending.secondFactor === 'totp' ? { expired: (choice) => askNewCode(step, choice), isOld: () => Date.now() - typedAt > CODE_FRESH } : {};
+    try { await withDeviceChoice(async (choice) => finishAccess(await confirmLogin(step.pending, code, choice), step), { first: step.choice, ...renew }); }
+    catch (error) {
+      // The server does not say whether the code is wrong or the sign-in is over. After the wall one refusal can be a typing
+      // error; after two new codes in vain it is over.
+      if (error.status !== 401 || !step.choice || ++step.refused < 2) throw error;
+      codeStep = undefined;
+      showAccess('login-form');
+      throw new Error('The sign-in has expired. Start again.');
+    }
+  } else {
     const { client: connected, recoveryCode } = await confirmSignup(step.pending, code);
     await finishAccess(connected, { ...step, recoveryCode });
     secureOffer = step.password;
@@ -3745,7 +3840,7 @@ accessForm('reset-form', async () => {
   if (newPassword !== $('reset-confirm').value) throw new Error('The passwords do not match.');
   if (resetRoute() === 'recover') {
     const recoveryCode = $('reset-recovery-code').value.trim();
-    await withDeviceChoice(async (replaceDeviceId) => finishAccess(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, replaceDeviceId }), { password: newPassword, remember }));
+    await withDeviceChoice(async (choice) => finishAccess(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, ...choice }), { password: newPassword, remember }));
   } else if (resetRoute() === 'restart') {
     if (!$('reset-restart-confirm').checked) throw new Error('Tick the box to confirm deleting the old cloud data.');
     const asked = !$('reset-totp').hidden, withoutAuthenticator = asked && $('reset-totp-lost').checked;
@@ -3768,7 +3863,7 @@ accessForm('reset-form', async () => {
     await finishAccess(started.client, { password: newPassword, remember, recoveryCode: started.recoveryCode });
   } else {
     const pending = await requestApproval(reset, code);
-    waitForApproval(pending, (approved, replaceDeviceId) => completeApproval(approved, { ...options, replaceDeviceId }), { password: newPassword, remember }, 'Approved. Setting your new password...');
+    waitForApproval(pending, (approved, choice) => completeApproval(approved, { ...options, ...choice }), { password: newPassword, remember }, 'Approved. Setting your new password...');
   }
 });
 $('cancel-approval').addEventListener('click', () => showAccess('login-form'));
@@ -3786,7 +3881,7 @@ function waitForApproval(pending, complete, access, approvedText) {
       if (run !== approvalRun) return;
       if (!approved) { setTimeout(poll, 3000); return; }
       $('approval-status').textContent = approvedText;
-      await withDeviceChoice(async (replaceDeviceId) => finishAccess(await complete(approved, replaceDeviceId), access));
+      await withDeviceChoice(async (choice) => finishAccess(await complete(approved, choice), access));
     } catch (error) { $('approval-status').textContent = error?.status === 401 ? 'The request was rejected or has expired. Go back and start again.' : accessError(error); }
   };
   setTimeout(poll, 3000);
@@ -3852,13 +3947,13 @@ providerAction('provider-create', async () => {
 });
 providerAction('provider-recover', async () => {
   const access = providerAccess(), recoveryCode = $('provider-recovery').value.trim();
-  await withDeviceChoice(async (replaceDeviceId) => finishAccess(await providerRecover(providerSignIn, { recoveryCode, deviceName: DEVICE_NAME, replaceDeviceId }), access));
+  await withDeviceChoice(async (choice) => finishAccess(await providerRecover(providerSignIn, { recoveryCode, deviceName: DEVICE_NAME, ...choice }), access));
 });
 providerAction('provider-approve', async () => {
   const access = providerAccess();
   const pending = await providerApproval(providerSignIn);
   providerSignIn = undefined;
-  waitForApproval(pending, (approved, replaceDeviceId) => completeApproval(approved, { deviceName: DEVICE_NAME, replaceDeviceId }), access, 'Approved. Opening your notes...');
+  waitForApproval(pending, (approved, choice) => completeApproval(approved, { deviceName: DEVICE_NAME, ...choice }), access, 'Approved. Opening your notes...');
 });
 
 async function renderApprovals() {
@@ -4023,7 +4118,7 @@ $('connect-form').addEventListener('submit', async (event) => {
     if (method === 'create') { const created = await CloudClient.create({ ...options, enrollmentToken: code }); await open(created.client, created.recoveryCode); }
     else if (method === 'pair') await open(await CloudClient.claim({ pairingCode: code }));
     // Ask about drafts first: recovering can sign out another device, which a cancel here must not waste.
-    else if (await keepDrafts(decodeRecovery(code).vaultId)) await withDeviceChoice(async (replaceDeviceId) => open(await CloudClient.recover({ ...options, recoveryCode: code, replaceDeviceId }), undefined, true));
+    else if (await keepDrafts(decodeRecovery(code).vaultId)) await withDeviceChoice(async ({ replaceDeviceId }) => open(await CloudClient.recover({ ...options, recoveryCode: code, replaceDeviceId }), undefined, true));
   } catch (error) { $('access-message').textContent = errorText(error); }
   finally { submit.disabled = false; }
 });
@@ -5124,6 +5219,24 @@ const planChoices = {
   'family-month': { title: 'JotDrop Family', price: () => `${money(6.99)} per month`, text: () => "JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's." },
   'family-year': { title: 'JotDrop Family', price: () => `${money(59)} per year`, text: () => `That is ${money(4.92)} a month for up to 6 people. JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's.` },
 };
+// The founder price is in euros only.
+const FOUNDER_PRICES = { 'plus-year': '€29 per year (founder price)', 'family-year': '€45 per year (founder price)' };
+// Back from the payment page this tab remembers it, until the notes open: Stripe can confirm a little later, and until then
+// the wall must not sell a second subscription. It also has to outlive the trip to Google and back.
+const PAID_KEY = 'jotdrop-paid', PAID_FOR = 30 * 60 * 1000;
+let paidAt = 0;
+function takePayment() {
+  try { paidAt = Number(sessionStorage.getItem(PAID_KEY)) || 0; } catch { /* Only this page knows. */ }
+  if (new URLSearchParams(location.search).get('plus') !== 'welcome') return;
+  history.replaceState(null, '', '/');
+  paidAt = Date.now();
+  try { sessionStorage.setItem(PAID_KEY, String(paidAt)); } catch { /* Only this page knows. */ }
+}
+const justPaid = () => paidAt > Date.now() - PAID_FOR;
+function forgetPayment() {
+  paidAt = 0;
+  try { sessionStorage.removeItem(PAID_KEY); } catch { /* Nothing was kept. */ }
+}
 let planChoice;
 function takePlanChoice() {
   try {
@@ -6665,6 +6778,7 @@ setInterval(() => {
   }, () => {});
 }, 30000);
 takeInvitation();
+takePayment();
 takePlanChoice();
 try {
   const provider = await providerReturn().catch((error) => { $('access-message').textContent = accessError(error); return true; });
@@ -6683,5 +6797,6 @@ finally {
     $('access').hidden = false;
     if (invitation && !$('access-message').textContent) $('access-message').textContent = 'Log in or create a free account to join the shared group.';
     else if (familyInvitation && !$('access-message').textContent) $('access-message').textContent = 'Log in or create a free account to join the family plan.';
+    else if (justPaid() && !$('access-message').textContent) $('access-message').textContent = 'Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment. Log in to open your notes here.';
   }
 }
