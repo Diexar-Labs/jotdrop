@@ -27,20 +27,22 @@ PASSWORD = "synthetic device wall passphrase"
 DAY_MS = 24 * 60 * 60 * 1000
 MONTH, YEAR = "Get JotDrop Plus, €3.99 per month", "Get JotDrop Plus, €29 per year (founder price)"
 HERE, CANCEL = "Use JotDrop Cloud here instead", "Cancel"
+WAITING = ["I have paid", "Open the payment page again", CANCEL]
 
 # The real cloud server with one device on Free for every new account. Stripe is replaced: /pay confirms or ends a subscription
-# with a signed webhook, /advance moves the server's clock. Nothing here reaches Stripe.
+# with a signed webhook, /advance moves the server's clock, /refuse lets the payment page fail. Nothing here reaches Stripe.
 SERVER = r"""
 import http from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
 import { createCloudServer } from './cloud/server.mjs';
 import { randomToken } from './cloud/shared/crypto.mjs';
 const sessions = [], subscriptions = new Map(), webhookSecret = 'whsec_synthetic';
-let ahead = 0;
+let ahead = 0, refuse = false;
 const clock = () => Date.now() + ahead;
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 const fetcher = async (url, init = {}) => {
   if (url === 'https://api.stripe.com/v1/checkout/sessions') {
+    if (refuse) return json({}, 400);
     sessions.push(Object.fromEntries(new URLSearchParams(init.body)));
     return json({ url: `https://checkout.stripe.com/c/pay/cs_${sessions.length}` });
   }
@@ -66,6 +68,7 @@ const url = `http://127.0.0.1:${app.port}`;
 const control = http.createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://x');
   if (pathname === '/advance') ahead += Number(searchParams.get('ms'));
+  if (pathname === '/refuse') refuse = searchParams.get('on') === '1';
   if (pathname === '/pay') {
     const id = searchParams.get('id'), status = searchParams.get('status'), at = Math.floor(clock() / 1000);
     subscriptions.set(id, { id, status, ended_at: status === 'canceled' ? at : null, metadata: { vaultId: searchParams.get('vault') }, items: { data: [{ price: { id: searchParams.get('price') }, current_period_end: at + 30 * 86400 }] } });
@@ -111,11 +114,13 @@ def check(browser, url, control, codes, database, shots):
         if shots:
             page.screenshot(path=str(Path(shots) / f"device-wall-{name}.png"))
 
-    def open_page(path="/", phone=False):
+    def open_page(path="/", phone=False, popups=True):
         context = browser.new_context(viewport={"width": 390, "height": 844} if phone else {"width": 1280, "height": 900})
         # The payment page itself is Stripe's: a stand-in with its two ways back.
         context.route("https://checkout.stripe.com/**", lambda route: route.fulfill(content_type="text/html", body=f'<h1>Payment page</h1><a id="pay" href="{url}/?plus=welcome">Pay</a> <a id="back" href="{url}/">Back</a>'))
         context.set_default_timeout(10000)
+        if not popups:
+            context.add_init_script("window.open = () => null")
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + path, wait_until="networkidle")
@@ -178,6 +183,21 @@ def check(browser, url, control, codes, database, shots):
     def signed_in(email):
         return sql("SELECT COUNT(*) FROM devices WHERE revoked=0 AND vaultId=?", vault_of(email))[0][0]
 
+    def buy(page, choice):
+        """The payment page opens in a tab of its own; the page with the sign-in waits."""
+        with page.expect_popup() as popup:
+            page.locator("#device-limit").get_by_role("button", name=choice).click()
+        popup.value.locator("h1", has_text="Payment page").wait_for()
+        assert popup.value.evaluate("window.opener") is None, "The payment page gets no hold on the page with the sign-in."
+        waiting = wall_of(page, "Finish paying in the other tab")
+        assert names(waiting) == WAITING, names(waiting)
+        return popup.value, waiting
+
+    def leave(tab, link):
+        """Pays or goes back on the payment page: that tab closes by itself."""
+        with tab.expect_event("close"):
+            tab.locator(link).click()
+
     def guesses(email):
         """Wrong codes the server counted: for the sign-in that is open, and towards the lock of the account."""
         account = sql("SELECT id FROM accounts WHERE email=?", email)[0][0]
@@ -219,33 +239,34 @@ def check(browser, url, control, codes, database, shots):
     phone.locator("#login-form").wait_for()
     assert wall.is_hidden()
 
-    # 3. To the payment page and back without paying: nothing changed, and Plus is still for sale.
+    # 3. To the payment page and back without paying: nothing changed, and Plus is still for sale, without logging in again.
     log_in(phone, "anna@example.com")
-    wall_of(phone, full).get_by_role("button", name=MONTH).click()
-    phone.locator("h1", has_text="Payment page").wait_for()
-    phone.locator("#back").click()
-    phone.locator("#login-form").wait_for()
-    assert wall.is_hidden() and phone.locator("#access-message").inner_text() == ""
-    log_in(phone, "anna@example.com")
+    wall_of(phone, full)
+    tab, waiting = buy(phone, MONTH)
+    shot(phone, "waiting")
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Nothing sticks out on a phone."
+    leave(tab, "#back")
     wall = wall_of(phone, full)
     assert names(wall) == [MONTH, YEAR, HERE, CANCEL], names(wall)
 
-    # 4. Paid, and Stripe confirms later: no second sale, "Try again" says it is not there yet, and then the notes open.
-    wall.get_by_role("button", name=YEAR).click()
-    phone.locator("#pay").click()
-    phone.locator("#access-message").filter(has_text="Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment.").wait_for()
-    assert "plus=" not in phone.url, phone.url
+    # 4. Paid, and Stripe confirms later: no second sale, and then the notes open by themselves, without logging in again.
+    tab, waiting = buy(phone, YEAR)
+    waiting.get_by_role("button", name="I have paid").click()
+    phone.locator("#access-message").filter(has_text="Not confirmed yet.").wait_for()
+    assert names(waiting) == WAITING, names(waiting)
+    with phone.expect_popup() as popup:
+        waiting.get_by_role("button", name="Open the payment page again").click()
+    popup.value.locator("h1", has_text="Payment page").wait_for()
+    assert popup.value.url == tab.url and len(ask("/")["sessions"]) == 2, "The same payment page, not a second one."
+    popup.value.close()
     vault, sessions = vault_of("anna@example.com"), ask("/")["sessions"]
     assert [(each["line_items[0][price]"], each["client_reference_id"]) for each in sessions] == [("price_month", vault), ("price_founder", vault)], sessions
-    assert signed_in("anna@example.com") == 1, "Paying took no device place."
-    log_in(phone, "anna@example.com")
+    leave(tab, "#pay")
     wall = wall_of(phone, "Thank you. Your payment is being confirmed.")
     assert names(wall) == ["Try again", HERE, CANCEL], names(wall)
+    assert signed_in("anna@example.com") == 1, "Paying took no device place."
     shot(phone, "confirming")
-    wall.get_by_role("button", name="Try again").click()
-    phone.locator("#access-message").filter(has_text="Not confirmed yet.").wait_for()
     ask(f"/pay?id=sub_anna&status=active&price=price_founder&vault={vault}")
-    wall.get_by_role("button", name="Try again").click()
     phone.locator("#workspace").wait_for()
     phone.locator("#items").filter(has_text="Milk and bread").wait_for()
     assert phone.locator("#plan-status").text_content().startswith("JotDrop Plus"), phone.locator("#plan-status").text_content()
@@ -307,7 +328,8 @@ def check(browser, url, control, codes, database, shots):
     join.get_by_role("button", name="Join").click()
     invited.locator("#plan-status").filter(has_text="JotDrop Plus through your family").wait_for()
 
-    # 7. With Google: the wall after the recovery code, back to the Google button, and the payment is remembered over the trip to Google.
+    # 7. With Google, in a browser that opens no second tab: the wall after the recovery code, back to the Google button, and the
+    #    payment is remembered over the trip to Google.
     def with_google(page):
         page.get_by_role("button", name="Continue with Google").click()
         page.locator("#provider-forget").check()
@@ -322,7 +344,7 @@ def check(browser, url, control, codes, database, shots):
     dora.locator("#recovery-saved").check()
     dora.locator("#finish-recovery").click()
     dora.locator("#other-devices-done").click()
-    other = open_page()
+    other = open_page(popups=False)
 
     def with_recovery_code():
         with_google(other)
@@ -337,17 +359,20 @@ def check(browser, url, control, codes, database, shots):
     wall.get_by_role("button", name=MONTH).click()
     other.locator("#pay").click()
     other.locator("#access-message").filter(has_text="Thank you. JotDrop Plus turns on").wait_for()
+
     # This time the signed-in browser approves with the four words.
-    with_google(other)
-    other.get_by_role("button", name="Approve on a signed-in device").click()
-    other.locator("#approval-words").wait_for()
-    request = dora.locator("#approval-requests .device-row")
-    for _ in range(5):
-        dora.get_by_role("button", name="Devices & recovery").click()
-        if request.count():
-            break
-        dora.wait_for_timeout(500)
-    request.get_by_role("button", name="Approve").click()
+    def with_approval(page):
+        with_google(page)
+        page.get_by_role("button", name="Approve on a signed-in device").click()
+        page.locator("#approval-words").wait_for()
+        request = dora.locator("#approval-requests .device-row")
+        for _ in range(5):
+            dora.get_by_role("button", name="Devices & recovery").click()
+            if request.count():
+                break
+            dora.wait_for_timeout(500)
+        request.get_by_role("button", name="Approve").click()
+    with_approval(other)
     wall = wall_of(other, "Thank you. Your payment is being confirmed.")
     assert names(wall) == ["Try again", HERE, CANCEL], names(wall)
     ask(f"/pay?id=sub_dora&status=active&price=price_month&vault={vault_of('dora@example.com')}")
@@ -423,10 +448,93 @@ def check(browser, url, control, codes, database, shots):
     enter_code(slow, totp(secret))
     slow.locator("#access-message").filter(has_text="The sign-in has expired. Start again.").wait_for()
     assert slow.locator("#login-form").is_visible() and slow.locator("#code-form").is_hidden()
-    for page in (anna, phone, second, invited, dora, other, eva, forgot, finn, late, gina, slow):
+
+    # 12. Approved with Google, then paid in the second tab: one approval is enough.
+    ask(f"/pay?id=sub_dora&status=canceled&price=price_month&vault={vault_of('dora@example.com')}")
+    third = open_page()
+    with_approval(third)
+    wall_of(third, full)
+    tab, waiting = buy(third, MONTH)
+    ask(f"/pay?id=sub_dora2&status=active&price=price_month&vault={vault_of('dora@example.com')}")
+    # Not every browser lets a tab close itself: then it says where to go on, and does not sign in as well. Its news can come while
+    # "I have paid" is still at work: a second try would use the same approval twice.
+    tab.add_init_script("window.close = () => {}")
+    third.evaluate("""() => { const real = fetch; window.tries = 0; window.fetch = async (url, init) => {
+      if (String(url).endsWith('/complete')) { window.tries++; await new Promise((resolve) => setTimeout(resolve, 3000)); }
+      return real(url, init);
+    }; }""")
+    waiting.get_by_role("button", name="I have paid").click()
+    tab.locator("#pay").click()
+    tab.locator("#device-limit").filter(has_text="Your notes open in the tab where you started. You can close this one.").wait_for()
+    assert tab.locator("#login-form").is_hidden() and tab.locator("#workspace").is_hidden() and tab.locator("#access-message").inner_text() == ""
+    shot(tab, "paid-tab")
+    third.locator("#workspace").wait_for()
+    assert signed_in("dora@example.com") == 3, signed_in("dora@example.com")
+    assert third.evaluate("window.tries") == 1, third.evaluate("window.tries")
+    assert third.locator("#login-form").is_hidden() and third.locator("#access-message").inner_text() == ""
+
+    # 13. The payment page cannot be opened: the empty tab goes away and the wall says why.
+    hana, _ = sign_up("hana@example.com")
+    shy = open_page()
+    log_in(shy, "hana@example.com")
+    wall = wall_of(shy, full)
+    ask("/refuse?on=1")
+    with shy.expect_popup() as popup:
+        wall.get_by_role("button", name=MONTH).click()
+    shy.locator("#access-message").filter(has_text="Could not start the payment.").wait_for()
+    ask("/refuse?on=0")
+    assert popup.value.is_closed() and names(wall) == [MONTH, YEAR, HERE, CANCEL], names(wall)
+
+    # 14. Cancel while the payment page is open, and pay after all: this page does not sign in behind the person's back, and the
+    #     tab of the payment says how to go on.
+    tab, waiting = buy(shy, MONTH)
+    waiting.get_by_role("button", name=CANCEL).click()
+    shy.locator("#login-form").wait_for()
+    tab.locator("#pay").click()
+    tab.locator("#access-message").filter(has_text="Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment.").wait_for()
+    assert tab.locator("#login-form").is_visible() and shy.locator("#login-form").is_visible() and wall.is_hidden()
+    assert signed_in("hana@example.com") == 1
+
+    # 15. The page with the sign-in was closed before the payment: the same, and logging in there works.
+    shy.close()
+    assert not tab.is_closed()
+    ask(f"/pay?id=sub_hana&status=active&price=price_month&vault={vault_of('hana@example.com')}")
+    log_in(tab, "hana@example.com")
+    tab.locator("#workspace").wait_for()
+    assert signed_in("hana@example.com") == 2
+
+    # 16. With an authenticator app the old code is not sent after the payment: the new code opens the notes.
+    iris, secret = sign_up("iris@example.com", authenticator=True)
+    iris.locator("#other-devices-done").click()
+    advance(60000)
+    calm = open_page()
+    log_in(calm, "iris@example.com", secret)
+    wall_of(calm, full)
+    tab, _ = buy(calm, MONTH)
+    advance(180000)
+    calm.evaluate("(ms) => { const now = Date.now.bind(Date); Date.now = () => now() + ms; }", 180000)
+    ask(f"/pay?id=sub_iris&status=active&price=price_month&vault={vault_of('iris@example.com')}")
+    leave(tab, "#pay")
+    calm.locator("#access-message").filter(has_text="Enter the new code from your authenticator app").wait_for()
+    assert guesses("iris@example.com") == ([(0,)], []), f"The old code counted as a wrong guess: {guesses('iris@example.com')}"
+    enter_code(calm, totp(secret))
+    calm.locator("#workspace").wait_for()
+    assert signed_in("iris@example.com") == 2
+
+    # 17. The sign-in ran out during the payment: the person hears that the payment arrived, and logs in.
+    jane, _ = sign_up("jane@example.com")
+    long = open_page()
+    log_in(long, "jane@example.com")
+    wall_of(long, full)
+    tab, _ = buy(long, MONTH)
+    advance(16 * 60000)
+    leave(tab, "#pay")
+    long.locator("#access-message").filter(has_text="Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment. Log in").wait_for()
+    assert long.locator("#login-form").is_visible()
+    for page in (anna, phone, second, invited, dora, other, eva, forgot, finn, late, gina, slow, third, hana, iris, calm, jane, long):
         assert "1 devices" not in page.locator("body").inner_text(), "One device, not 1 devices."
     assert not errors, errors
-    return "PASS: the wall sells Plus without a device place, waits for Stripe, swaps, keeps the choice over an expired code, sells nothing to an invited member, with a new password or next to a subscription that waits for its payment, lets no old code count as a guess, starts again when the sign-in ran out, does the same with Google, and one device is chosen with one click"
+    return "PASS: the wall sells Plus without a device place in a tab of its own, waits for Stripe and then opens the notes, swaps, keeps the choice over an expired code, sells nothing to an invited member, with a new password or next to a subscription that waits for its payment, lets no old code count as a guess, starts again when the sign-in ran out, does the same with Google, and one device is chosen with one click"
 
 
 def main():
