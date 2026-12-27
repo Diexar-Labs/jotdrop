@@ -595,6 +595,53 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // Abandoned payments do not use a founder place.
   const founderPrice = () => Boolean(stripe?.founderYearPrice) && one('SELECT COUNT(DISTINCT vaultId) AS count FROM subscriptions WHERE paidUntil>0').count < (stripe.founderLimit ?? 500);
   const stripeCall = (path, init = {}, timeout = 15000) => fetcher(`https://api.stripe.com/v1${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${stripe.secretKey}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(timeout) });
+  function checkoutChoice(value) {
+    requireValue(value && typeof value === 'object' && ['month', 'year'].includes(value.interval) && [undefined, 'plus', 'family'].includes(value.plan) && [undefined, 'eur', 'usd'].includes(value.currency), 'Choose a monthly or yearly plan');
+    if (value.plan === 'family' && !familyPrices.length) fail(503, 'The family plan is not available on this server.');
+    return { interval: value.interval, family: value.plan === 'family', currency: value.currency };
+  }
+  /** The address of Stripe's payment page for this cloud. `choice` comes from checkoutChoice. */
+  async function startCheckout(vaultId, { interval, family, currency }, origin) {
+    if (subscribed(vaultId)) fail(409, 'This cloud already has a JotDrop Plus subscription. Manage it at link.com.');
+    const account = one('SELECT id,email FROM accounts WHERE vaultId=?', vaultId);
+    if (family && !account) fail(403, 'The family plan needs an account. Add one to this cloud first.', { code: 'account-required' });
+    const price = family ? (interval === 'month' ? stripe.familyMonthPrice : founderPrice() && stripe.familyFounderYearPrice ? stripe.familyFounderYearPrice : stripe.familyYearPrice)
+      : interval === 'month' ? stripe.monthPrice : founderPrice() ? stripe.founderYearPrice : stripe.yearPrice;
+    // The session expires after 30 minutes (Stripe's minimum), so an old open one is not paid next to a newer one.
+    const form = new URLSearchParams({ mode: 'subscription', 'managed_payments[enabled]': 'true', 'line_items[0][price]': price,
+      'line_items[0][quantity]': '1', client_reference_id: vaultId, 'subscription_data[metadata][vaultId]': vaultId, success_url: `${origin}/?plus=welcome`, cancel_url: `${origin}/`, expires_at: String(Math.floor(clock() / 1000) + 30 * 60) });
+    if (account) { form.set('subscription_data[metadata][accountId]', account.id); form.set('customer_email', account.email); }
+    // The prices carry a fixed dollar amount next to the euro one. Without a currency Stripe shows euros or converts to the local currency.
+    // A founder price has no dollar amount, so it stays in euros.
+    if (currency === 'usd' && price !== stripe.founderYearPrice && price !== stripe.familyFounderYearPrice) form.set('currency', 'usd');
+    let session;
+    try {
+      const response = await stripeCall('/checkout/sessions', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+      session = await response.json();
+      if (!response.ok || typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) throw new Error('Stripe refused the checkout');
+    } catch { fail(502, 'Could not start the payment. Try again later.'); }
+    return session.url;
+  }
+  // Buying Plus never takes a device place (Hand-off/ontwerp-free-een-apparaat.md, deel 5). Someone who has just proved that
+  // the account is theirs, and is refused because its devices are full, may ask for the payment page in the same request:
+  // same proof, same guessing limits. The refusal rolled back, so no device was added and the code or ticket still works.
+  async function signInOrPay(value, origin, signIn) {
+    const choice = value.checkout === undefined ? undefined : checkoutChoice(value.checkout);
+    // Someone who came to pay must not sign a device out by the way.
+    requireValue(!choice || value.replaceDeviceId === undefined, 'Choose a device to sign out or JotDrop Plus, not both');
+    if (choice && !stripe) fail(503, 'Payments are not available on this server.');
+    let refused;
+    // With room again, or Plus already on, the same request simply signs in.
+    try { return [201, signIn()]; } catch (error) { if (error.extra?.code !== 'device-limit') throw error; refused = error; }
+    if (choice) {
+      const { vaultId } = refused.limit;
+      limit(`checkout:${vaultId}`, 10);
+      return [200, { url: await startCheckout(vaultId, choice, origin) }];
+    }
+    // Only what is sold: the wall shows its buttons from this.
+    if (stripe) Object.assign(refused.extra, { checkout: true, founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0 });
+    throw refused;
+  }
   // Stripe signs "<timestamp>.<body>" with the webhook secret; older events are refused, so a copied one cannot be replayed.
   function stripeEvent(raw, header) {
     const at = Number(/(?:^|,)t=(\d{1,12})(?:,|$)/.exec(header)?.[1]);
@@ -2193,7 +2240,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         if (!key) fail(401, SESSION_ENDED, { code: 'session-ended' });
         reply(200, { key }); return;
       }
-      const ip = clientAddress(req);
+      const ip = clientAddress(req), siteOrigin = publicOrigin ?? `http://${req.headers.host}`;
       if (method === 'POST' && route === '/accounts') {
         requireAccounts();
         limit(`signup:${ip}`, 10);
@@ -2278,7 +2325,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const value = await body(req, MAX_METADATA_BODY);
         requireValue(validId(value.challengeId), 'Invalid login request');
         let step = 0;
-        reply(201, redeem('login_challenges', 'id', value.challengeId, (challenge) => `login:${challenge.accountId}`, (challenge) => {
+        reply(...await signInOrPay(value, siteOrigin, () => redeem('login_challenges', 'id', value.challengeId, (challenge) => `login:${challenge.accountId}`, (challenge) => {
           if (challenge.factor === 'email') return emailCode(`login:${challenge.id}`, value.code)(challenge);
           const account = one('SELECT * FROM accounts WHERE id=?', challenge.accountId);
           return (step = totpStep(account, account.totpSecret, value.code)) > 0;
@@ -2286,7 +2333,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           const account = one('SELECT vaultId,wrappedVaultKey FROM accounts WHERE id=?', challenge.accountId);
           if (step) run('UPDATE accounts SET totpLastStep=? WHERE id=?', step, challenge.accountId);
           return { ...addDevice(account.vaultId, challenge.deviceName, challenge.deviceTokenHash, value.replaceDeviceId), wrappedVaultKey: account.wrappedVaultKey };
-        })); return;
+        }))); return;
       }
       if (method === 'POST' && route === '/auth/reset/start') {
         requireAccounts();
@@ -2348,14 +2395,17 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         // Without new password fields (sign-in with Google or GitHub) the password stays as it is.
         const next = value.authKey === undefined ? null : await newDeviceCredentials(value);
         if (!next) { deviceName(value.deviceName); requireValue(validHash(value.deviceTokenHash), 'Invalid token hash'); }
+        // A refusal takes the new password back too, so after paying nobody could sign in with it: Plus comes after signing in here.
+        requireValue(!next || value.checkout === undefined, 'Set your new password first, then get JotDrop Plus');
         let email;
-        reply(201, transaction(() => {
+        const complete = () => transaction(() => {
           if (run('DELETE FROM device_approvals WHERE id=? AND envelope IS NOT NULL', request.id).changes !== 1) fail(401, 'Invalid or expired approval');
           const account = one('SELECT id,vaultId,email FROM accounts WHERE id=?', request.accountId);
           if (next) setCredentials(account.id, next);
           email = account.email;
           return addDevice(account.vaultId, value.deviceName, value.deviceTokenHash, value.replaceDeviceId);
-        }));
+        });
+        reply(...next ? [201, complete()] : await signInOrPay(value, siteOrigin, complete));
         if (next) sendMailLater({ to: email, kind: 'password-changed' }); return;
       }
       if (method === 'POST' && route === '/auth/reset/restart') {
@@ -2519,7 +2569,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const value = await body(req, MAX_METADATA_BODY);
         deviceName(value.deviceName);
         requireValue(validHash(value.deviceTokenHash), 'Invalid token hash');
-        reply(201, transaction(() => {
+        reply(...await signInOrPay(value, siteOrigin, () => transaction(() => {
           const ticket = oauthTicket(value), account = oauthAccount(ticket) ?? fail(404, 'No account for this sign-in. Create one first.');
           const vault = one('SELECT recoveryHash FROM vaults WHERE id=?', account.vaultId);
           if (!validToken(value.recoveryToken) || !equal(hash(value.recoveryToken), vault.recoveryHash)) fail(401, 'Invalid recovery code');
@@ -2527,7 +2577,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           run('DELETE FROM oauth_tickets WHERE id=?', ticket.id);
           linkIdentity(ticket, account);
           return created;
-        })); return;
+        }))); return;
       }
       if (method === 'POST' && route === '/stripe/webhook') {
         if (!stripe) fail(503, 'Payments are not available on this server.');
@@ -2829,29 +2879,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       if (route === '/account/checkout' && method === 'POST') {
         if (!stripe) fail(503, 'Payments are not available on this server.');
         limit(`checkout:${vaultId}`, 10);
-        const value = await body(req, MAX_METADATA_BODY);
-        requireValue(['month', 'year'].includes(value.interval) && [undefined, 'plus', 'family'].includes(value.plan) && [undefined, 'eur', 'usd'].includes(value.currency), 'Choose a monthly or yearly plan');
-        const family = value.plan === 'family';
-        if (family && !familyPrices.length) fail(503, 'The family plan is not available on this server.');
-        if (subscribed(vaultId)) fail(409, 'This cloud already has a JotDrop Plus subscription. Manage it at link.com.');
-        const origin = publicOrigin ?? `http://${req.headers.host}`, account = one('SELECT id,email FROM accounts WHERE vaultId=?', vaultId);
-        if (family && !account) fail(403, 'The family plan needs an account. Add one to this cloud first.', { code: 'account-required' });
-        const price = family ? (value.interval === 'month' ? stripe.familyMonthPrice : founderPrice() && stripe.familyFounderYearPrice ? stripe.familyFounderYearPrice : stripe.familyYearPrice)
-          : value.interval === 'month' ? stripe.monthPrice : founderPrice() ? stripe.founderYearPrice : stripe.yearPrice;
-        // The session expires after 30 minutes (Stripe's minimum), so an old open one is not paid next to a newer one.
-        const form = new URLSearchParams({ mode: 'subscription', 'managed_payments[enabled]': 'true', 'line_items[0][price]': price,
-          'line_items[0][quantity]': '1', client_reference_id: vaultId, 'subscription_data[metadata][vaultId]': vaultId, success_url: `${origin}/?plus=welcome`, cancel_url: `${origin}/`, expires_at: String(Math.floor(clock() / 1000) + 30 * 60) });
-        if (account) { form.set('subscription_data[metadata][accountId]', account.id); form.set('customer_email', account.email); }
-        // The prices carry a fixed dollar amount next to the euro one. Without a currency Stripe shows euros or converts to the local currency.
-        // A founder price has no dollar amount, so it stays in euros.
-        if (value.currency === 'usd' && price !== stripe.founderYearPrice && price !== stripe.familyFounderYearPrice) form.set('currency', 'usd');
-        let session;
-        try {
-          const response = await stripeCall('/checkout/sessions', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString() });
-          session = await response.json();
-          if (!response.ok || typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) throw new Error('Stripe refused the checkout');
-        } catch { fail(502, 'Could not start the payment. Try again later.'); }
-        reply(200, { url: session.url }); return;
+        const choice = checkoutChoice(await body(req, MAX_METADATA_BODY));
+        reply(200, { url: await startCheckout(vaultId, choice, siteOrigin) }); return;
       }
       // Ask JotDrop, "Use this key on all my devices" (JotDrop Plus). The AI key arrives sealed with the vault key, with
       // the cloud's id in its AAD; the server keeps one blob per cloud and cannot open it. A shared space never comes
