@@ -1,4 +1,4 @@
-"""Run: python cloud/device_wall_browser_check.py. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation, an expired authenticator code and signing in with Google, against a stand-in Stripe and Google. JOTDROP_SHOTS_DIR keeps screenshots."""
+"""Run: python cloud/device_wall_browser_check.py. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation, a payment that failed, an expired authenticator code and signing in with Google, against a stand-in Stripe and Google. JOTDROP_SHOTS_DIR keeps screenshots."""
 import base64
 import hashlib
 import hmac
@@ -147,14 +147,20 @@ def check(browser, url, control, codes, database, shots):
         page.locator("#other-devices-dialog").wait_for()
         return page, secret
 
+    def wrong(right):
+        return str((int(right) + 500000) % 1000000).zfill(6)
+
+    def enter_code(page, digits):
+        page.locator("#code-input").fill(digits)
+        page.locator('#code-form button[type="submit"]').click()
+
     def log_in(page, email, secret=None):
         page.locator("#login-email").fill(email)
         page.locator("#login-password").fill(PASSWORD)
         page.locator("#login-forget").check()
         page.locator('#login-form button[type="submit"]').click()
         page.locator("#code-form").wait_for()
-        page.locator("#code-input").fill(totp(secret) if secret else code("login"))
-        page.locator('#code-form button[type="submit"]').click()
+        enter_code(page, totp(secret) if secret else code("login"))
 
     def wall_of(page, heading):
         wall = page.locator("#device-limit")
@@ -171,6 +177,11 @@ def check(browser, url, control, codes, database, shots):
 
     def signed_in(email):
         return sql("SELECT COUNT(*) FROM devices WHERE revoked=0 AND vaultId=?", vault_of(email))[0][0]
+
+    def guesses(email):
+        """Wrong codes the server counted: for the sign-in that is open, and towards the lock of the account."""
+        account = sql("SELECT id FROM accounts WHERE email=?", email)[0][0]
+        return sql("SELECT attempts FROM login_challenges WHERE accountId=?", account), sql("SELECT count FROM code_failures WHERE scope=?", f"login:{account}")
 
     full = "Your plan syncs 1 device"
 
@@ -242,7 +253,8 @@ def check(browser, url, control, codes, database, shots):
     assert signed_in("anna@example.com") == 2
     assert phone.locator("#plus-nudge").is_hidden(), "Nothing to sell to somebody who just paid."
 
-    # 5. An authenticator code that ran out on the wall: a new code goes on with the choice made there.
+    # 5. An authenticator code that got old on the wall is not sent, because the server counts it as a wrong guess: a new code
+    #    goes on with the choice made there, also after a typing error.
     ben, secret = sign_up("ben@example.com", authenticator=True)
     ben.locator("#other-devices-done").click()
     advance(60000)
@@ -258,12 +270,16 @@ def check(browser, url, control, codes, database, shots):
     assert prompts == ["Web browser will be signed out of JotDrop Cloud. Your notes stay in the cloud."], prompts
     assert wall.is_visible() and signed_in("ben@example.com") == 1, "Dismissed: nothing happened."
     advance(180000)
+    second.evaluate("(ms) => { const now = Date.now.bind(Date); Date.now = () => now() + ms; }", 180000)
     answer[0] = True
     wall.get_by_role("button", name=HERE).click()
     second.locator("#access-message").filter(has_text="That code has expired. Enter the new code").wait_for()
     assert wall.is_hidden() and second.locator("#code-input").input_value() == ""
-    second.locator("#code-input").fill(totp(secret))
-    second.locator('#code-form button[type="submit"]').click()
+    assert guesses("ben@example.com") == ([(0,)], []), f"The old code counted as a wrong guess: {guesses('ben@example.com')}"
+    enter_code(second, wrong(totp(secret)))
+    second.locator("#access-message").filter(has_text="Invalid or expired code").wait_for()
+    assert second.locator("#code-form").is_visible(), "One typing error does not end the sign-in."
+    enter_code(second, totp(secret))
     second.locator("#workspace").wait_for()
     assert signed_in("ben@example.com") == 1 and len(prompts) == 2, "The choice from the wall was kept."
     second.locator("#plus-nudge").filter(has_text="JotDrop Plus has no device limit.").wait_for()
@@ -380,10 +396,37 @@ def check(browser, url, control, codes, database, shots):
     choice.get_by_role("button", name="Save choice").click()
     phone.locator("#workspace-message").filter(has_text="Saved. The device you chose syncs from now on.").wait_for()
     assert sql("SELECT COUNT(*) FROM devices WHERE vaultId=? AND revoked=0 AND keepSync=1 AND id<>?", vault, first)[0][0] == 1
-    for page in (anna, phone, second, invited, dora, other, eva, forgot):
+
+    # 10. A subscription whose payment failed: nothing is sold twice, and the wall says where to arrange it.
+    finn, _ = sign_up("finn@example.com")
+    ask(f"/pay?id=sub_finn&status=past_due&price=price_month&vault={vault_of('finn@example.com')}")
+    late = open_page(phone=True)
+    log_in(late, "finn@example.com")
+    wall = wall_of(late, full)
+    assert names(wall) == [HERE, CANCEL], names(wall)
+    assert "We have not received the last payment for your JotDrop Plus subscription. Check it at link.com." in wall.inner_text() and "your notes sync on every device" not in wall.inner_text(), wall.inner_text()
+    shot(late, "payment-failed")
+
+    # 11. The sign-in itself ran out on the wall (15 minutes): after two new codes in vain the person starts again.
+    gina, secret = sign_up("gina@example.com", authenticator=True)
+    gina.locator("#other-devices-done").click()
+    advance(60000)
+    slow = open_page()
+    slow.on("dialog", lambda prompt: prompt.accept())
+    log_in(slow, "gina@example.com", secret)
+    wall = wall_of(slow, full)
+    advance(16 * 60000)
+    wall.get_by_role("button", name=HERE).click()
+    slow.locator("#access-message").filter(has_text="That code has expired. Enter the new code").wait_for()
+    enter_code(slow, totp(secret))
+    slow.locator("#access-message").filter(has_text="Invalid or expired code").wait_for()
+    enter_code(slow, totp(secret))
+    slow.locator("#access-message").filter(has_text="The sign-in has expired. Start again.").wait_for()
+    assert slow.locator("#login-form").is_visible() and slow.locator("#code-form").is_hidden()
+    for page in (anna, phone, second, invited, dora, other, eva, forgot, finn, late, gina, slow):
         assert "1 devices" not in page.locator("body").inner_text(), "One device, not 1 devices."
     assert not errors, errors
-    return "PASS: the wall sells Plus without a device place, waits for Stripe, swaps, keeps the choice over an expired code, sells nothing to an invited member or with a new password, does the same with Google, and one device is chosen with one click"
+    return "PASS: the wall sells Plus without a device place, waits for Stripe, swaps, keeps the choice over an expired code, sells nothing to an invited member, with a new password or next to a subscription that waits for its payment, lets no old code count as a guess, starts again when the sign-in ran out, does the same with Google, and one device is chosen with one click"
 
 
 def main():

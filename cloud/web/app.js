@@ -3699,8 +3699,9 @@ function accessForm(id, action) {
 // The wall (Hand-off/ontwerp-free-een-apparaat.md, deel 5): the account has all the devices its plan allows, so this browser
 // takes the place of one of them, or JotDrop Plus lifts the limit. Paying needs no device place.
 // `signIn({ replaceDeviceId } or { checkout })` repeats the sign-in; the server kept the code or ticket, so it still works.
-// `first` is a choice made before; `expired(choice)` asks for a new code when the old one ran out on the wall.
-async function withDeviceChoice(signIn, { first = {}, expired } = {}) {
+// `first` is a choice made before; `expired(choice)` asks for a new code when the old one ran out on the wall, and `isOld()`
+// says that it probably did: such a code is not sent, because the server counts it as a wrong guess.
+async function withDeviceChoice(signIn, { first = {}, expired, isOld = () => false } = {}) {
   const connect = async (choice) => {
     const sells = !justPaid() && !familyInvitation;
     await signIn(choice);
@@ -3709,7 +3710,7 @@ async function withDeviceChoice(signIn, { first = {}, expired } = {}) {
   try { await connect(first); }
   catch (error) {
     if (error.code !== 'device-limit') throw error;
-    showDeviceWall(error, connect, expired);
+    showDeviceWall(error, connect, expired, isOld);
   }
 }
 function hideDeviceWall() {
@@ -3718,11 +3719,12 @@ function hideDeviceWall() {
 }
 // Android, Obsidian and Joplin keep the notes as files of their own; a browser, the clipper or an AI agent only shows the cloud's.
 const keepsNotes = (device) => ['android', 'obsidian', 'joplin'].includes(device.app);
-function showDeviceWall(full, connect, expired) {
+function showDeviceWall(full, connect, expired, isOld) {
   const box = $('device-limit'), { devices, deviceLimit } = full, paid = justPaid();
   // Whoever was invited into a family gets Plus there, so nothing is sold here.
   const sells = Boolean(full.checkout) && !paid && !familyInvitation, choices = [];
   const act = async (choice) => {
+    if (isOld()) { expired(choice); return; }
     for (const each of choices) each.disabled = true;
     $('access-message').textContent = 'Working securely on this device...';
     try {
@@ -3730,7 +3732,7 @@ function showDeviceWall(full, connect, expired) {
       if (choice.checkout && $('workspace').hidden) { $('access-message').textContent = 'Opening the payment page...'; return; }
       hideDeviceWall();
     } catch (failure) {
-      if (failure.code === 'device-limit') { showDeviceWall(failure, connect, expired); if (paid && !choice.replaceDeviceId) $('access-message').textContent = 'Not confirmed yet. Wait a moment and try again.'; }
+      if (failure.code === 'device-limit') { showDeviceWall(failure, connect, expired, isOld); if (paid && !choice.replaceDeviceId) $('access-message').textContent = 'Not confirmed yet. Wait a moment and try again.'; }
       else if (failure.status === 401 && expired) expired(choice);
       else if (failure.status === 401) { showAccess('login-form'); $('access-message').textContent = 'The sign-in has expired. Start again.'; }
       else $('access-message').textContent = accessError(failure);
@@ -3744,6 +3746,7 @@ function showDeviceWall(full, connect, expired) {
   const inUse = devices.length === 1 ? `JotDrop Cloud is in use on ${deviceLabel(devices[0])}, last used ${shortDate(devices[0].lastSeenAt)}.` : `${devices.length} devices are signed in.`;
   const about = paid ? 'JotDrop Plus turns on as soon as Stripe confirms it, usually within a minute. Then you can log in here as well.'
     : familyInvitation ? `${inUse} You were invited to a family plan, and that has no device limit. Use JotDrop Cloud here first and join the family. After that you can log in on your other devices again.`
+      : full.subscribed ? `${inUse} We have not received the last payment for your JotDrop Plus subscription. Check it at link.com. Once it is paid, you can log in here as well.`
       : `${inUse}${sells ? ` With JotDrop Plus your notes sync on every device.${salesTax()}` : ''}`;
   const buttons = [];
   if (paid) buttons.push(add('Try again', () => act({}), 'primary'));
@@ -3769,8 +3772,10 @@ function showDeviceWall(full, connect, expired) {
 }
 
 // The codes of an authenticator app run out in about a minute: a new one goes on with the choice made on the wall.
+// Half a minute after it was typed the app shows another one, and until then the server still takes it.
+const CODE_FRESH = 30 * 1000;
 function askNewCode(step, choice) {
-  step.choice = choice;
+  Object.assign(step, { choice, refused: 0 });
   showAccess('code-form');
   $('code-input').value = '';
   $('access-message').textContent = 'That code has expired. Enter the new code from your authenticator app to go on.';
@@ -3798,8 +3803,18 @@ accessForm('signup-form', async () => {
 accessForm('code-form', async () => {
   const step = codeStep, code = $('code-input').value.trim();
   if (!step) throw new Error('Start again from the log in screen.');
-  if (step.kind === 'login') await withDeviceChoice(async (choice) => finishAccess(await confirmLogin(step.pending, code, choice), step), { first: step.choice, expired: step.pending.secondFactor === 'totp' ? (choice) => askNewCode(step, choice) : undefined });
-  else {
+  if (step.kind === 'login') {
+    const typedAt = Date.now(), renew = step.pending.secondFactor === 'totp' ? { expired: (choice) => askNewCode(step, choice), isOld: () => Date.now() - typedAt > CODE_FRESH } : {};
+    try { await withDeviceChoice(async (choice) => finishAccess(await confirmLogin(step.pending, code, choice), step), { first: step.choice, ...renew }); }
+    catch (error) {
+      // The server does not say whether the code is wrong or the sign-in is over. After the wall one refusal can be a typing
+      // error; after two new codes in vain it is over.
+      if (error.status !== 401 || !step.choice || ++step.refused < 2) throw error;
+      codeStep = undefined;
+      showAccess('login-form');
+      throw new Error('The sign-in has expired. Start again.');
+    }
+  } else {
     const { client: connected, recoveryCode } = await confirmSignup(step.pending, code);
     await finishAccess(connected, { ...step, recoveryCode });
     secureOffer = step.password;

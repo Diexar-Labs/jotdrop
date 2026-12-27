@@ -116,6 +116,12 @@ test('the wall of a full account can sell Plus: a payment page, no device, and t
   assert.deepEqual(activeNames(cloud, ann), ['Phone']);
   assert.equal(cloud.sql('SELECT COUNT(*) AS count FROM devices')[0].count, 1);
 
+  // The subscription says that it was bought here; that label is the only difference from the button in the menu.
+  assert.equal(form.get('subscription_data[metadata][source]'), 'wall');
+  assert.equal((await ann.client.call('/account/checkout', 'POST', MONTH)).url, 'https://checkout.stripe.com/c/pay/cs_2');
+  const [menu] = cloud.sessions.splice(1);
+  assert.deepEqual([...menu], [...form].filter(([name]) => name !== 'subscription_data[metadata][source]'));
+
   // Every plan the buttons can name, with the same prices as the menu.
   await verify({ checkout: { interval: 'year', currency: 'usd' } });
   await verify({ checkout: { interval: 'month', currency: 'usd' } });
@@ -197,6 +203,21 @@ test('a payment page that cannot open leaves the code as it was, and a click to 
   const running = await verify({ checkout: MONTH });
   assert.deepEqual([running.status, running.body.error], [409, 'This cloud already has a JotDrop Plus subscription. Manage it at link.com.']);
   assert.equal(cloud.sessions.length, 1);
+});
+
+test('with a subscription whose payment failed the refusal says so instead of selling a second one', async (t) => {
+  const cloud = await fixture(t);
+  const ann = await signUp(cloud, 'ann'), verify = await logIn(cloud, ann), periodEnd = Math.floor((cloud.now() - DAY) / 1000);
+  await cloud.stripeHas('sub_1', ann, { status: 'past_due', periodEnd });
+  const refused = await verify();
+  assert.deepEqual([refused.status, refused.body.code, refused.body.subscribed], [403, 'device-limit', true]);
+  assert.deepEqual(['checkout', 'founderPrice', 'familyCheckout'].filter((key) => key in refused.body), []);
+  assert.equal((await verify({ checkout: MONTH })).status, 409);
+  assert.equal(cloud.sessions.length, 0);
+  // Once that subscription has ended, Plus is for sale again.
+  await cloud.stripeHas('sub_1', ann, { status: 'canceled', periodEnd });
+  const ended = await verify();
+  assert.deepEqual([ended.body.checkout, ended.body.subscribed], [true, undefined]);
 });
 
 test('an authenticator code pays and then still signs in, once', async (t) => {

@@ -600,8 +600,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     if (value.plan === 'family' && !familyPrices.length) fail(503, 'The family plan is not available on this server.');
     return { interval: value.interval, family: value.plan === 'family', currency: value.currency };
   }
-  /** The address of Stripe's payment page for this cloud. `choice` comes from checkoutChoice. */
-  async function startCheckout(vaultId, { interval, family, currency }, origin) {
+  /** The address of Stripe's payment page for this cloud. `choice` comes from checkoutChoice; `source` labels the subscription with where it was bought. */
+  async function startCheckout(vaultId, { interval, family, currency }, origin, source) {
     if (subscribed(vaultId)) fail(409, 'This cloud already has a JotDrop Plus subscription. Manage it at link.com.');
     const account = one('SELECT id,email FROM accounts WHERE vaultId=?', vaultId);
     if (family && !account) fail(403, 'The family plan needs an account. Add one to this cloud first.', { code: 'account-required' });
@@ -611,6 +611,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     const form = new URLSearchParams({ mode: 'subscription', 'managed_payments[enabled]': 'true', 'line_items[0][price]': price,
       'line_items[0][quantity]': '1', client_reference_id: vaultId, 'subscription_data[metadata][vaultId]': vaultId, success_url: `${origin}/?plus=welcome`, cancel_url: `${origin}/`, expires_at: String(Math.floor(clock() / 1000) + 30 * 60) });
     if (account) { form.set('subscription_data[metadata][accountId]', account.id); form.set('customer_email', account.email); }
+    if (source) form.set('subscription_data[metadata][source]', source);
     // The prices carry a fixed dollar amount next to the euro one. Without a currency Stripe shows euros or converts to the local currency.
     // A founder price has no dollar amount, so it stays in euros.
     if (currency === 'usd' && price !== stripe.founderYearPrice && price !== stripe.familyFounderYearPrice) form.set('currency', 'usd');
@@ -636,10 +637,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     if (choice) {
       const { vaultId } = refused.limit;
       limit(`checkout:${vaultId}`, 10);
-      return [200, { url: await startCheckout(vaultId, choice, origin) }];
+      return [200, { url: await startCheckout(vaultId, choice, origin, 'wall') }];
     }
-    // Only what is sold: the wall shows its buttons from this.
-    if (stripe) Object.assign(refused.extra, { checkout: true, founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0 });
+    // Only what is sold: the wall shows its buttons from this. A subscription that waits for its payment is not sold again.
+    if (stripe) Object.assign(refused.extra, subscribed(refused.limit.vaultId) ? { subscribed: true } : { checkout: true, founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0 });
     throw refused;
   }
   // Stripe signs "<timestamp>.<body>" with the webhook secret; older events are refused, so a copied one cannot be replayed.
