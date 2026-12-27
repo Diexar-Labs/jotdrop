@@ -80,15 +80,18 @@ HOW IT WORKS WITH JOTDROP CLOUD
 3. In the clipper settings, choose JotDrop Cloud, paste the code and pick an unlock passphrase for this browser. Chrome asks once for access to app.jotdrop.net.
 4. Click the JotDrop icon on any page and press Save. The card appears in the web app.
 
-The clipper counts as one of your cloud devices. The Free plan syncs two.
+The clipper counts as one of your cloud devices. The Free plan limits how many devices sync; JotDrop Plus has no limit.
+
+SUMMARIZE WITH AI (OPTIONAL, YOUR OWN KEY)
+Add your own key from Claude, OpenAI, Gemini or OpenRouter in the clipper settings and a Summarize with AI button appears in the popup. Press it and the text of the page goes to the service you chose, with your key. The summary lands in your note under the quote, and you can edit it first. Nothing is sent until you press the button. JotDrop has no AI of its own and never sees your key or the page text. The key is locked with a passphrase in this browser.
 
 WHAT GETS SAVED
 The page title and link, the text you selected (if any), your tags, a color and a pin. In Obsidian the plugin can also add the page's preview picture.
 
 PRIVATE BY DESIGN
-The clipper only reads the current tab when you open it. In Obsidian mode the clip never leaves your computer. In cloud mode it is encrypted in your browser before it is sent to app.jotdrop.net, so the server stores something it cannot read. The cloud keys stay in this browser, locked with your passphrase. There are no analytics and no ads, and the code is open source (MIT), so you can check all of this yourself.
+The clipper only reads the current tab when you open it, and reads the page text for AI only when you press Summarize. In Obsidian mode the clip never leaves your computer, unless you press Summarize with AI: that sends the page text to the service you chose. In cloud mode it is encrypted in your browser before it is sent to app.jotdrop.net, so the server stores something it cannot read. The cloud keys stay in this browser, locked with your passphrase. There are no analytics and no ads, and the code is open source (MIT), so you can check all of this yourself.
 
-Requirements: Google Chrome, Edge or Brave, plus either Obsidian desktop with the JotDrop plugin 0.20.3 or newer, or a JotDrop Cloud account (free plan available).
+Requirements: Google Chrome, Edge or Brave, plus either Obsidian desktop with the JotDrop plugin 0.20.3 or newer, or a JotDrop Cloud account.
 
 Website: https://jotdrop.net/
 Source: https://github.com/Diexar-Labs/jotdrop
