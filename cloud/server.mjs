@@ -274,7 +274,7 @@ async function body(req, maximum = MAX_BODY) {
 }
 
 /** Loopback-only server behind a trusted HTTPS proxy. Accounts need a mailer; no billing or provider credentials. `quotaBytes` and `freeDeviceLimit` are the free plan's limits. */
-export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, idleTimeout = 2 * 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED, devicesKeptBefore = DEVICES_KEPT_BEFORE }) {
+export async function createCloudServer({ dataDir, enrollmentToken, mailer, newsletter, serverKey, stripe, reviewLogin, oauth = {}, fetcher = globalThis.fetch, quotaBytes = 250 * 1024 * 1024, plusQuotaBytes = 10 * 1024 * 1024 * 1024, maxFileBytes = 25 * 1024 * 1024, plusMaxFileBytes = 200 * 1024 * 1024, freeDeviceLimit = 2, maxHistoryEntries = 100000, maxDeviceEntries = 1000, maxPairingEntries = 128, maxConcurrentRequests = 16, signupsPerAddress = 5, signupTrial = TRIAL_TIME, roadmap = ROADMAP, earlyFeatures = EARLY_FEATURES, turnstile, webRoot = join(directory, 'web'), corsOrigins = [], publicOrigin, adminOrigin, adminPasswordHash, adminTotpSecret, adminRoot = join(directory, 'admin'), port = 0, enrollmentLimit = 1, sweepEvery = 60 * 60 * 1000, sessionSweepEvery = 60 * 1000, idleTimeout = 2 * 60 * 1000, clock = Date.now, mailDomain, mailinToken, backupLog, mcpPlusOnly = false, syncPauseFrom, oneDeviceFrom, trialPromiseEnded = TRIAL_PROMISE_ENDED, devicesKeptBefore = DEVICES_KEPT_BEFORE }) {
   if (!dataDir || (enrollmentToken !== undefined && !validToken(enrollmentToken)) || [quotaBytes, plusQuotaBytes, freeDeviceLimit].some((value) => !Number.isSafeInteger(value) || value < 1)) throw new Error('Provide a data directory, random 32-byte enrollment token and positive quota.');
   if (mailer !== undefined && typeof mailer !== 'function') throw new Error('Provide the mailer as a function.');
   // Google Play reviewers cannot receive email codes: this one address confirms with a fixed code and gets no mail. The password stays required.
@@ -288,6 +288,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   if (mailinToken !== undefined && !validToken(mailinToken)) throw new Error('Provide the mailin token as 32 random bytes.');
   // JOTDROP_CLOUD_SYNC_PAUSE_FROM: without it nothing pauses and no mail about it goes; with it no cloud pauses before that moment.
   if (syncPauseFrom !== undefined && (!Number.isSafeInteger(syncPauseFrom) || syncPauseFrom < 0)) throw new Error('Provide the start of sync on hold as a time in milliseconds.');
+  // JOTDROP_CLOUD_ONE_DEVICE_FROM: with it Free is one device for accounts made from that moment on; without it nothing changes for anyone.
+  if (oneDeviceFrom !== undefined && (!Number.isSafeInteger(oneDeviceFrom) || oneDeviceFrom < 0)) throw new Error('Provide the start of one device on Free as a time in milliseconds.');
   if (!Number.isSafeInteger(trialPromiseEnded) || trialPromiseEnded < 0) throw new Error('Provide the end of the old trial mail as a time in milliseconds.');
   // JotDrop Plus is sold through Stripe Managed Payments (Stripe is the seller and handles VAT); without settings there is no checkout.
   if (stripe !== undefined && !['secretKey', 'webhookSecret', 'monthPrice', 'yearPrice'].every((name) => typeof stripe[name] === 'string' && stripe[name].length > 0)) throw new Error('Provide the Stripe secret key, webhook secret and both prices.');
@@ -658,10 +660,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // goodbye or has been quiet makes room by itself, the quietest first, unless the newcomer names a device to replace.
   function devicesAtLimit(vaultId, replaceDeviceId) {
     endSessions(vaultId);
-    if (isPlus(vaultId)) return [];
+    if (isPlus(vaultId) || syncExempt(vaultId)) return [];
     // A cloud with a device promise signs in up to its promise again, also after signing one out (Eric, 29 Nov 2026).
     const limit = syncLimit(vaultId);
-    const active = () => all('SELECT id,name,lastSeenAt FROM devices WHERE vaultId=? AND revoked=0 ORDER BY lastSeenAt', vaultId);
+    const active = () => all('SELECT id,name,app,lastSeenAt FROM devices WHERE vaultId=? AND revoked=0 ORDER BY lastSeenAt', vaultId);
     let devices = active();
     if (devices.length >= limit && !devices.some((device) => device.id === replaceDeviceId)) {
       const spare = all('SELECT d.id,d.vaultId,d.keepSync,d.revoked FROM page_sessions s JOIN devices d ON d.id=s.deviceId WHERE d.vaultId=? AND d.revoked=0 AND (s.deadline IS NOT NULL OR d.lastSeenAt<?) ORDER BY d.lastSeenAt', vaultId, new Date(clock() - SESSION_QUIET).toISOString());
@@ -675,9 +677,15 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const storageFull = (vaultId) => isPlus(vaultId) ? fail(507, 'Cloud storage is full. Your local files remain available.', { code: 'storage-full' }) : planLimit('storage', vaultId, 507, 'Cloud storage is full. Your local files remain available.', { code: 'storage-full' });
   // The sleeping switch JOTDROP_CLOUD_MCP_PLUS_ONLY: when on, jotdrop-mcp (an AI agent's device) needs Plus. Off by default.
   const requireMcpPlus = (client, vaultId) => { if (mcpPlusOnly && client?.app === 'mcp' && !isPlus(vaultId)) planLimit('mcp', vaultId, 403, 'JotDrop MCP needs JotDrop Plus.'); };
-  const deviceLimitReached = (vaultId, devices) => {
+  // Under 200 characters: older Android apps show a general error instead of a longer text.
+  const deviceLimitReached = (vaultId, devices, pairing = false) => {
     const limit = syncLimit(vaultId);
-    planLimit('devices', vaultId, 403, `${limit === freeDeviceLimit ? 'The free plan' : 'Your plan'} includes ${limit} devices. Sign out one of them, or try JotDrop Plus.`, { code: 'device-limit', deviceLimit: limit, devices });
+    // A pairing code is made on a signed-in device. With one device that is the only one, so signing it out is no advice.
+    const text = limit > 1 ? `includes ${limit} devices. Sign out one of them, or try JotDrop Plus.`
+      : pairing ? 'includes 1 device. With JotDrop Plus you can connect more. To switch to another phone or browser instead, log in there.'
+        : devices.length > 1 ? `includes 1 device, and ${devices.length} are signed in. Sign out one of them, or try JotDrop Plus.`
+          : 'includes 1 device, and another one is signed in. Sign that one out, or try JotDrop Plus.';
+    planLimit('devices', vaultId, 403, `${planName(limit)} ${text}`, { code: 'device-limit', deviceLimit: limit, devices });
   };
   // Who already counted this week stays in memory only, so the database never links a limit to an account.
   let limitWeek = { start: 0, seen: new Set() };
@@ -720,10 +728,16 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // sync_pauses, Plus at this moment, no more devices than the limit, or fewer chosen devices than the limit all mean
   // that every device syncs. Plus and the device count are worked out on every request, never stored.
   const syncOn = syncPauseFrom !== undefined;
-  // The Play reviewers' account never goes on hold (rule 14).
+  // The Play reviewers' account never goes on hold (rule 14) and is never refused a device.
   const syncExempt = (vaultId) => Boolean(reviewLogin) && one('SELECT email FROM accounts WHERE vaultId=?', vaultId)?.email === reviewLogin.email;
-  // Free syncs `freeDeviceLimit` devices; a cloud with the promise of the old trial mail syncs the number it had then.
-  const syncLimit = (vaultId) => Math.max(freeDeviceLimit, one('SELECT devices FROM device_promises WHERE vaultId=?', vaultId)?.devices ?? 0);
+  // Free syncs `freeDeviceLimit` devices, and one for an account made from `oneDeviceFrom` on (Hand-off/ontwerp-free-een-apparaat.md).
+  // A cloud from before accounts that gets one later was no new sign-up and keeps the old number.
+  const oneDeviceSince = oneDeviceFrom === undefined ? undefined : new Date(oneDeviceFrom).toISOString();
+  const baseLimit = (vaultId) => oneDeviceSince !== undefined && one("SELECT 1 FROM accounts a JOIN vaults v ON v.id=a.vaultId WHERE a.vaultId=? AND a.createdAt>=? AND v.enrollmentHash='account'", vaultId, oneDeviceSince) ? 1 : freeDeviceLimit;
+  // "The free plan" is what a new account gets today; everyone with another number has a plan of their own.
+  const planName = (limit) => (limit === (oneDeviceFrom !== undefined && clock() >= oneDeviceFrom ? 1 : freeDeviceLimit) ? 'The free plan' : 'Your plan');
+  // A cloud with the promise of the old trial mail syncs the number it had then.
+  const syncLimit = (vaultId) => Math.max(baseLimit(vaultId), one('SELECT devices FROM device_promises WHERE vaultId=?', vaultId)?.devices ?? 0);
   const activeDevices = (vaultId) => all('SELECT id,name,app,lastSeenAt,keepSync FROM devices WHERE vaultId=? AND revoked=0', vaultId);
   // Who gets a place first: the apps people use, most recently used first; the clipper and an AI agent after them.
   const syncOrder = (a, b) => Number(SYNC_HELPER_APPS.includes(a.app)) - Number(SYNC_HELPER_APPS.includes(b.app)) || b.lastSeenAt.localeCompare(a.lastSeenAt) || a.id.localeCompare(b.id);
@@ -750,7 +764,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // Old app versions show this text as it is, so it explains itself; no link and no price (Android shows it too).
   function pausedText(vaultId) {
     const limit = syncLimit(vaultId);
-    return `Sync is on hold on this device. ${limit === freeDeviceLimit ? 'The free plan' : 'Your plan'} syncs ${limit} devices, and this is not one of them. Your notes on this device stay here. Choose your ${limit} devices in JotDrop under Devices.`;
+    return limit === 1 ? `Sync is on hold on this device. ${planName(limit)} syncs 1 device, and that is another one. Your notes on this device stay here. Choose your device in JotDrop under Devices.`
+      : `Sync is on hold on this device. ${planName(limit)} syncs ${limit} devices, and this is not one of them. Your notes on this device stay here. Choose your ${limit} devices in JotDrop under Devices.`;
   }
   /** What the apps read under plan.sync in /status. */
   function syncView(vaultId, deviceId) {
@@ -1283,7 +1298,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // Accounts without Plus above the free plan's devices. Counted also while the switch is off: `wouldPause` then says how
   // many would go on hold, so the numbers can be checked before the start date (ontwerp deel 5, Beheer).
   function adminSync(now) {
-    const above = all(`SELECT a.vaultId,(SELECT COUNT(*) FROM devices d WHERE d.vaultId=a.vaultId AND d.revoked=0) AS active FROM accounts a WHERE ${plusUntilSql}<=?`, now).filter((row) => row.active > freeDeviceLimit);
+    const above = all(`SELECT a.vaultId,(SELECT COUNT(*) FROM devices d WHERE d.vaultId=a.vaultId AND d.revoked=0) AS active FROM accounts a WHERE ${plusUntilSql}<=?`, now).filter((row) => row.active > baseLimit(row.vaultId));
     const counts = { on: syncOn, from: syncOn ? isoTime(syncPauseFrom) : null, above: above.length, promised: 0, wouldPause: 0, ending: 0, limited: 0, devicesOnHold: 0 };
     for (const { vaultId, active } of above) {
       if (syncExempt(vaultId)) continue;
@@ -1299,7 +1314,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   // The Devices column: "4 active, 2 on hold", "on hold from <date>" or "promise 4".
   function adminDeviceSync(vaultId, active, now) {
     const promise = one('SELECT devices FROM device_promises WHERE vaultId=?', vaultId)?.devices ?? null;
-    if (active <= freeDeviceLimit) return { promise, onHold: 0, pauseAt: null };
+    if (active <= baseLimit(vaultId)) return { promise, onHold: 0, pauseAt: null };
     const state = syncState(vaultId);
     if (!state.kept) return { promise, onHold: 0, pauseAt: null };
     return { promise, onHold: now >= state.pauseAt ? state.active.length - state.kept.size : 0, pauseAt: now < state.pauseAt ? isoTime(state.pauseAt) : null };
@@ -1480,8 +1495,8 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
     const groups = liveSpaces(account.id);
     const links = allLinks(account).filter((link) => (link.expiresAt === null || link.expiresAt > now) && link.createdAt + LINK_FREE_DAYS * DAY <= now).length;
     // A cloud with the promise of the old trial mail keeps hearing that its devices keep working (ontwerp deel 6).
-    const promised = devices > freeDeviceLimit && devices <= (one('SELECT devices FROM device_promises WHERE vaultId=?', account.vaultId)?.devices ?? 0);
-    return { usedMb: used > quotaBytes ? Math.ceil(used / 1048576) : 0, quotaMb: Math.round(quotaBytes / 1048576), devices: devices > freeDeviceLimit ? devices : 0, deviceLimit: freeDeviceLimit, groups: groups > 1 ? groups : 0, links, ...(promised ? { promised } : {}) };
+    const free = baseLimit(account.vaultId), promised = devices > free && devices <= (one('SELECT devices FROM device_promises WHERE vaultId=?', account.vaultId)?.devices ?? 0);
+    return { usedMb: used > quotaBytes ? Math.ceil(used / 1048576) : 0, quotaMb: Math.round(quotaBytes / 1048576), devices: devices > free ? devices : 0, deviceLimit: free, groups: groups > 1 ? groups : 0, links, ...(promised ? { promised } : {}) };
   }
   // Two mails per trial: three days before the end, and on the day itself. A cloud that pays or has a family gets neither;
   // a trial that ended more than a week ago (a server that was down) is marked without a late mail.
@@ -1521,9 +1536,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           mails.push({ to: email, kind: 'sync-pause-reminder', sync: syncMail(row.vaultId, start, limit) });
         }
       }
-      // A cloud whose trial is still open for sweepTrials gets its date in the trial mail instead.
+      // A cloud whose trial is still open for sweepTrials gets its date in the trial mail instead. Counted from the lowest
+      // limit anyone can have; startSyncPause then looks at the limit of each cloud.
       const candidates = all(`SELECT a.vaultId,a.email FROM accounts a WHERE (SELECT COUNT(*) FROM devices d WHERE d.vaultId=a.vaultId AND d.revoked=0)>?
-        AND NOT EXISTS (SELECT 1 FROM sync_pauses p WHERE p.vaultId=a.vaultId) AND NOT EXISTS (SELECT 1 FROM trials t WHERE t.vaultId=a.vaultId AND t.mail<2)`, freeDeviceLimit);
+        AND NOT EXISTS (SELECT 1 FROM sync_pauses p WHERE p.vaultId=a.vaultId) AND NOT EXISTS (SELECT 1 FROM trials t WHERE t.vaultId=a.vaultId AND t.mail<2)`, oneDeviceSince === undefined ? freeDeviceLimit : 1);
       for (const { vaultId, email } of candidates) {
         const sync = startSyncPause(vaultId);
         if (sync) mails.push({ to: email, kind: 'sync-pausing', sync });
@@ -2924,9 +2940,10 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
         const plus = isPlus(vaultId);
         reply(200, { usedBytes: storageUsage(vaultId), quotaBytes: Math.floor(quotaFor(vaultId) / 2), plan: { name: plus ? 'plus' : 'free', historyDays: plus ? null : FREE_HISTORY / DAY }, sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: 0 } }); return;
       }
+      // `deviceLimit` is the free plan of this account; `freeDevices` what it syncs without Plus, a promise included, also while Plus runs.
       if (method === 'GET' && route === '/status') {
         const plan = planRow(vaultId), plus = plan.plusUntil > clock(), owner = one('SELECT id,vaultId FROM accounts WHERE vaultId=?', vaultId);
-        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : freeDeviceLimit, historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, restart: owner ? waitingRestart(owner.id) : undefined, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, labels: one('SELECT revision FROM label_lists WHERE vaultId=?', vaultId)?.revision ?? 0, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
+        reply(200, { usedBytes: one('SELECT (SELECT COALESCE(SUM(size),0) FROM envelopes WHERE vaultId=?) + (SELECT COALESCE(SUM(size),0) FROM chunks WHERE vaultId=?) AS size', vaultId, vaultId).size + (owner ? liveSpaceBytes(owner.id) : 0), quotaBytes: quotaFor(vaultId), plan: { name: plus ? 'plus' : 'free', plusUntil: plan.plusUntil ? new Date(plan.plusUntil).toISOString() : null, trialAvailable: !plan.trialUsed && !plus, trialEnds: trialEnds(plan) ? new Date(plan.trialUntil).toISOString() : null, deviceLimit: plus ? null : baseLimit(vaultId), freeDevices: syncLimit(vaultId), historyDays: plus ? null : FREE_HISTORY / DAY, subscribed: subscribed(vaultId), checkout: Boolean(stripe), founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, family: familyRole(owner), supporter: owner ? supporter(vaultId, owner) : subscribed(vaultId), early: plus, sync: syncView(vaultId, deviceId) }, restart: owner ? waitingRestart(owner.id) : undefined, mail: mailStatus(vaultId), features: featuresFor(plus), sequence: one('SELECT COALESCE(MAX(sequence),0) AS sequence FROM changes WHERE vaultId=?', vaultId).sequence, labels: one('SELECT revision FROM label_lists WHERE vaultId=?', vaultId)?.revision ?? 0, history: historyUsage(vaultId), transport: { version: 1, chunkBytes: TRANSFER_CHUNK_BYTES, reservedBytes: one('SELECT COALESCE(SUM(reservedBytes),0) AS size FROM uploads WHERE vaultId=?', vaultId).size }, pieces: { version: 1, pieceBytes: PIECE_BYTES, maxFileBytes: maxFileFor(vaultId), legacy: one('SELECT COUNT(*) AS count FROM envelopes WHERE vaultId=? AND pieces=0 AND size>?', vaultId, LEGACY_ENVELOPE_BYTES).count } }); return;
       }
       if (method === 'GET' && route === '/changes') {
         const after = Number(url.searchParams.get('after') || 0);
@@ -3022,7 +3039,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
           requireAccess(vaultId, deviceId);
           // Say so before the code is scanned, not after.
           const active = devicesAtLimit(vaultId);
-          if (active.length) deviceLimitReached(vaultId, active);
+          if (active.length) deviceLimitReached(vaultId, active, true);
           const now = clock(), pairingId = randomUUID(), expiresAt = now + 600000;
           run('DELETE FROM pairings WHERE vaultId=? AND expiresAt<=?', vaultId, now);
           if (one('SELECT COUNT(*) AS count FROM pairings WHERE vaultId=?', vaultId).count >= maxPairingEntries) fail(507, 'Cloud pairing metadata safety limit reached. Wait for existing codes to expire.');
@@ -3327,12 +3344,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const [adminOrigin, adminPasswordHash, adminTotpSecret] = ['ORIGIN', 'PASSWORD_HASH', 'TOTP_SECRET'].map((name) => process.env[`JOTDROP_CLOUD_ADMIN_${name}`] || undefined);
   if ((adminOrigin || adminPasswordHash || adminTotpSecret) && !(adminOrigin && adminPasswordHash && adminTotpSecret)) console.warn('Admin dashboard off: set JOTDROP_CLOUD_ADMIN_ORIGIN, JOTDROP_CLOUD_ADMIN_PASSWORD_HASH and JOTDROP_CLOUD_ADMIN_TOTP_SECRET together.');
   const reviewLogin = process.env.JOTDROP_CLOUD_REVIEW_EMAIL || process.env.JOTDROP_CLOUD_REVIEW_CODE ? { email: process.env.JOTDROP_CLOUD_REVIEW_EMAIL, code: process.env.JOTDROP_CLOUD_REVIEW_CODE } : undefined;
+  const dateFrom = (name) => {
+    const date = process.env[name] || undefined;
+    if (date !== undefined && !(/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`)))) throw new Error(`Set ${name} to a date like 2027-01-15, or leave it out.`);
+    return date === undefined ? undefined : Date.parse(`${date}T00:00:00Z`);
+  };
   // Sync on hold above the free plan's devices: off until this is set to a date (YYYY-MM-DD, 00:00 UTC); nobody pauses before it.
-  const pauseFrom = process.env.JOTDROP_CLOUD_SYNC_PAUSE_FROM || undefined;
-  if (pauseFrom !== undefined && !(/^\d{4}-\d{2}-\d{2}$/.test(pauseFrom) && Number.isFinite(Date.parse(`${pauseFrom}T00:00:00Z`)))) throw new Error('Set JOTDROP_CLOUD_SYNC_PAUSE_FROM to a date like 2027-01-15, or leave it out.');
-  const syncPauseFrom = pauseFrom === undefined ? undefined : Date.parse(`${pauseFrom}T00:00:00Z`);
+  const syncPauseFrom = dateFrom('JOTDROP_CLOUD_SYNC_PAUSE_FROM');
+  // Free is one device for accounts made on or after this date; without it every account keeps the old number.
+  const oneDeviceFrom = dateFrom('JOTDROP_CLOUD_ONE_DEVICE_FROM');
   const app = await createCloudServer({ dataDir: process.env.JOTDROP_CLOUD_DATA_DIR, reviewLogin, adminOrigin, adminPasswordHash, adminTotpSecret, enrollmentToken, mailer, newsletter, serverKey, stripe, oauth: { google: provider('GOOGLE'), github: provider('GITHUB') }, maxHistoryEntries: Number(process.env.JOTDROP_CLOUD_MAX_HISTORY_ENTRIES ?? 100000), maxDeviceEntries: Number(process.env.JOTDROP_CLOUD_MAX_DEVICE_ENTRIES ?? 1000), maxPairingEntries: Number(process.env.JOTDROP_CLOUD_MAX_PAIRING_ENTRIES ?? 128), maxConcurrentRequests: Number(process.env.JOTDROP_CLOUD_MAX_CONCURRENT_REQUESTS ?? 16), signupsPerAddress: Number(process.env.JOTDROP_CLOUD_SIGNUPS_PER_ADDRESS ?? 5), signupTrial: Number(process.env.JOTDROP_CLOUD_SIGNUP_TRIAL_DAYS ?? 14) * DAY, turnstile, publicOrigin: process.env.JOTDROP_CLOUD_PUBLIC_ORIGIN, port: Number(process.env.JOTDROP_CLOUD_PORT || 8787), corsOrigins: (process.env.JOTDROP_CLOUD_CORS_ORIGINS || '').split(',').map((entry) => entry.trim()).filter(Boolean),
-    mailDomain: process.env.JOTDROP_CLOUD_MAIL_DOMAIN || undefined, mailinToken: process.env.JOTDROP_CLOUD_MAILIN_TOKEN || undefined, backupLog: process.env.JOTDROP_CLOUD_BACKUP_LOG || undefined, mcpPlusOnly: process.env.JOTDROP_CLOUD_MCP_PLUS_ONLY === '1', syncPauseFrom });
+    mailDomain: process.env.JOTDROP_CLOUD_MAIL_DOMAIN || undefined, mailinToken: process.env.JOTDROP_CLOUD_MAILIN_TOKEN || undefined, backupLog: process.env.JOTDROP_CLOUD_BACKUP_LOG || undefined, mcpPlusOnly: process.env.JOTDROP_CLOUD_MCP_PLUS_ONLY === '1', syncPauseFrom, oneDeviceFrom });
   console.log(`JotDrop Cloud listening on http://127.0.0.1:${app.port}.`);
   if (!process.env.JOTDROP_CLOUD_ENROLLMENT_TOKEN) console.log(`Single-use local enrollment token: ${enrollmentToken}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { void app.close().then(() => process.exit(0)); });
