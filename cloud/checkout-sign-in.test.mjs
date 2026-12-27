@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createCloudServer } from './server.mjs';
 import { setPlusUntil } from './set-plus.mjs';
-import { approveDevice, checkApproval, listApprovals, providerApproval, providerTicket, startProviderSignIn } from './shared/account.mjs';
+import { approveDevice, checkApproval, completeApproval, confirmLogin, confirmSignup, listApprovals, logIn as startLogIn, providerApproval, providerRecover, providerTicket, signUp as startSignUp, startProviderSignIn } from './shared/account.mjs';
 import { CloudClient } from './shared/client.mjs';
 import { encryptEnvelope, generateVaultKey, hashToken, randomToken } from './shared/crypto.mjs';
 
@@ -246,6 +246,35 @@ test('with Google the recovery code or the approval opens the payment page, and 
   assert.deepEqual(activeNames(cloud, ann), ['Phone']);
   assert.equal((await complete({ replaceDeviceId: full.body.devices[0].id })).status, 201);
   assert.deepEqual(activeNames(cloud, ann), ['Web browser']);
+});
+
+test('the shared client: the refusal says what is sold, a purchase gives the payment page, and with Plus on it gives a client', async (t) => {
+  const cloud = await fixture(t), email = 'ann@example.test', password = 'correct horse battery staple', deviceName = 'Web browser';
+  const { client: phone, recoveryCode } = await confirmSignup(await startSignUp({ url: cloud.url, email, password, deviceName: 'Phone' }), cloud.lastCode(email, 'verify'));
+  const page = /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_\d$/, checkout = { interval: 'year', plan: 'plus', currency: 'eur' };
+  const full = (error) => error.code === 'device-limit' && error.deviceLimit === 1 && error.devices.length === 1 && error.checkout === true && error.founderPrice === true && error.familyCheckout === true;
+
+  const pending = await startLogIn({ url: cloud.url, email, password, deviceName }), code = cloud.lastCode(email, 'login');
+  await assert.rejects(confirmLogin(pending, code), full);
+  const paying = await confirmLogin(pending, code, { checkout });
+  assert.deepEqual(Object.keys(paying), ['checkoutUrl']);
+  assert.match(paying.checkoutUrl, page);
+
+  const signIn = await cloud.google(email);
+  await assert.rejects(providerRecover(signIn, { recoveryCode, deviceName }), full);
+  assert.match((await providerRecover(signIn, { recoveryCode, deviceName, checkout })).checkoutUrl, page);
+
+  const asked = await providerApproval(await cloud.google(email));
+  await approveDevice(phone, (await listApprovals(phone))[0]);
+  const approved = await checkApproval(asked);
+  await assert.rejects(completeApproval(approved, { deviceName }), full);
+  assert.match((await completeApproval(approved, { deviceName, checkout })).checkoutUrl, page);
+  // A new password never goes along with a purchase.
+  await assert.rejects(completeApproval(approved, { deviceName, checkout, newPassword: password }), (error) => error.status === 400);
+
+  setPlusUntil(cloud.dbPath, phone.credentials.vaultId, cloud.now() + DAY);
+  for (const client of [await confirmLogin(pending, code, { checkout }), await providerRecover(signIn, { recoveryCode, deviceName, checkout }), await completeApproval(approved, { deviceName, checkout })]) assert.equal((await client.status()).plan.name, 'plus');
+  assert.equal(cloud.sessions.length, 3);
 });
 
 test('nothing is sold where the sign-in could not go on after paying: with a new password, or with only a recovery code', async (t) => {

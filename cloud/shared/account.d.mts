@@ -15,6 +15,9 @@ export type ProviderSignIn = { url: string; ticket: string; verifier: string; pr
 /** A start-over that waits 7 days: asked when, and from when it can be finished. */
 export type WaitingRestart = { requestedAt: string; readyAt: string };
 export type AccountInfo = { email: string; password: boolean; totp: boolean; restartedAt?: string; restart?: WaitingRestart };
+/** What to buy when a full account refuses another device; the answer is then the payment page. */
+export type Checkout = { interval: "month" | "year"; plan?: "plus" | "family"; currency?: "eur" | "usd" };
+export type PaymentPage = { checkoutUrl: string };
 export type WaitingDevice = { id: string; publicKey: string; words: string[]; [key: string]: unknown };
 
 export const DEFAULT_KDF: Readonly<{ memory: number; passes: number; parallelism: number }>;
@@ -24,7 +27,8 @@ export function attachAccount(client: CloudClient, options: { email: string; pas
 export function confirmSignup(pending: SignupPending, code: string, options?: WithFetcher): Promise<Connected>;
 export function confirmSignup(pending: { url: string; signupId: string; vaultId: string }, code: string, options?: WithFetcher): Promise<{ vaultId: string }>;
 export function logIn(options: { url: string; email: string; password: string; deviceName: string; fetcher?: Fetcher }): Promise<LoginPending>;
-export function confirmLogin(pending: LoginPending, code: string, options?: WithFetcher & { replaceDeviceId?: string }): Promise<CloudClient>;
+export function confirmLogin(pending: LoginPending, code: string, options?: WithFetcher & { replaceDeviceId?: string; checkout?: undefined }): Promise<CloudClient>;
+export function confirmLogin(pending: LoginPending, code: string, options: WithFetcher & { checkout: Checkout }): Promise<CloudClient | PaymentPage>;
 export function accountInfo(client: CloudClient): Promise<AccountInfo>;
 export function changePassword(client: CloudClient, options: { currentPassword: string; newPassword: string; signOutOtherDevices?: boolean }): Promise<CloudAnswer>;
 export function newRecoveryCode(client: CloudClient, options?: { password?: string }): Promise<string>;
@@ -43,9 +47,11 @@ export function personCheckKey(url: string, options?: WithFetcher): Promise<stri
 export function providerTicket(options: { url: string; ticket: string; verifier: string; fetcher?: Fetcher }): Promise<ProviderSignIn>;
 export function providerSignUp(signIn: ProviderSignIn, options: { deviceName: string; newsletter?: boolean }, more?: WithFetcher): Promise<Connected>;
 export function providerApproval(signIn: ProviderSignIn, options?: WithFetcher): Promise<ApprovalPending>;
-export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; replaceDeviceId?: string }, more?: WithFetcher): Promise<CloudClient>;
+export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; replaceDeviceId?: string; checkout?: undefined }, more?: WithFetcher): Promise<CloudClient>;
+export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; checkout: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
 export function checkApproval(pending: ApprovalPending, options?: WithFetcher): Promise<Approved | null>;
-export function completeApproval(approved: Approved, options: { newPassword?: string; deviceName: string; replaceDeviceId?: string }, more?: WithFetcher): Promise<CloudClient>;
+export function completeApproval(approved: Approved, options: { newPassword?: string; deviceName: string; replaceDeviceId?: string; checkout?: undefined }, more?: WithFetcher): Promise<CloudClient>;
+export function completeApproval(approved: Approved, options: { deviceName: string; checkout: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
 export function listApprovals(client: CloudClient): Promise<WaitingDevice[]>;
 export function approveDevice(client: CloudClient, approval: { id: string; publicKey: string }): Promise<CloudAnswer>;
 export function rejectDevice(client: CloudClient, id: string): Promise<CloudAnswer>;

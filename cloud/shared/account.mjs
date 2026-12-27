@@ -80,9 +80,17 @@ export async function logIn({ url, email, password: value, deviceName, fetcher }
   return { url, challengeId: started.challengeId, secondFactor: started.secondFactor, unlockKey, deviceToken: device.deviceToken };
 }
 
-/** At the free device limit the server answers 'device-limit'; call again with the same code and `replaceDeviceId`. */
-export async function confirmLogin(pending, code, { fetcher, replaceDeviceId } = {}) {
-  const result = await post(pending.url, '/auth/login/verify', { challengeId: pending.challengeId, code, replaceDeviceId }, fetcher);
+// Asked to buy (`checkout: { interval, plan, currency }`), a full account answers with the payment page and signs nobody in;
+// with room again it signs in as usual.
+const paymentPage = (result) => (typeof result.url === 'string' ? { checkoutUrl: result.url } : undefined);
+
+/**
+ * At the free device limit the server answers 'device-limit'; call again with the same code and `replaceDeviceId`, or with
+ * `checkout` when the refusal says that is possible: then the answer can be `{ checkoutUrl }` instead of a client.
+ */
+export async function confirmLogin(pending, code, { fetcher, replaceDeviceId, checkout } = {}) {
+  const result = await post(pending.url, '/auth/login/verify', { challengeId: pending.challengeId, code, replaceDeviceId, checkout }, fetcher);
+  if (checkout && paymentPage(result)) return paymentPage(result);
   const { vaultKey } = await decryptEnvelope(pending.unlockKey, JSON.parse(result.wrappedVaultKey), WRAP_AAD);
   return connect(pending.url, result, pending.deviceToken, vaultKey, fetcher);
 }
@@ -189,10 +197,11 @@ export function providerApproval(signIn, { fetcher } = {}) {
   return askApproval(signIn.url, '/auth/oauth/approval', { ticket: signIn.ticket, verifier: signIn.verifier }, fetcher);
 }
 
-/** An account already exists: the recovery code brings the key. */
-export async function providerRecover(signIn, { recoveryCode, deviceName, replaceDeviceId }, { fetcher } = {}) {
+/** An account already exists: the recovery code brings the key. `checkout` as in confirmLogin. */
+export async function providerRecover(signIn, { recoveryCode, deviceName, replaceDeviceId, checkout }, { fetcher } = {}) {
   const recovery = decodeRecovery(recoveryCode), device = await newDevice(deviceName);
-  const result = await post(signIn.url, '/auth/oauth/recover', { ticket: signIn.ticket, verifier: signIn.verifier, recoveryToken: recovery.recoveryToken, ...device.fields, replaceDeviceId }, fetcher);
+  const result = await post(signIn.url, '/auth/oauth/recover', { ticket: signIn.ticket, verifier: signIn.verifier, recoveryToken: recovery.recoveryToken, ...device.fields, replaceDeviceId, checkout }, fetcher);
+  if (checkout && paymentPage(result)) return paymentPage(result);
   if (result.vaultId !== recovery.vaultId) throw new Error('The recovery code belongs to another cloud.');
   return connect(signIn.url, result, device.deviceToken, recovery.vaultKey, fetcher);
 }
@@ -206,12 +215,13 @@ export async function checkApproval(pending, { fetcher } = {}) {
   return { ...pending, vaultId, vaultKey };
 }
 
-/** Without `newPassword` (sign-in with Google or GitHub) the account keeps its password, or stays without one. */
-export async function completeApproval(approved, { newPassword, deviceName, replaceDeviceId }, { fetcher } = {}) {
+/** Without `newPassword` (sign-in with Google or GitHub) the account keeps its password, or stays without one; only then `checkout`, as in confirmLogin. */
+export async function completeApproval(approved, { newPassword, deviceName, replaceDeviceId, checkout }, { fetcher } = {}) {
   if (!approved?.vaultKey) throw new Error('Wait until your other device approves this request.');
   const device = await newDevice(deviceName);
   const credentials = newPassword === undefined ? {} : await newCredentials(newPassword, approved.vaultKey);
-  const result = await post(approved.url, `/auth/reset/approval/${approved.approvalId}/complete`, { claimToken: approved.claimToken, ...credentials, ...device.fields, replaceDeviceId }, fetcher);
+  const result = await post(approved.url, `/auth/reset/approval/${approved.approvalId}/complete`, { claimToken: approved.claimToken, ...credentials, ...device.fields, replaceDeviceId, checkout }, fetcher);
+  if (checkout && paymentPage(result)) return paymentPage(result);
   if (result.vaultId !== approved.vaultId) throw new Error('The server linked the account to another cloud.');
   return connect(approved.url, result, device.deviceToken, approved.vaultKey, fetcher);
 }
