@@ -3657,7 +3657,7 @@ document.addEventListener('click', (event) => {
 // Without a password (Google or GitHub) it only stays signed in.
 async function finishAccess(connected, { password, remember, recoveryCode }) {
   // "Get JotDrop Plus" on the wall: nobody is signed in yet, the payment page comes first. The plan is chosen now.
-  if (connected.checkoutUrl) { dropPlanChoice(); location.assign(connected.checkoutUrl); return; }
+  if (connected.checkoutUrl) { dropPlanChoice(); return connected.checkoutUrl; }
   if (remember) await store('put', 'connection', password === undefined ? { provider: true } : await sealLocal(connected.credentials, password));
   else await store('delete', 'connection');
   // Without "Stay signed in" the page keeps a sealed packet in its tab; when that fails it gives its device back as it goes.
@@ -3702,47 +3702,137 @@ function accessForm(id, action) {
 // `first` is a choice made before; `expired(choice)` asks for a new code when the old one ran out on the wall, and `isOld()`
 // says that it probably did: such a code is not sent, because the server counts it as a wrong guess.
 async function withDeviceChoice(signIn, { first = {}, expired, isOld = () => false } = {}) {
-  const connect = async (choice) => {
-    const sells = !justPaid() && !familyInvitation;
-    await signIn(choice);
+  const wall = { expired, isOld };
+  // `back` is what this page shows when somebody returns from the payment page without paying.
+  wall.connect = async (choice, back = () => showAccess('login-form')) => {
+    const sells = !justPaid() && !familyInvitation, tab = choice.checkout && openPayTab();
+    let url;
+    try { url = await signIn(choice); } catch (error) { tab?.close(); throw error; }
+    if (url && tab) { waitForPayment(url, tab, wall, back); return; }
+    tab?.close();
+    if (url) { location.assign(url); return; }
     if (choice.replaceDeviceId && sells) offerPlus(ALL_DEVICES);
   };
-  try { await connect(first); }
+  try { await wall.connect(first); }
   catch (error) {
     if (error.code !== 'device-limit') throw error;
-    showDeviceWall(error, connect, expired, isOld);
+    showDeviceWall(error, wall);
   }
 }
 function hideDeviceWall() {
+  clearTimeout(payment?.timer);
+  payment = undefined;
   $('device-limit').hidden = true;
   $('device-limit').replaceChildren();
 }
-// Android, Obsidian and Joplin keep the notes as files of their own; a browser, the clipper or an AI agent only shows the cloud's.
-const keepsNotes = (device) => ['android', 'obsidian', 'joplin'].includes(device.app);
-function showDeviceWall(full, connect, expired, isOld) {
-  const box = $('device-limit'), { devices, deviceLimit } = full, paid = justPaid();
-  // Whoever was invited into a family gets Plus there, so nothing is sold here.
-  const sells = Boolean(full.checkout) && !paid && !familyInvitation, choices = [];
-  const act = async (choice) => {
-    if (isOld()) { expired(choice); return; }
-    for (const each of choices) each.disabled = true;
-    $('access-message').textContent = 'Working securely on this device...';
-    try {
-      await connect(choice);
-      if (choice.checkout && $('workspace').hidden) { $('access-message').textContent = 'Opening the payment page...'; return; }
-      hideDeviceWall();
-    } catch (failure) {
-      if (failure.code === 'device-limit') { showDeviceWall(failure, connect, expired, isOld); if (paid && !choice.replaceDeviceId) $('access-message').textContent = 'Not confirmed yet. Wait a moment and try again.'; }
-      else if (failure.status === 401 && expired) expired(choice);
-      else if (failure.status === 401) { showAccess('login-form'); $('access-message').textContent = 'The sign-in has expired. Start again.'; }
-      else $('access-message').textContent = accessError(failure);
-    } finally { for (const each of choices) each.disabled = false; }
-  };
-  const add = (text, action, kind) => { const choice = button(text, action, kind); choices.push(choice); return choice; };
-  const heading = document.createElement('h2');
+
+// Buying on the wall opens the payment page in a tab of its own, so this page keeps the sign-in and nobody logs in again
+// after paying (Eric, 27 Dec 2026). Nothing is stored for that: the tabs only tell each other how the payment page was left.
+// A browser that opens no second tab gets the payment page in this one, and logs in again afterwards.
+const PAY_TAB_KEY = 'jotdrop-pay-tab';
+const payChannel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('jotdrop-payment');
+// Seconds between the tries after paying. Only a few, because the server counts every refusal.
+const CONFIRM_AFTER = [1, 3, 5, 10, 20, 40];
+let payment;
+function openPayTab(id = crypto.randomUUID()) {
+  const tab = payChannel && window.open('', '_blank');
+  if (!tab) return undefined;
+  // The id stays in that tab over the trip to Stripe. The payment page gets no hold on this page.
+  try { tab.sessionStorage.setItem(PAY_TAB_KEY, id); tab.opener = null; } catch { tab.close(); return undefined; }
+  return { id, go: (url) => tab.location.replace(url), close: () => tab.close() };
+}
+function waitForPayment(url, tab, wall, back) {
+  const again = () => { const next = openPayTab(tab.id); if (next) next.go(url); else location.assign(url); };
+  const buttons = [];
+  const resume = () => tryFromWall(wall, {}, buttons, (failure) => {
+    if (justPaid()) showDeviceWall(failure, wall);
+    else $('access-message').textContent = NOT_CONFIRMED;
+  });
+  buttons.push(button('I have paid', resume, 'primary'), button('Open the payment page again', again), button('Cancel', () => showAccess('login-form')));
+  payment = { id: tab.id, tries: 0, left: (paid) => {
+    if (justPaid()) return;
+    if (!paid) { payment = undefined; back(); return; }
+    notePayment();
+    void resume();
+  } };
+  tab.go(url);
+  showWallScreen('Finish paying in the other tab', 'JotDrop Plus turns on as soon as Stripe confirms your payment. Then your notes open here, so keep this tab open.', buttons);
+}
+payChannel?.addEventListener('message', ({ data }) => {
+  if (!payment || data?.id !== payment.id || !['paid', 'back'].includes(data.state)) return;
+  payChannel.postMessage({ id: data.id, state: 'here' });
+  payment.left(data.state === 'paid');
+});
+// In the tab of the payment page, once Stripe sends it back: true when the page with the sign-in takes over from here.
+async function leavePayTab() {
+  let id;
+  try { id = sessionStorage.getItem(PAY_TAB_KEY); sessionStorage.removeItem(PAY_TAB_KEY); } catch { /* Not a tab of the payment page. */ }
+  if (!id || !payChannel) return false;
+  const paid = justPaid();
+  const taken = await new Promise((resolve) => {
+    const answer = ({ data }) => { if (data?.id === id && data.state === 'here') done(true); };
+    const done = (value) => { clearTimeout(timer); payChannel.removeEventListener('message', answer); resolve(value); };
+    const timer = setTimeout(done, 1500, false);
+    payChannel.addEventListener('message', answer);
+    payChannel.postMessage({ id, state: paid ? 'paid' : 'back' });
+  });
+  if (!taken) return false;
+  forgetPayment();
+  showWallScreen(paid ? 'Thank you' : 'JotDrop waits in the other tab', `${paid ? 'Your notes open in the tab where you started.' : 'Go on in the tab where you started.'} You can close this one.`, []);
+  window.close();
+  return true;
+}
+// One try to sign in from the wall, or from the screen that waits for the payment. `buttons` cannot be used meanwhile.
+const NOT_CONFIRMED = 'Not confirmed yet. Wait a moment and try again.';
+let trying = false;
+async function tryFromWall({ connect, expired, isOld }, choice, buttons, refused, { back, quiet = false } = {}) {
+  // Two tries at once would use the same code twice. After a refusal the page that knows of the payment tries again by itself.
+  if (trying) return;
+  clearTimeout(payment?.timer);
+  if (isOld()) { expired(choice); return; }
+  trying = true;
+  for (const each of buttons) each.disabled = true;
+  if (!quiet) $('access-message').textContent = 'Working securely on this device...';
+  try {
+    await connect(choice, back);
+    if (choice.checkout && $('workspace').hidden) { $('access-message').textContent = payment ? '' : 'Opening the payment page...'; return; }
+    hideDeviceWall();
+  } catch (failure) {
+    if (failure.code === 'device-limit') refused(failure);
+    else if (failure.status === 401 && expired) expired(choice);
+    else if (failure.status === 401) { showAccess('login-form'); $('access-message').textContent = justPaid() ? PAID_LOG_IN : 'The sign-in has expired. Start again.'; }
+    else $('access-message').textContent = accessError(failure);
+  } finally { trying = false; for (const each of buttons) each.disabled = false; }
+}
+// The wall is the whole screen: the form above it would push it out of view on a phone.
+function showWallScreen(title, text, buttons) {
+  const box = $('device-limit'), heading = document.createElement('h2');
   heading.id = 'device-limit-title';
   heading.tabIndex = -1;
-  heading.textContent = paid ? 'Thank you. Your payment is being confirmed.' : `Your plan syncs ${deviceCount(deviceLimit)}`;
+  heading.textContent = title;
+  box.replaceChildren(heading, paragraph(text), ...buttons);
+  for (const element of document.querySelectorAll('[data-access]')) element.hidden = true;
+  $('provider-buttons').hidden = true;
+  box.hidden = false;
+  $('access-message').textContent = '';
+  heading.focus();
+}
+// Android, Obsidian and Joplin keep the notes as files of their own; a browser, the clipper or an AI agent only shows the cloud's.
+const keepsNotes = (device) => ['android', 'obsidian', 'joplin'].includes(device.app);
+function showDeviceWall(full, wall) {
+  const { devices, deviceLimit } = full, paid = justPaid();
+  // Whoever was invited into a family gets Plus there, so nothing is sold here.
+  const sells = Boolean(full.checkout) && !paid && !familyInvitation, choices = [];
+  const act = (choice, quiet) => tryFromWall(wall, choice, choices, (failure) => {
+    if (quiet) { confirmSoon(); return; }
+    showDeviceWall(failure, wall);
+    if (paid && !choice.replaceDeviceId) $('access-message').textContent = NOT_CONFIRMED;
+  }, { back: () => showDeviceWall(full, wall), quiet });
+  // Paid in the other tab: Stripe usually confirms within seconds, so this page looks by itself a few times.
+  const confirmSoon = () => {
+    if (paid && payment && CONFIRM_AFTER[payment.tries]) payment.timer = setTimeout(act, CONFIRM_AFTER[payment.tries++] * 1000, {}, true);
+  };
+  const add = (text, action, kind) => { const choice = button(text, action, kind); choices.push(choice); return choice; };
   const inUse = devices.length === 1 ? `JotDrop Cloud is in use on ${deviceLabel(devices[0])}, last used ${shortDate(devices[0].lastSeenAt)}.` : `${devices.length} devices are signed in.`;
   const about = paid ? 'JotDrop Plus turns on as soon as Stripe confirms it, usually within a minute. Then you can log in here as well.'
     : familyInvitation ? `${inUse} You were invited to a family plan, and that has no device limit. Use JotDrop Cloud here first and join the family. After that you can log in on your other devices again.`
@@ -3762,13 +3852,8 @@ function showDeviceWall(full, connect, expired, isOld) {
     if (confirm(`${device.name} will be signed out of JotDrop Cloud. ${keepsNotes(device) ? 'The notes on it stay there.' : 'Your notes stay in the cloud.'}`)) return act({ replaceDeviceId: device.id });
   }));
   buttons.push(add('Cancel', () => showAccess('login-form')));
-  box.replaceChildren(heading, paragraph(about), ...buttons);
-  // The wall is the whole screen: the form above it would push it out of view on a phone.
-  for (const element of document.querySelectorAll('[data-access]')) element.hidden = true;
-  $('provider-buttons').hidden = true;
-  box.hidden = false;
-  $('access-message').textContent = '';
-  heading.focus();
+  showWallScreen(paid ? 'Thank you. Your payment is being confirmed.' : `Your plan syncs ${deviceCount(deviceLimit)}`, about, buttons);
+  confirmSoon();
 }
 
 // The codes of an authenticator app run out in about a minute: a new one goes on with the choice made on the wall.
@@ -5229,10 +5314,14 @@ function takePayment() {
   try { paidAt = Number(sessionStorage.getItem(PAID_KEY)) || 0; } catch { /* Only this page knows. */ }
   if (new URLSearchParams(location.search).get('plus') !== 'welcome') return;
   history.replaceState(null, '', '/');
+  notePayment();
+}
+function notePayment() {
   paidAt = Date.now();
   try { sessionStorage.setItem(PAID_KEY, String(paidAt)); } catch { /* Only this page knows. */ }
 }
 const justPaid = () => paidAt > Date.now() - PAID_FOR;
+const PAID_LOG_IN = 'Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment. Log in to open your notes here.';
 function forgetPayment() {
   paidAt = 0;
   try { sessionStorage.removeItem(PAID_KEY); } catch { /* Nothing was kept. */ }
@@ -6780,23 +6869,26 @@ setInterval(() => {
 takeInvitation();
 takePayment();
 takePlanChoice();
+let payTabDone = false;
 try {
-  const provider = await providerReturn().catch((error) => { $('access-message').textContent = accessError(error); return true; });
+  payTabDone = await leavePayTab();
+  const provider = payTabDone || await providerReturn().catch((error) => { $('access-message').textContent = accessError(error); return true; });
   // A page session in this tab goes before a remembered browser of another tab, so the tab stays the same device.
   const resumed = provider ? undefined : await resumePageSession();
   const credentials = provider || resumed ? undefined : await signedInCredentials().catch(() => undefined);
   if (resumed) await openWorkspace(new CloudClient(resumed)).catch((error) => (error?.status === 401 ? lock(SESSION_ENDED) : lock(errorText(error))));
   // A connection that no longer opens is forgotten and says why; the password still unlocks this browser.
   else if (credentials) await openWorkspace(new CloudClient(credentials)).catch((error) => lock(`This browser could not open your notes by itself: ${errorText(error)} Unlock with your password.`));
-  else if ($('provider-step').hidden && unlockable(await store('get', 'connection'))) showUnlock();
+  else if (!payTabDone && $('provider-step').hidden && unlockable(await store('get', 'connection'))) showUnlock();
 } catch (error) { $('access-message').textContent = errorText(error); $('connect-form').querySelector('button[type="submit"]').disabled = true; }
 // Not signed in after all: now the login shows, never before (a refresh would otherwise flash it).
 finally {
   $('opening').hidden = true;
   if ($('workspace').hidden) {
     $('access').hidden = false;
-    if (invitation && !$('access-message').textContent) $('access-message').textContent = 'Log in or create a free account to join the shared group.';
+    if (payTabDone) $('access-message').textContent = '';
+    else if (invitation && !$('access-message').textContent) $('access-message').textContent = 'Log in or create a free account to join the shared group.';
     else if (familyInvitation && !$('access-message').textContent) $('access-message').textContent = 'Log in or create a free account to join the family plan.';
-    else if (justPaid() && !$('access-message').textContent) $('access-message').textContent = 'Thank you. JotDrop Plus turns on as soon as Stripe confirms your payment. Log in to open your notes here.';
+    else if (justPaid() && !$('access-message').textContent) $('access-message').textContent = PAID_LOG_IN;
   }
 }
