@@ -1,4 +1,4 @@
-"""Run: python cloud/device_wall_browser_check.py. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation, a payment that failed, an expired authenticator code and signing in with Google, against a stand-in Stripe and Google. JOTDROP_SHOTS_DIR keeps screenshots."""
+"""Run: python cloud/device_wall_browser_check.py [msedge|chrome|firefox|webkit]. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation, a payment that failed, an expired authenticator code and signing in with Google, against a stand-in Stripe and Google. JOTDROP_SHOTS_DIR keeps screenshots."""
 import base64
 import hashlib
 import hmac
@@ -97,11 +97,18 @@ def check(browser, url, control, codes, database, shots):
         with closing(sqlite3.connect(database, timeout=10)) as db, db:
             return db.execute(statement, args).fetchall()
 
-    def code(kind):
-        while True:
-            entry = codes.get(timeout=30)
+    def code(page, kind):
+        """Listens to the browser while it waits: open_page() stands in for Stripe, and WebKit then holds every request until this script answers."""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                entry = codes.get_nowait()
+            except queue.Empty:
+                page.wait_for_timeout(50)
+                continue
             if entry[0] == kind:
                 return entry[1]
+        raise AssertionError(f"No {kind} mail within 30 seconds.")
 
     def totp(secret):
         """RFC 6238 as authenticator apps compute it, at the time of the server's clock."""
@@ -134,7 +141,7 @@ def check(browser, url, control, codes, database, shots):
         page.locator("#signup-confirm").fill(PASSWORD)
         page.locator("#signup-forget").check()
         page.locator('#signup-form button[type="submit"]').click()
-        page.locator("#code-input").fill(code("verify"))
+        page.locator("#code-input").fill(code(page, "verify"))
         page.locator('#code-form button[type="submit"]').click()
         page.locator("#recovery-saved").wait_for()
         recovery_codes[email] = page.locator("#recovery-code").input_value()
@@ -165,7 +172,7 @@ def check(browser, url, control, codes, database, shots):
         page.locator("#login-forget").check()
         page.locator('#login-form button[type="submit"]').click()
         page.locator("#code-form").wait_for()
-        enter_code(page, totp(secret) if secret else code("login"))
+        enter_code(page, totp(secret) if secret else code(page, "login"))
 
     def wall_of(page, heading):
         wall = page.locator("#device-limit")
@@ -218,6 +225,7 @@ def check(browser, url, control, codes, database, shots):
     anna.locator("#note-path").fill("notes/shopping.md")
     anna.locator("#note-content").fill("# Milk and bread")
     anna.locator('#editor-form button[type="submit"]').click()
+    anna.locator("#items").filter(has_text="Milk and bread").wait_for()  # The status below was there before the note as well.
     anna.locator("#sync-status").filter(has_text="Cloud copy up to date").wait_for()
     anna.reload(wait_until="networkidle")  # The card about Android waits for the visit after the one that made the account.
     card = anna.locator("#phone-card")
@@ -332,6 +340,7 @@ def check(browser, url, control, codes, database, shots):
     #    payment is remembered over the trip to Google.
     def with_google(page):
         page.get_by_role("button", name="Continue with Google").click()
+        page.locator("#provider-step").wait_for()  # Hidden until the page is back from Google; the choice below is on the old page too.
         page.locator("#provider-forget").check()
 
     dora = open_page()
@@ -365,7 +374,8 @@ def check(browser, url, control, codes, database, shots):
         with_google(page)
         page.get_by_role("button", name="Approve on a signed-in device").click()
         page.locator("#approval-words").wait_for()
-        request = dora.locator("#approval-requests .device-row")
+        # The row with the same four words: an approved request can still be in the list for a moment.
+        request = dora.locator("#approval-requests .device-row").filter(has_text=" ".join(page.locator("#approval-words").inner_text().split()))
         for _ in range(5):
             dora.get_by_role("button", name="Devices & recovery").click()
             if request.count():
@@ -387,7 +397,7 @@ def check(browser, url, control, codes, database, shots):
     forgot.get_by_role("button", name="Forgot password?").click()
     forgot.locator("#forgot-email").fill("eva@example.com")
     forgot.locator('#forgot-form button[type="submit"]').click()
-    forgot.locator("#reset-code").fill(code("reset"))
+    forgot.locator("#reset-code").fill(code(forgot, "reset"))
     forgot.locator('input[name="reset-route"][value="recover"]').check()
     forgot.locator("#reset-recovery-code").fill(recovery_codes["eva@example.com"])
     forgot.locator("#reset-password").fill(PASSWORD + " 2")
@@ -483,7 +493,9 @@ def check(browser, url, control, codes, database, shots):
         wall.get_by_role("button", name=MONTH).click()
     shy.locator("#access-message").filter(has_text="Could not start the payment.").wait_for()
     ask("/refuse?on=0")
-    assert popup.value.is_closed() and names(wall) == [MONTH, YEAR, HERE, CANCEL], names(wall)
+    if not popup.value.is_closed():
+        popup.value.wait_for_event("close")  # Playwright can hear of it a moment after the message.
+    assert names(wall) == [MONTH, YEAR, HERE, CANCEL], names(wall)
 
     # 14. Cancel while the payment page is open, and pay after all: this page does not sign in behind the person's back, and the
     #     tab of the payment says how to go on.
@@ -554,7 +566,8 @@ def main():
             started = json.loads(process.stdout.readline())
             threading.Thread(target=read_mail, daemon=True).start()
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True, channel=sys.argv[1] if len(sys.argv) > 1 else "msedge")
+                choice = sys.argv[1] if len(sys.argv) > 1 else "msedge"
+                browser = getattr(playwright, choice).launch(headless=True) if choice in ("firefox", "webkit") else playwright.chromium.launch(headless=True, channel=choice)
                 use_markdown_editor(browser)
                 browser_shots = os.environ.get("JOTDROP_SHOTS_DIR")
                 try:
