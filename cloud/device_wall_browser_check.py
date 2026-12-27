@@ -1,4 +1,4 @@
-"""Run: python cloud/device_wall_browser_check.py. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation and an expired authenticator code, against a stand-in Stripe. JOTDROP_SHOTS_DIR keeps screenshots."""
+"""Run: python cloud/device_wall_browser_check.py. One device on Free: the wall for the next browser, with buying Plus, taking the place, a family invitation, an expired authenticator code and signing in with Google, against a stand-in Stripe and Google. JOTDROP_SHOTS_DIR keeps screenshots."""
 import base64
 import hashlib
 import hmac
@@ -44,12 +44,22 @@ const fetcher = async (url, init = {}) => {
     sessions.push(Object.fromEntries(new URLSearchParams(init.body)));
     return json({ url: `https://checkout.stripe.com/c/pay/cs_${sessions.length}` });
   }
+  if (url === 'https://google.test/token') return json({ access_token: 'dora' });
+  if (url === 'https://google.test/userinfo') return json({ sub: 'g-dora', email: 'dora@example.com', email_verified: true });
   const id = /^https:\/\/api\.stripe\.com\/v1\/subscriptions\/(sub_\w+)$/.exec(url)?.[1];
   if (id) return json(subscriptions.get(id) ?? {}, subscriptions.has(id) ? 200 : 404);
   throw new Error(`Unexpected request ${url}`);
 };
+// Google signs in Dora at once and sends the browser back.
+const google = http.createServer((req, res) => {
+  const asked = new URL(req.url, 'http://x').searchParams, back = new URL(asked.get('redirect_uri'));
+  back.search = new URLSearchParams({ state: asked.get('state'), code: 'dora' }).toString();
+  res.writeHead(302, { Location: back.toString() }); res.end();
+}).listen(0, '127.0.0.1');
+await new Promise((resolve) => google.once('listening', resolve));
 const app = await createCloudServer({ dataDir: process.env.DATA_DIR, serverKey: randomToken(), clock, fetcher, signupsPerAddress: 1000, signupTrial: 0,
   oneDeviceFrom: Date.parse('2020-01-01T00:00:00Z'), syncPauseFrom: Date.parse('2020-01-01T00:00:00Z'),
+  oauth: { google: { clientId: 'g', clientSecret: 'g', authorize: `http://127.0.0.1:${google.address().port}/authorize`, token: 'https://google.test/token', api: 'https://google.test/userinfo' } },
   mailer: async (mail) => console.log(`[mail] ${mail.kind} to ${mail.to}: ${mail.code ?? ''}`),
   stripe: { secretKey: 'sk_test_synthetic', webhookSecret, monthPrice: 'price_month', yearPrice: 'price_year', founderYearPrice: 'price_founder', familyMonthPrice: 'price_family_month', familyYearPrice: 'price_family_year' } });
 const url = `http://127.0.0.1:${app.port}`;
@@ -71,7 +81,7 @@ console.log(JSON.stringify({ url, control: `http://127.0.0.1:${control.address()
 
 
 def check(browser, url, control, codes, database, shots):
-    errors, ahead = [], [0]
+    errors, ahead, recovery_codes = [], [0], {}
 
     def ask(path):
         return json.loads(urllib.request.urlopen(control + path).read())
@@ -121,6 +131,8 @@ def check(browser, url, control, codes, database, shots):
         page.locator('#signup-form button[type="submit"]').click()
         page.locator("#code-input").fill(code("verify"))
         page.locator('#code-form button[type="submit"]').click()
+        page.locator("#recovery-saved").wait_for()
+        recovery_codes[email] = page.locator("#recovery-code").input_value()
         page.locator("#recovery-saved").check()
         page.locator("#finish-recovery").click()
         secret = None
@@ -256,7 +268,7 @@ def check(browser, url, control, codes, database, shots):
     assert signed_in("ben@example.com") == 1 and len(prompts) == 2, "The choice from the wall was kept."
     second.locator("#plus-nudge").filter(has_text="JotDrop Plus has no device limit.").wait_for()
     ben.locator("#sync").click()
-    ben.locator("#access-message").filter(has_text="You were signed out").wait_for()
+    ben.locator("#access-message").filter(has_text="You were signed out: this page was closed, or another device signed it out.").wait_for()
 
     # 6. Invited into a family: nothing for sale on the wall, and after the swap the invitation goes on.
     sql("INSERT INTO family_subscriptions VALUES ('sub_anna')")
@@ -279,7 +291,76 @@ def check(browser, url, control, codes, database, shots):
     join.get_by_role("button", name="Join").click()
     invited.locator("#plan-status").filter(has_text="JotDrop Plus through your family").wait_for()
 
-    # 7. Plus ended with two browsers: one of them syncs, chosen with one click instead of unticking the other.
+    # 7. With Google: the wall after the recovery code, back to the Google button, and the payment is remembered over the trip to Google.
+    def with_google(page):
+        page.get_by_role("button", name="Continue with Google").click()
+        page.locator("#provider-forget").check()
+
+    dora = open_page()
+    dora.on("dialog", lambda prompt: prompt.accept())
+    with_google(dora)
+    dora.get_by_role("button", name="Create my JotDrop cloud").click()
+    recovery = dora.locator("#recovery-code")
+    recovery.wait_for()
+    recovery = recovery.input_value()
+    dora.locator("#recovery-saved").check()
+    dora.locator("#finish-recovery").click()
+    dora.locator("#other-devices-done").click()
+    other = open_page()
+
+    def with_recovery_code():
+        with_google(other)
+        other.locator("#provider-recovery").fill(recovery)
+        other.get_by_role("button", name="Use recovery code").click()
+    with_recovery_code()
+    wall_of(other, full).get_by_role("button", name=CANCEL).click()
+    other.get_by_role("button", name="Continue with Google").wait_for()
+    with_recovery_code()
+    wall = wall_of(other, full)
+    assert names(wall) == [MONTH, YEAR, HERE, CANCEL], names(wall)
+    wall.get_by_role("button", name=MONTH).click()
+    other.locator("#pay").click()
+    other.locator("#access-message").filter(has_text="Thank you. JotDrop Plus turns on").wait_for()
+    # This time the signed-in browser approves with the four words.
+    with_google(other)
+    other.get_by_role("button", name="Approve on a signed-in device").click()
+    other.locator("#approval-words").wait_for()
+    request = dora.locator("#approval-requests .device-row")
+    for _ in range(5):
+        dora.get_by_role("button", name="Devices & recovery").click()
+        if request.count():
+            break
+        dora.wait_for_timeout(500)
+    request.get_by_role("button", name="Approve").click()
+    wall = wall_of(other, "Thank you. Your payment is being confirmed.")
+    assert names(wall) == ["Try again", HERE, CANCEL], names(wall)
+    ask(f"/pay?id=sub_dora&status=active&price=price_month&vault={vault_of('dora@example.com')}")
+    wall.get_by_role("button", name="Try again").click()
+    other.locator("#workspace").wait_for()
+    assert signed_in("dora@example.com") == 2 and len(ask("/")["sessions"]) == 3
+
+    # 8. "Forgot password" on a full account: the new password is only kept once this browser is in, so nothing is sold before that.
+    eva, _ = sign_up("eva@example.com")
+    forgot = open_page()
+    forgot.on("dialog", lambda prompt: prompt.accept())
+    forgot.get_by_role("button", name="Forgot password?").click()
+    forgot.locator("#forgot-email").fill("eva@example.com")
+    forgot.locator('#forgot-form button[type="submit"]').click()
+    forgot.locator("#reset-code").fill(code("reset"))
+    forgot.locator('input[name="reset-route"][value="recover"]').check()
+    forgot.locator("#reset-recovery-code").fill(recovery_codes["eva@example.com"])
+    forgot.locator("#reset-password").fill(PASSWORD + " 2")
+    forgot.locator("#reset-confirm").fill(PASSWORD + " 2")
+    forgot.locator("#reset-forget").check()
+    forgot.locator('#reset-form button[type="submit"]').click()
+    wall = wall_of(forgot, full)
+    assert names(wall) == [HERE, CANCEL] and "JotDrop Plus" not in wall.inner_text(), wall.inner_text()
+    wall.get_by_role("button", name=HERE).click()
+    forgot.locator("#workspace").wait_for()
+    forgot.locator("#plus-nudge").filter(has_text="JotDrop Plus has no device limit.").wait_for()
+    assert signed_in("eva@example.com") == 1
+
+    # 9. Plus ended with two browsers: one of them syncs, chosen with one click instead of unticking the other.
     sql("DELETE FROM family_subscriptions")
     ask(f"/pay?id=sub_anna&status=canceled&price=price_founder&vault={vault}")
     now = int(time.time() * 1000) + ahead[0]
@@ -299,10 +380,10 @@ def check(browser, url, control, codes, database, shots):
     choice.get_by_role("button", name="Save choice").click()
     phone.locator("#workspace-message").filter(has_text="Saved. The device you chose syncs from now on.").wait_for()
     assert sql("SELECT COUNT(*) FROM devices WHERE vaultId=? AND revoked=0 AND keepSync=1 AND id<>?", vault, first)[0][0] == 1
-    for page in (anna, phone, second, invited):
+    for page in (anna, phone, second, invited, dora, other, eva, forgot):
         assert "1 devices" not in page.locator("body").inner_text(), "One device, not 1 devices."
     assert not errors, errors
-    return "PASS: the wall sells Plus without a device place, waits for Stripe, swaps, keeps the choice over an expired code, sells nothing to an invited member, and one device is chosen with one click"
+    return "PASS: the wall sells Plus without a device place, waits for Stripe, swaps, keeps the choice over an expired code, sells nothing to an invited member or with a new password, does the same with Google, and one device is chosen with one click"
 
 
 def main():

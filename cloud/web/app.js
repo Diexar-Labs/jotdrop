@@ -3451,7 +3451,7 @@ async function openWorkspace(connected) {
 // the server ends the session two minutes after the page's goodbye. The browser's own storage (connection, session) is
 // left alone in this mode, so a remembered browser in another tab stays as it is.
 const PAGE_SESSION = 'jotdrop-page-session', PAGE_SESSION_AAD = 'jotdrop:page-session:v1';
-const SESSION_ENDED = 'You were signed out because the page was closed.';
+const SESSION_ENDED = 'You were signed out: this page was closed, or another device signed it out.';
 let pageSession = false, leavingAway = false;
 function dropPageSession() {
   pageSession = false;

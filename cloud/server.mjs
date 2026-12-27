@@ -132,7 +132,7 @@ const SESSION_RETURN = 2 * 60 * 1000, SESSION_AWAY = 30 * 60 * 1000, SESSION_QUI
 // A request that arrives this soon after the goodbye was already on its way (an aborted sync, a call the page made just
 // before it went): it does not take the goodbye back. A live page's next request comes later and does.
 const SESSION_SETTLE = 10 * 1000;
-const SESSION_ENDED = 'You were signed out because the page was closed.';
+const SESSION_ENDED = 'You were signed out: this page was closed, or another device signed it out.';
 // The clipper and an AI agent come last when the server picks who goes on syncing: they call in often and would win from the phone.
 const SYNC_HELPER_APPS = ['clipper', 'mcp'];
 // What a device on hold still reaches: its own plan, its devices and its account. Everything else, also a route added later, is refused.

@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 
 PASSWORD = "synthetic page session passphrase"
 PACKET = "jotdrop-page-session"
-ENDED = "You were signed out because the page was closed."
+ENDED = "You were signed out: this page was closed, or another device signed it out."
 # From the first frame of the page: is the login screen on screen before the notes?
 WATCH = """() => {
   window.seen = [];
