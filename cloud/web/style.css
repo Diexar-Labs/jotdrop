@@ -328,6 +328,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 #timeline-moment { margin: 0; color: var(--muted); }
 .timeline-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 #device-limit { display: grid; gap: .5rem; margin-top: 1rem; }
+#device-limit h2, #device-limit p { margin: 0 0 .5rem; }
+#device-limit h2:focus { outline: none; }
+.other-apps .get-plus { margin: 0 0 1rem; }
 #devices-panel { max-width: 760px; }
 #plus-manage { margin-top: 2.5rem; font-size: .85rem; color: var(--muted); }
 #plus-manage summary { cursor: pointer; }

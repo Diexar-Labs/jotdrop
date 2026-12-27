@@ -159,7 +159,7 @@
       <button class="primary" type="submit">Connect workspace</button>
       <div class="access-links"><button data-show="login-form" type="button">Back to log in</button></div>
     </form>
-    <div id="device-limit" hidden></div>
+    <section id="device-limit" aria-labelledby="device-limit-title" hidden></section>
     <p class="access-footnote">Local use of JotDrop never requires a cloud account. This preview does not change your existing notes or sync settings. <a href="/privacy">Privacy policy</a></p>
   </section>
 
@@ -227,7 +227,7 @@
       <div id="restart-notice" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="sync-hold" class="plus-nudge" role="status" aria-live="polite" hidden></div>
       <div id="plus-nudge" class="plus-nudge" hidden><p id="plus-reason" role="status"></p><button id="start-trial" class="primary" type="button">Try JotDrop Plus free for 14 days</button><button id="get-plus" class="primary" type="button">Get JotDrop Plus</button><button id="plus-not-now" type="button">Not now</button></div>
-      <div id="phone-card" class="plus-nudge phone-card" role="note" aria-label="JotDrop for Android" hidden><p><strong>Get JotDrop on your Android phone.</strong> Share a link from any app, speak a note or take a photo of a text, and it is here too. Sign in with the same account. Free syncs 2 devices.</p><button id="phone-card-get" class="primary" type="button">Get it on Google Play</button><button id="phone-card-close" type="button">Don't show again</button></div>
+      <div id="phone-card" class="plus-nudge phone-card" role="note" aria-label="JotDrop for Android" hidden><p><strong>Get JotDrop on your Android phone.</strong> Share a link from any app, speak a note or take a photo of a text, and it is here too. <span id="phone-card-free">Sign in with the same account.</span></p><button id="phone-card-plus" class="primary" type="button" hidden>Get JotDrop Plus</button><button id="phone-card-get" class="primary" type="button">Get it on Google Play</button><button id="phone-card-close" type="button">Don't show again</button></div>
       <div id="selection-bar" class="selection-bar" role="toolbar" aria-label="Selected notes" hidden></div>
       <div id="tag-filter" class="tag-filter" role="group" aria-label="Filter by tag" hidden></div>
       <div id="paper-tip" class="paper-tip" role="note" aria-label="About the Paper drawer" hidden></div>
@@ -341,7 +341,7 @@
           <div id="new-recovery-password-row" hidden><label for="new-recovery-password">Password</label><input id="new-recovery-password" type="password" maxlength="1024" autocomplete="current-password"></div>
           <button type="submit">Make a new recovery code</button>
         </form>
-        <details id="plus-manage" hidden><summary>Subscription</summary><p>Manage or cancel your subscription at link.com.</p><p>When Plus ends, your cloud moves to Free and syncs 2 devices. If more are signed in, sync goes on hold on the others 7 days later, and their notes stay on them. We email you before it happens.</p></details>
+        <details id="plus-manage" hidden><summary>Subscription</summary><p>Manage or cancel your subscription at link.com.</p><p>When Plus ends, your cloud moves to Free and syncs <span id="plan-end-devices">fewer devices</span>. If more are signed in, sync goes on hold on the others 7 days later, and their notes stay on them. We email you before it happens.</p></details>
         <form id="delete-account-form">
           <h2>Delete account</h2>
           <p>This deletes your JotDrop Cloud: every note and version stored there, your account and the devices signed in to it. A running JotDrop Plus subscription is cancelled. The notes on your own devices stay. This cannot be undone.</p>
@@ -676,7 +676,8 @@
     </form>
   </dialog>
   <template id="other-apps">
-    <p>Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. Free syncs 2 devices, JotDrop Plus syncs them all.</p>
+    <p>Use the same account everywhere, and your notes are there too. Every app or browser you connect counts as one device. <span class="free-devices">JotDrop Plus syncs them all.</span></p>
+    <button class="get-plus primary" type="button" hidden>Get JotDrop Plus</button>
     <ul>
       <li data-app="android"><strong>On your Android phone or tablet</strong> Install <a href="https://play.google.com/store/apps/details?id=com.diexar.keepcapture" target="_blank" rel="noopener noreferrer">JotDrop from Google Play</a> and sign in with the same account.</li>
       <li data-app="obsidian"><strong>In Obsidian</strong> Install the <a href="https://community.obsidian.md/plugins/jotdrop" target="_blank" rel="noopener noreferrer">JotDrop plugin for Obsidian</a> and log in under Cloud sync in its settings.</li>

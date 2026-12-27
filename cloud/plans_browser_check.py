@@ -159,10 +159,13 @@ def check_plans(browser, url, codes, database):
 
     tablet = open_page()
     log_in(tablet)
-    choices = tablet.locator("#device-limit button")
+    # The wall (cloud/device_wall_browser_check.py): Plus, or one of the two makes room after a question.
+    wall = tablet.locator("#device-limit")
+    choices = wall.get_by_role("button", name=re.compile("^Sign out "))
     choices.first.wait_for()
-    assert "The free plan includes 2 devices" in tablet.locator("#device-limit").inner_text()
-    assert choices.count() == 2
+    assert "Your plan syncs 2 devices" in wall.inner_text() and "2 devices are signed in." in wall.inner_text(), wall.inner_text()
+    assert choices.count() == 2 and wall.get_by_role("button", name=re.compile("^Get JotDrop Plus, ")).count() == 2
+    tablet.once("dialog", lambda prompt: prompt.accept())
     choices.first.click()
     tablet.locator("#plan-status").filter(has_text="Free plan").wait_for()
     with closing(sqlite3.connect(database)) as db:
