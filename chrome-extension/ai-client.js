@@ -3,7 +3,7 @@
   // cloud/shared/ai/redact.mjs
   var HIDDEN = "[hidden]";
   var PATTERNS = [
-    [/(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/g, HIDDEN],
+    [/(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/g, `$1${HIDDEN}`],
     [/AIza[0-9A-Za-z_-]{20,}/g, HIDDEN],
     [/(Bearer\s+)(?!\[hidden\])[^\s"',;]{6,}/gi, `$1${HIDDEN}`],
     [/((?:x-api-key|x-goog-api-key|api[_-]?key|authorization)["']?\s*[:=]\s*["']?)(?!Bearer\b)(?!\[hidden\])[^\s"',;&}]{6,}/gi, `$1${HIDDEN}`],
