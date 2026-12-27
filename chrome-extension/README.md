@@ -66,12 +66,14 @@ as usual, so a clip is never lost.
 3. In the clipper settings choose **JotDrop Cloud**, paste the code, choose an unlock passphrase for this browser (at least 12 characters, twice) and press **Connect to JotDrop Cloud**. Chrome asks once to allow access to app.jotdrop.net.
 4. Click the JotDrop icon on any page, enter the unlock passphrase and press **Save to JotDrop**. With **Stay unlocked until the browser closes** ticked, you only type it once per browser session.
 
-The clipper becomes one of your cloud devices. On the Free plan it counts
-toward the 2 devices that sync; if the web app says the limit is reached, sign
-out an older device first. If your plan syncs fewer devices than you have
-signed in and the clipper is not one of them, it goes on hold: Save keeps the
-clip as an encrypted draft, and it goes up once the clipper syncs again. Choose
-your devices under **Devices & recovery**. To stop, open the settings, **Disconnect this browser**
+The clipper becomes one of your cloud devices. The Free plan limits how many
+devices sync; JotDrop Plus has no limit. If the web app says the limit is
+reached, JotDrop Plus makes room for the clipper. Signing out a device you no
+longer use can also make room; then create a new code.
+If your plan syncs fewer devices than you have signed in and the clipper is not
+one of them, it goes on hold: Save keeps the clip as an encrypted draft, and it
+goes up once the clipper syncs again. Choose your devices under **Devices &
+recovery**. To stop, open the settings, **Disconnect this browser**
 and give the unlock passphrase: the clipper removes its keys and signs itself
 out of your cloud. Forgot the passphrase? Disconnect without it, sign out "Web
 clipper" in the web app and pair again.
@@ -113,7 +115,7 @@ handling enabled in JotDrop, the page's preview image is embedded.
 | Wrong port or token | Open the settings, **Obsidian: background connection → Advanced**, correct the port (default 27124), and paste the token again. |
 | "Selection too long for direct mode" | Shorten the selected text, or enable the Background connection (it supports much larger quotes). |
 | "Invalid pairing code" or "already used" | Pairing codes work once, for 10 minutes. Create a new one in the web app. |
-| "The free plan includes 2 devices" | Sign out a device in the web app under **Devices & recovery**, or try JotDrop Plus, then create a new code. |
+| "The free plan includes" and a number of devices | Your plan has no room for another device. JotDrop Plus has no limit. Signing out a device you no longer use, in the web app under **Devices & recovery**, can also make room; then create a new code. |
 | "Open Settings and allow access to app.jotdrop.net" | The site access was removed in Chrome. Open the clipper settings and press **Allow access to app.jotdrop.net**. |
 | "Wrong unlock passphrase" | Use the passphrase you chose for this browser (not your account password). |
 
