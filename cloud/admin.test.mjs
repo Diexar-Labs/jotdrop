@@ -496,3 +496,17 @@ test('the dashboard counts accounts above the free devices: what would happen wh
   assert.deepEqual((await on.call('GET', '/api/admin/summary', { cookie: onCookie })).body.sync, { on: true, from: '2026-10-01T00:00:00.000Z', above: 3, promised: 1, wouldPause: 2, ending: 1, limited: 1, devicesOnHold: 2 });
   assert.deepEqual(await listed(on, onCookie), { held: [4, { promise: null, onHold: 2, pauseAt: null }], soon: [3, { promise: null, onHold: 0, pauseAt: new Date(now + 3 * DAY).toISOString() }], kept: [3, { promise: 3, onHold: 0, pauseAt: null }] });
 });
+
+test('the dashboard counts with the free devices of each account: two for an older one, one for an account made from the day on', async (t) => {
+  const admin = await fixture(t, { oneDeviceFrom: Date.parse('2026-10-10T00:00:00Z') });
+  const db = new DatabaseSync(join(admin.dataDir, 'cloud.db'), { timeout: 5000 });
+  for (const [email, createdAt] of [['old@example.test', '2026-10-01T09:00:00.000Z'], ['new@example.test', '2026-10-11T09:00:00.000Z']]) {
+    const vaultId = randomUUID();
+    db.prepare("INSERT INTO vaults VALUES(?,?,'account')").run(vaultId, 'RECOVERY-HASH'.padEnd(64, '0'));
+    db.prepare("INSERT INTO accounts(id,email,vaultId,kdf,authHash,wrappedVaultKey,createdAt,passwordChangedAt) VALUES(?,?,?,'{}','AUTH-HASH$0','WRAPPED',?,?)").run(randomUUID(), email, vaultId, createdAt, createdAt);
+    for (const name of ['Phone', 'Web browser']) db.prepare('INSERT INTO devices(id,vaultId,name,tokenHash,createdAt,lastSeenAt) VALUES(?,?,?,?,?,?)').run(randomUUID(), vaultId, name, 'DEVICE-TOKEN-HASH', createdAt, createdAt);
+  }
+  db.close();
+  const { sync } = (await admin.call('GET', '/api/admin/summary', { cookie: admin.cookieOf(await admin.login()) })).body;
+  assert.deepEqual([sync.above, sync.wouldPause], [1, 1]);
+});

@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCloudServer } from './server.mjs';
 import { setPlusUntil } from './set-plus.mjs';
 import { setDevicePromise } from './set-device-promise.mjs';
+import { mailText } from './mailer.mjs';
 import { CloudClient } from './shared/client.mjs';
 import { encryptEnvelope, generateVaultKey, hashToken, randomToken } from './shared/crypto.mjs';
 
@@ -172,6 +173,25 @@ test('two devices on an account of one device go into the seven days, also outsi
   await cloud.sweep();
   assert.equal((await dan.client.status()).plan.sync.state, 'ending');
   assert.equal(cloud.mails.at(-1).kind, 'sync-pausing');
+});
+
+test('the mails name the number of devices of the account, one or two', () => {
+  const device = (name) => ({ name, app: 'web' }), pauseAt = '2027-02-14T09:00:00.000Z';
+  const mails = (limit) => {
+    const sync = { limit, devices: limit + 1, pauseAt, onHold: [device('Tablet')], syncing: Array.from({ length: limit }, (_, index) => device(`Phone ${index + 1}`)) };
+    const fits = { usedMb: 0, quotaMb: 250, devices: 0, deviceLimit: limit, groups: 0, links: 0, endsAt: pauseAt };
+    return [{ kind: 'sync-pausing', sync }, { kind: 'sync-pause-reminder', sync }, { kind: 'trial-ending', trial: fits }, { kind: 'trial-ended', trial: { ...fits, devices: limit + 1, sync } }].map((mail) => mailText(mail).body);
+  };
+  const one = mails(1), two = mails(2);
+  assert.match(one[0], /^Your JotDrop plan syncs 1 device, and 2 are signed in\./);
+  assert.match(one[0], /Phone 1 \(web app\) keeps syncing\. To pick another device, open JotDrop and go to Devices\./);
+  assert.match(one[1], /Your JotDrop plan syncs 1 device, and 2 are signed in\./);
+  assert.match(one[2], /also fits in Free: 250 MB, 1 device, one shared note, one note link and 30 days of history\./);
+  assert.match(one[3], /- 2 devices are signed in, and Free includes 1\. From 14 February 2027/);
+  assert.ok(one.every((body) => !/\b1 devices/.test(body)));
+  assert.match(two[0], /^Your JotDrop plan syncs 2 devices, and 3 are signed in\./);
+  assert.match(two[0], /To pick other devices, open JotDrop and go to Devices\./);
+  assert.match(two[2], /also fits in Free: 250 MB, 2 devices, one shared note, one note link and 30 days of history\./);
 });
 
 test('the Play reviewers sign in on every device they have, whatever the setting', async (t) => {
