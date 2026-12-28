@@ -1,0 +1,7 @@
+Coming from Google Keep? JotDrop can now bring your notes over.
+
+• Ask Google for your notes at Google Takeout and open the .zip file under Settings, Import from Google Keep. A new install also offers it on the first screen.
+• Colors, pins, labels, checklists, photos, recordings and archived notes come along. You don't need an account.
+• Importing again adds nothing twice, and an import that stopped halfway continues where it was.
+
+Reminders are not in Google's file.
