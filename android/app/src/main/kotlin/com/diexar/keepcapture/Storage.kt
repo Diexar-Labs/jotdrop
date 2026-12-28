@@ -782,7 +782,11 @@ object Storage {
 
     private fun copyInto(context: Context, bytes: File, target: Uri) {
         val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException(context.getString(R.string.keep_import_no_file))
-        output.use { bytes.inputStream().use { input -> input.copyTo(it, 64 * 1024) } }
+        output.use {
+            bytes.inputStream().use { input -> input.copyTo(it, 64 * 1024) }
+            // On disk before the note that shows it: a second import skips that note, so it would not finish this file.
+            (it as? FileOutputStream)?.let { file -> runCatching { file.fd.sync() } }
+        }
     }
 
     /** The length of the file at [uri] when it is [wanted] or the beginning of it; null when it is another file. */

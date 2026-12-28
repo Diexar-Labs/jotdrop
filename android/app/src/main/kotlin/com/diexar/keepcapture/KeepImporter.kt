@@ -72,7 +72,6 @@ object KeepImporter {
                 when {
                     error is CancellationException -> State.Idle
                     error is Refusal -> State.Refused(error.text)
-                    isFull(error) -> State.Refused(R.string.keep_import_full)
                     else -> {
                         Log.w("JotDropKeep", "Could not read the export", error)
                         State.Refused(R.string.keep_import_damaged)
@@ -98,7 +97,7 @@ object KeepImporter {
                 stopped = true
             } catch (error: Exception) {
                 Log.w("JotDropKeep", "The import stopped", error)
-                problem = if (isFull(error)) app.getString(R.string.keep_import_full) else error.message?.trimEnd('.')?.plus(".") ?: app.getString(R.string.keep_import_no_file)
+                problem = if (isFull(app, error)) app.getString(R.string.keep_import_full) else error.message?.trimEnd('.')?.plus(".") ?: app.getString(R.string.keep_import_no_file)
             }
             close(app)
             shown.value = State.Done(counts, ready.export.failed.size, stopped, problem)
@@ -145,16 +144,17 @@ object KeepImporter {
                 }
             }
         } catch (error: IOException) {
-            if (isFull(error)) throw error
             Log.w("JotDropKeep", "Could not copy the export", error)
-            throw Refusal(R.string.keep_import_unreadable)
+            throw Refusal(if (isFull(context, error)) R.string.keep_import_full else R.string.keep_import_unreadable)
         }
         return OpenFile(ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY).also { opened += it })
     }
 
     private fun canSeek(file: ParcelFileDescriptor) = try { Os.lseek(file.fileDescriptor, 0, OsConstants.SEEK_CUR); true } catch (_: ErrnoException) { false }
 
-    private fun isFull(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8).any { (it as? ErrnoException)?.errno == OsConstants.ENOSPC }
+    /** Was the phone full? Android's file provider only says that there is no new file, not why, so the free space counts too. */
+    private fun isFull(context: Context, error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(8).any { (it as? ErrnoException)?.errno == OsConstants.ENOSPC } || context.cacheDir.usableSpace < 16L * 1024 * 1024
 
     private class OpenFile(private val file: ParcelFileDescriptor) : ImportSource {
         override val size = file.statSize
