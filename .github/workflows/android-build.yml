@@ -115,6 +115,10 @@ jobs:
       - name: Prepare Gradle wrapper
         run: chmod +x gradlew
 
+      - name: Check the Google Keep import on Android
+        working-directory: .
+        run: npm run check:keep-import-android
+
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
         working-directory: .

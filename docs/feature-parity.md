@@ -83,7 +83,7 @@ Stand gemeten op `ee57d58` (feature-branch), bijgewerkt met elke afgeronde funct
 
 | Functie | Website | Plugin | Android |
 |---|---|---|---|
-| Google Keep importeren | ja | ja | NEE |
+| Google Keep importeren | ja | ja | ja (eerste scherm en Instellingen, 28 dec) |
 | Evernote importeren | ja | ja | NEE |
 | Apple Notes / Markdown importeren | ja | ja | NEE |
 | Alles exporteren (zip) | ja | n.v.t. (bestanden staan al in de vault) | NEE |

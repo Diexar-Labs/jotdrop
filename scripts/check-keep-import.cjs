@@ -101,6 +101,18 @@ const fixture = [
   assert.ok(!/[\x00-\x1f]/.test(oddName) && !/[\ud800-\udbff](?![\udc00-\udfff])/.test(oddName), JSON.stringify(oddName));
   assert.ok(oddName.startsWith(`${stamp(odd.createdMs)} Tab here 😀`), oddName);
 
+  // Google in another language names the Keep folder differently: the notes themselves tell which folder it is. A broken
+  // file does not hide the folder, other products stay out, and their huge files are not even loaded.
+  const translated = [...fixture.map(([name, ...rest]) => [name.replace("/Keep/", "/Google Notizen/"), ...rest]),
+    ["Takeout/Google Notizen/A broken one.json", "{", false],
+    ["Takeout/Google Fotos/Album/metadata.json", JSON.stringify({ title: "Album" }), true],
+    ["Takeout/Zeitachse/Records.json", keepJson({ textContent: "x".repeat(1_100_000) }), true]];
+  for (const zip64 of [false, true]) {
+    const other = await parseKeepExport(await readZip(makeZip(translated, { zip64 })));
+    assert.deepEqual(other.notes.map((note) => note.source), ["Groceries", "Recipe idea", "Untitled"].map((name) => `Takeout/Google Notizen/${name}.json`));
+    assert.deepEqual([other.trashed, other.failed.length, other.notes[1].attachments], [1, 2, ["Takeout/Google Notizen/1a2b3c.jpg"]]);
+  }
+
   // Loose JSON files picked without a zip work the same way.
   const loose = new Map([["Groceries.json", async () => new TextEncoder().encode(fixture[0][1])]]);
   assert.equal((await parseKeepExport(loose)).notes[0].title, "Groceries");

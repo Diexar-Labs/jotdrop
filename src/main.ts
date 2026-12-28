@@ -572,7 +572,7 @@ export default class JotDropPlugin extends Plugin {
     const files: ImportFiles = new Map();
     for (const file of picked) {
       if (/\.zip$/i.test(file.name)) for (const [path, load] of await readZip(file)) files.set(path, load);
-      else files.set(file.webkitRelativePath || file.name, Object.assign(async () => new Uint8Array(await file.arrayBuffer()), { modified: file.lastModified }));
+      else files.set(file.webkitRelativePath || file.name, Object.assign(async () => new Uint8Array(await file.arrayBuffer()), { modified: file.lastModified, size: file.size }));
     }
     return files;
   }

@@ -460,3 +460,30 @@ tasks.register<JavaExec>("checkCloudAccount") {
         args(requireNotNull(System.getenv("JOTDROP_ACCOUNT_INPUT")), requireNotNull(System.getenv("JOTDROP_ACCOUNT_OUTPUT")))
     }
 }
+
+// Google Keep: the same notes from a Takeout as src/keepImport.ts (scripts/check-keep-import-android.mjs).
+val keepClasses = layout.buildDirectory.dir("keep-check")
+val keepSources = files((aiNames + listOf("InlineTags", "KeepImport", "Metadata")).map { "app/src/main/kotlin/com/diexar/keepcapture/$it.kt" } +
+    listOf("checks/KeepImportCheck.kt", "checks/PaperDrawerR.kt", "checks/PaperDrawerColor.kt"))
+val keepCompile = tasks.register<JavaExec>("keepCompile") {
+    inputs.files(keepSources)
+    outputs.dir(keepClasses)
+    classpath(kotlinCompiler)
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    doFirst {
+        args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
+            "-d", keepClasses.get().asFile.absolutePath)
+        args(keepSources.files.map { it.absolutePath })
+    }
+}
+
+tasks.register<JavaExec>("checkKeepImport") {
+    dependsOn(keepCompile)
+    classpath(keepClasses)
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
+    mainClass.set("com.diexar.keepcapture.KeepImportCheckKt")
+    doFirst {
+        args(requireNotNull(System.getenv("JOTDROP_KEEP_INPUT")), requireNotNull(System.getenv("JOTDROP_KEEP_OUTPUT")))
+    }
+}

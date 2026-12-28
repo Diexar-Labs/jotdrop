@@ -393,16 +393,12 @@ class NotesListActivity : ThemedComponentActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        Storage.persistUriPermission(this, uri)
-        Storage.saveVaultUri(this, uri)
-        Storage.setTutorialPending(this, true)
-        Storage.setCloudChoicePending(this, true)
+        Storage.chooseVault(this, uri)
         reload(rescheduleReminders = true)
     }
 
     private fun startWelcome() {
-        // Opens in Documents, where "New folder" makes the suggested JotDrop folder.
-        pickVaultLauncher.launch(DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents"))
+        pickVaultLauncher.launch(suggestedVaultPlace())
     }
 
     /** "signup", "signin", "google" or "github" opens that sign-in; the choice stays on screen until an account is connected. Null: without cloud. */
@@ -484,6 +480,7 @@ class NotesListActivity : ThemedComponentActivity() {
                         startActivity(Intent(this, MainActivity::class.java))
                     },
                     onWelcome = ::startWelcome,
+                    onKeepImport = { startActivity(Intent(this, KeepImportActivity::class.java)) },
                     onCloudChoice = ::chooseCloud,
                     tutorialPendingFlow = tutorialPending.asStateFlow(),
                     onTutorialDone = {
@@ -1064,6 +1061,7 @@ private fun NotesListScreen(
     onPullRefresh: suspend () -> Unit,
     onOpenSettings: () -> Unit,
     onWelcome: () -> Unit,
+    onKeepImport: () -> Unit,
     onCloudChoice: (provider: String?) -> Unit,
     tutorialPendingFlow: StateFlow<Boolean>,
     onTutorialDone: () -> Unit,
@@ -1782,7 +1780,7 @@ private fun NotesListScreen(
         ) {
             when (val s = state) {
                 NotesUiState.Loading -> LoadingSpinner()
-                NotesUiState.NoVault -> WelcomeState(onChooseFolder = onWelcome)
+                NotesUiState.NoVault -> WelcomeState(onChooseFolder = onWelcome, onKeepImport = onKeepImport)
                 NotesUiState.CloudChoice -> WelcomeCloudChoice(onChoice = onCloudChoice)
                 is NotesUiState.Error -> EmptyState(
                     text = stringResource(R.string.error_with_message, s.message),
@@ -4327,9 +4325,12 @@ private fun EmptyState(text: String, actionLabel: String, onAction: () -> Unit) 
     }
 }
 
-/** First start, step one: only the folder for the notes. The cloud choice follows on its own screen. */
+/** Where the folder picker opens on a first start: Documents, where "New folder" makes the suggested JotDrop folder. */
+internal fun suggestedVaultPlace(): Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+
+/** First start, step one: only the folder for the notes, or the import from Google Keep, which asks for it too. The cloud choice follows on its own screen. */
 @Composable
-private fun WelcomeState(onChooseFolder: () -> Unit) {
+private fun WelcomeState(onChooseFolder: () -> Unit, onKeepImport: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -4341,6 +4342,7 @@ private fun WelcomeState(onChooseFolder: () -> Unit) {
             Text(stringResource(R.string.welcome_folder_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onBackground, textAlign = TextAlign.Center)
             Spacer(Modifier.height(4.dp))
             Button(onClick = onChooseFolder, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.welcome_choose_folder)) }
+            OutlinedButton(onClick = onKeepImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.welcome_keep), textAlign = TextAlign.Center) }
         }
     }
 }
