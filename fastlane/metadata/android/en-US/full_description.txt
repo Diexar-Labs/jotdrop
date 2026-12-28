@@ -1,0 +1,35 @@
+Open the app, tap +, type. That's about all there is to learn. Every note is a plain Markdown file in a folder you pick on your phone. You don't need an account, and there are no ads.
+
+<b>What you can do with it</b>
+
+• Write notes and checklists on a board of colored cards. Pin the important ones, tick items off and drag cards where you want them.
+• Record a voice memo and play it back from the card. If your phone has a speech recognition app, you can also dictate a note.
+• Scan a document or add a photo with your own camera app. JotDrop reads the text in it on the phone itself. This version reads Latin letters only.
+• Draw with your finger: a quick sketch, a route, a floor plan. You can open a drawing again later and keep going.
+• Share a link from any app, a YouTube video or a recipe for example, and it lands as a card with its title and preview image.
+• Set reminders that repeat every day, every week, every month or on a weekday you choose.
+• Put a list on your home screen and tick things off without opening the app. A second widget starts a note, voice memo or photo in one tap.
+• Find things again with search, labels and hashtags. Archive what you're done with.
+• Light and dark theme. Every color has a name next to it, so you can tell them apart even if you're color-blind.
+
+<b>Coming from Google Keep?</b>
+
+Ask Google for your notes at Google Takeout and open the .zip file in JotDrop. Your notes come over with their colors, pins, labels, checklists and photos, and you don't need a JotDrop account for it. Reminders are not in that file.
+
+<b>Your notes are files you own</b>
+
+JotDrop saves ordinary .md files, the format Obsidian, VS Code and plenty of other apps read. Back them up however you like, sync the folder with Syncthing or another tool you already use, or open the same folder in Obsidian on your computer. If you ever stop using JotDrop, your notes stay right where they are.
+
+<b>Optional sync with JotDrop Cloud</b>
+
+Want your notes on your other devices and in the browser? Turn on JotDrop Cloud. Notes and attachments are encrypted on your phone before they leave it. Only your own devices hold the key, so the server can't read them. The server is in the same public repository, and the app lets you fill in the address of another one.
+
+Sign in with Google, GitHub or an email address. The free plan has 250 MB of encrypted storage and 30 days of note history. It limits how many devices sync. JotDrop Plus is a paid plan that syncs all your devices, with more storage, more sharing and the full history. You can delete your account in the app at any time.
+
+<b>Optional AI, off until you set it up</b>
+
+Ask JotDrop answers questions about your notes, adds to a list or tidies up a draft. You choose who does the work: a service such as Claude, OpenAI, Gemini or OpenRouter with your own key, an address of your own that speaks the OpenAI API, or a Gemma model that you download and that runs on the phone.
+
+<b>Also on your computer</b>
+
+There is a web app at app.jotdrop.net, a plugin that puts the same card board inside Obsidian, a plugin for Joplin and a Chrome clipper. The web app can also import from Evernote, Apple Notes or Markdown.

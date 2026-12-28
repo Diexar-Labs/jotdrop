@@ -7,6 +7,10 @@ plugins {
     id("androidx.baselineprofile")
 }
 
+// Only F-Droid asks for this: a smaller APK for one kind of phone, instead of ours that has them all.
+val fdroidAbis = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+val fdroidAbi = providers.gradleProperty("jotdrop.fdroidAbi").orNull
+
 android {
     namespace = "com.diexar.keepcapture"
     compileSdk = 34
@@ -17,6 +21,12 @@ android {
         targetSdk = 36
         versionCode = 160
         versionName = "0.28.106"
+        // F-Droid needs another version code for each of them: ours with 1, 2 or 3 behind it. A phone gets the highest one it can run.
+        if (fdroidAbi != null) {
+            check(fdroidAbi in fdroidAbis) { "Unknown kind of phone: $fdroidAbi" }
+            ndk.abiFilters += fdroidAbi
+            versionCode = versionCode!! * 10 + fdroidAbis.indexOf(fdroidAbi) + 1
+        }
     }
 
     // Stabiele debug-keystore in de repo. AGP's default genereert per CI-runner

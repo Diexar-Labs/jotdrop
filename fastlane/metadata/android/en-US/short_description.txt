@@ -1,0 +1,1 @@
+Google Keep alternative: note cards and lists, saved as Markdown files you own
