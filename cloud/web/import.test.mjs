@@ -32,6 +32,13 @@ test('picked files go to the importer that fits them', async () => {
   // Google in another language: another folder name, the same importer. A vault with settings of its own stays Markdown.
   const translated = await readImport([new File([makeZip([['Takeout/Google Notizen/Groceries.json', keepJson, true], ['Takeout/Google Notizen/photo.jpg', 'JPEGDATA', false]])], 'takeout.zip')]);
   assert.deepEqual([translated.kind, translated.items.length, translated.missing], ['keep', 1, 0]);
+  // An unpacked Takeout, chosen as a folder: the huge file of another product is not loaded there either.
+  const inFolder = (path, content) => Object.defineProperty(new File([content], path.split('/').pop()), 'webkitRelativePath', { value: path });
+  const huge = inFolder('Takeout/Zeitachse/Records.json', 'x'.repeat(1_100_000));
+  let loaded = 0;
+  huge.arrayBuffer = async () => { loaded++; return new ArrayBuffer(0); };
+  const unpacked = await readImport([huge, inFolder('Takeout/Google Notizen/Groceries.json', keepJson), inFolder('Takeout/Google Notizen/photo.jpg', 'JPEGDATA')]);
+  assert.deepEqual([unpacked.kind, unpacked.items.length, unpacked.missing, loaded], ['keep', 1, 0, 0]);
   const vault = await readImport([new File([makeZip([['Vault/.obsidian/app.json', '{"theme":"dark"}', true], ['Vault/Idea.md', '# Idea', true]])], 'vault.zip')]);
   assert.deepEqual([vault.kind, vault.items.length], ['markdown', 1]);
 

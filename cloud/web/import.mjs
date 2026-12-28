@@ -1672,7 +1672,7 @@ async function readImport(picked) {
   const files = /* @__PURE__ */ new Map();
   for (const file of picked) {
     if (/\.zip$/i.test(file.name)) for (const [path, load] of await readZip(file)) files.set(path, load);
-    else files.set(file.webkitRelativePath || file.name, Object.assign(async () => new Uint8Array(await file.arrayBuffer()), { modified: file.lastModified }));
+    else files.set(file.webkitRelativePath || file.name, Object.assign(async () => new Uint8Array(await file.arrayBuffer()), { modified: file.lastModified, size: file.size }));
   }
   const paths = [...files.keys()];
   const missingOf = (notes2) => notes2.reduce((sum, note) => sum + note.missingAttachments, 0);
