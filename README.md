@@ -141,7 +141,9 @@ Moving from Google Keep to JotDrop takes three steps, and your notes keep their 
 
 1. Go to [takeout.google.com](https://takeout.google.com/), deselect everything, select only **Keep** and export.
 2. Download the zip file(s) Google sends you.
-3. Import them: in Obsidian with the command **"Import from Google Keep"** (or Settings → JotDrop → Import from Google Keep), or in the web app with **Import notes**.
+3. Import them: in the Android app with **Import from Google Keep** in Settings (a new install also offers it on the first screen), in Obsidian with the command **"Import from Google Keep"** (or Settings → JotDrop → Import from Google Keep), or in the web app with **Import notes**.
+
+Imported on Android, your Keep notes become Markdown files in a folder you choose on your phone. You don't need an account for it, and you open the .zip file the way Google sends it. The date you made a note comes along. The date of the last edit does not, because Android does not let an app set that date on a file, so your cards show when you imported them.
 
 Imported in Obsidian, your Keep notes become Markdown files in your own vault, and with JotDrop Cloud they reach your phone too. Imported in the web app, they go straight to JotDrop Cloud, so check that they fit: the free plan has 250 MB.
 
