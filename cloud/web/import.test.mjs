@@ -29,6 +29,12 @@ test('picked files go to the importer that fits them', async () => {
   assert.match(markdown, /!\[\[photo 2\.jpg\]\]/);
   assert.match(markdown, /Milk \\#weekend/);
 
+  // Google in another language: another folder name, the same importer. A vault with settings of its own stays Markdown.
+  const translated = await readImport([new File([makeZip([['Takeout/Google Notizen/Groceries.json', keepJson, true], ['Takeout/Google Notizen/photo.jpg', 'JPEGDATA', false]])], 'takeout.zip')]);
+  assert.deepEqual([translated.kind, translated.items.length, translated.missing], ['keep', 1, 0]);
+  const vault = await readImport([new File([makeZip([['Vault/.obsidian/app.json', '{"theme":"dark"}', true], ['Vault/Idea.md', '# Idea', true]])], 'vault.zip')]);
+  assert.deepEqual([vault.kind, vault.items.length], ['markdown', 1]);
+
   const enex = '<?xml version="1.0"?><en-export><note><title>Plan</title><created>20251001T080000Z</created><updated>20251002T080000Z</updated>'
     + '<content><![CDATA[<en-note><div><b>Bold</b> start</div></en-note>]]></content></note></en-export>';
   const evernote = await readImport([new File([enex], 'Work.enex')]);

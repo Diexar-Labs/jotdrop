@@ -1,5 +1,5 @@
 // Source of cloud/web/import.mjs (`npm run build:cloud-import`): the plugin's importers for the browser.
-import { ImportFiles, keepNoteFileName, keepNoteMarkdown, parseKeepExport, readZip } from "../../src/keepImport";
+import { ImportFiles, keepNoteFileName, keepNoteMarkdown, keepNotePaths, parseKeepExport, readZip } from "../../src/keepImport";
 import { markdownNoteFileName, markdownNoteMarkdown, parseMarkdownExport } from "../../src/markdownImport";
 import { evernoteNoteFileName, evernoteNoteMarkdown, parseEnexExport } from "../../src/evernoteImport";
 
@@ -37,7 +37,7 @@ export async function readImport(picked: File[]): Promise<ImportResult> {
       items: notes.map((note) => ({ name: evernoteNoteFileName(note), archived: false, editedMs: note.editedMs, attachments: note.attachments,
         render: (names) => evernoteNoteMarkdown(note, names) })) };
   }
-  if (paths.some((path) => /\.json$/i.test(path) && (!path.includes("/") || /(^|\/)Keep\//.test(path)))) {
+  if ((await keepNotePaths(files)).length) {
     const { notes, trashed, failed, error } = await parseKeepExport(files);
     return { kind: "keep", files, missing: missingOf(notes), skipped: trashed, failed: failed.length, error,
       items: notes.map((note) => ({ name: keepNoteFileName(note), archived: note.archived, editedMs: note.editedMs, attachments: note.attachments,

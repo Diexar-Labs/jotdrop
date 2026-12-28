@@ -43,6 +43,9 @@ const entries = [
   ['Takeout/Keep/Broken.json', '{ not json', false], ['Takeout/Keep/List.json', '[1, 2]', false], ['Takeout/Keep/Bom.json', c(0xFEFF) + json({ title: 'With a mark' }), true],
   ['Takeout/Location History/Records.json', json({ title: 'not a note of Keep' }), false], ['Takeout/Keep/Labels.txt', 'Home', false], ['Takeout/Keep/', '', false],
 ];
+// Google in another language: the folder has another name, and a huge file of another product is not read to find it.
+const translated = entries.map(([name, content, deflate]) => name.endsWith('/Records.json')
+  ? ['Takeout/Zeitachse/Records.json', json({ textContent: 'x'.repeat(1_100_000) }), true] : [name.replace('/Keep/', '/Google Notizen/'), content, deflate]);
 const bytes = async (blob) => Buffer.from(await blob.arrayBuffer());
 const whole = await bytes(makeZip(entries));
 const zips = {
@@ -50,6 +53,7 @@ const zips = {
   'c-windows.zip': await bytes(makeZip(entries.map(([name, ...rest]) => [name.replace(/\//g, '\\'), ...rest]))),
   'd-loose.zip': await bytes(makeZip(entries.map(([name, ...rest]) => [name.split('/').pop() || 'x/', ...rest]))),
   'e-cut-off.zip': whole.subarray(0, whole.length - 400), 'f-no-zip.zip': Buffer.from('not a zip at all, but long enough to look for one'), 'g-empty.zip': Buffer.alloc(0),
+  'h-translated.zip': await bytes(makeZip(translated)), 'i-translated-zip64.zip': await bytes(makeZip(translated, { zip64: true })),
 };
 const expected = {};
 for (const [name, data] of Object.entries(zips)) {
@@ -63,6 +67,7 @@ for (const [name, data] of Object.entries(zips)) {
   } catch { expected[name] = { error: true }; }
 }
 assert.ok(expected['a-plain.zip'].notes.length > 12 && expected['e-cut-off.zip'].error && expected['f-no-zip.zip'].error);
+for (const name of ['h-translated.zip', 'i-translated-zip64.zip']) assert.equal(expected[name].notes.length, expected['a-plain.zip'].notes.length, name);
 
 const temporary = mkdtempSync(path.join(tmpdir(), 'jotdrop-android-keep-'));
 try {

@@ -1,8 +1,8 @@
 import { ColorName, isColorName, neutralizeInlineHashtags, readLabels } from "./metadata";
 import { safeMarkdownLink } from "./ogfetch";
 
-/** Lazy loader for one file, with its modification time (epoch ms) when known. */
-export type ImportLoader = (() => Promise<Uint8Array>) & { modified?: number };
+/** Lazy loader for one file, with its modification time (epoch ms) and its size in bytes when known. */
+export type ImportLoader = (() => Promise<Uint8Array>) & { modified?: number; size?: number };
 
 /** Zip entry path → lazy loader, so a large Takeout is only read where needed. */
 export type ImportFiles = Map<string, ImportLoader>;
@@ -60,7 +60,7 @@ export async function readZip(blob: Blob): Promise<ImportFiles> {
     if (at + 46 > directory.length || dv.getUint32(at, true) !== 0x02014b50) throw damaged();
     const method = dv.getUint16(at + 10, true);
     let compressed = dv.getUint32(at + 20, true);
-    const uncompressed = dv.getUint32(at + 24, true);
+    let size = dv.getUint32(at + 24, true);
     let local = dv.getUint32(at + 42, true);
     const nameLength = dv.getUint16(at + 28, true);
     const extraEnd = at + 46 + nameLength + dv.getUint16(at + 30, true);
@@ -78,7 +78,7 @@ export async function readZip(blob: Blob): Promise<ImportFiles> {
       if (id !== 1) continue;
       // ZIP64 extra field: only the values that overflowed are present, in this order.
       let p = e + 4;
-      if (uncompressed === 0xffffffff) p += 8;
+      if (size === 0xffffffff) { size = Number(dv.getBigUint64(p, true)); p += 8; }
       if (compressed === 0xffffffff) { compressed = Number(dv.getBigUint64(p, true)); p += 8; }
       if (local === 0xffffffff) local = Number(dv.getBigUint64(p, true));
     }
@@ -92,7 +92,7 @@ export async function readZip(blob: Blob): Promise<ImportFiles> {
       if (method === 0) return new Uint8Array(await data.arrayBuffer());
       if (method !== 8) throw new Error(`"${name}" uses an unsupported zip compression.`);
       return new Uint8Array(await new Response(data.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
-    }, { modified }));
+    }, { modified, size }));
   }
   return files;
 }
@@ -132,6 +132,37 @@ function keepColor(value: unknown): ColorName {
   return isColorName(color) ? color : "default";
 }
 
+const readJson = async (load: ImportLoader): Promise<unknown> => JSON.parse(decoder.decode(await load()));
+
+const isKeepJson = (json: unknown): json is Record<string, unknown> => !!json && typeof json === "object"
+  && typeof (json as Record<string, unknown>).isTrashed === "boolean" && (json as Record<string, unknown>).userEditedTimestampUsec !== undefined;
+
+/**
+ * The JSON files to read as notes: loose files, or the Keep folder of a Takeout. Google can name that folder in the
+ * account's language; without a folder called Keep it is every folder where one of the first files is a Keep note.
+ * The huge JSON of other products is never loaded.
+ */
+export async function keepNotePaths(files: ImportFiles): Promise<string[]> {
+  const paths = [...files.keys()].filter((path) => /\.json$/i.test(path)).sort();
+  const named = paths.filter((path) => !path.includes("/") || /(^|\/)Keep\//.test(path));
+  if (named.length) return named;
+  const folders = new Map<string, string[]>();
+  for (const path of paths) {
+    const folder = path.slice(0, path.lastIndexOf("/"));
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder)!.push(path);
+  }
+  const found: string[] = [];
+  for (const inside of folders.values()) {
+    for (const path of inside.filter((path) => (files.get(path)!.size ?? 0) <= 1_000_000).slice(0, 5)) {
+      if (!isKeepJson(await readJson(files.get(path)!).catch(() => null))) continue;
+      found.push(...inside);
+      break;
+    }
+  }
+  return found;
+}
+
 /**
  * Converts every Keep note in an export. Trashed notes are skipped and counted;
  * unreadable files are reported, with the first error message.
@@ -142,18 +173,16 @@ export async function parseKeepExport(files: ImportFiles): Promise<{ notes: Keep
   let trashed = 0;
   let error: string | undefined;
   const index = attachmentIndex(files);
-  // Loose files, or the Keep folder of a Takeout: never load huge JSON from other products.
-  const sources = [...files.keys()].filter((path) => /\.json$/i.test(path) && (!path.includes("/") || /(^|\/)Keep\//.test(path)));
-  for (const source of sources.sort()) {
-    let json: Record<string, unknown>;
+  for (const source of await keepNotePaths(files)) {
+    let json: unknown;
     try {
-      json = JSON.parse(decoder.decode(await files.get(source)!())) as Record<string, unknown>;
+      json = await readJson(files.get(source)!);
     } catch (err) {
       failed.push(source);
       error ??= err instanceof Error ? err.message : String(err);
       continue;
     }
-    if (!json || typeof json !== "object" || typeof json.isTrashed !== "boolean" || json.userEditedTimestampUsec === undefined) continue;
+    if (!isKeepJson(json)) continue;
     if (json.isTrashed) { trashed += 1; continue; }
     const created = usecToMs(json.createdTimestampUsec), edited = usecToMs(json.userEditedTimestampUsec);
     const createdMs = created ?? edited, editedMs = edited ?? created;

@@ -18,8 +18,8 @@ interface ImportSource {
     fun read(at: Long, length: Int): ByteArray
 }
 
-/** One file of an export; [open] reads it. */
-class ImportFile(val open: () -> InputStream)
+/** One file of an export, [size] bytes; [open] reads it. */
+class ImportFile(val size: Long, val open: () -> InputStream)
 
 /**
  * A Google Keep export (Google Takeout) as JotDrop notes: the same notes, file names and Markdown as the plugin and the
@@ -77,7 +77,7 @@ object KeepImport {
             if (at + 46 > directory.capacity() || directory.getInt(at) != 0x02014b50) throw DamagedZip()
             val method = directory.short(at + 10)
             var packed = directory.int(at + 20)
-            val plain = directory.int(at + 24)
+            var plain = directory.int(at + 24)
             var local = directory.int(at + 42)
             val nameEnd = at + 46 + directory.short(at + 28)
             val extraEnd = nameEnd + directory.short(at + 30)
@@ -89,14 +89,14 @@ object KeepImport {
                 if (directory.short(extra) == 1) {
                     // ZIP64: only the values that did not fit are here, in this order.
                     var p = extra + 4
-                    if (plain == 0xffffffffL) p += 8
+                    if (plain == 0xffffffffL) { plain = directory.getLong(p); p += 8 }
                     if (packed == 0xffffffffL) { packed = directory.getLong(p); p += 8 }
                     if (local == 0xffffffffL) local = directory.getLong(p)
                 }
                 extra += 4 + directory.short(extra + 2)
             }
             at = extraEnd + directory.short(at + 32)
-            if (!name.endsWith("/")) files[name] = ImportFile { openEntry(zip, name, method, local, packed) }
+            if (!name.endsWith("/")) files[name] = ImportFile(plain) { openEntry(zip, name, method, local, packed) }
         }
         return files
     }
@@ -145,8 +145,25 @@ object KeepImport {
     private fun basename(path: String) = path.substringAfterLast('/')
     private fun stem(name: String) = name.replace(Regex("\\.[^.]*$"), "").lowercase()
 
-    /** Loose files, or the Keep folder of a Takeout: huge JSON of other Google products is never read. */
-    private fun isNote(path: String) = path.endsWith(".json", ignoreCase = true) && ('/' !in path || path.startsWith("Keep/") || "/Keep/" in path)
+    /** A Keep note, also one in the trash; not one of Google's other files. */
+    private fun isKeepJson(json: Any?) = json is Map<*, *> && json["isTrashed"] is Boolean && "userEditedTimestampUsec" in json
+
+    /**
+     * The JSON files to read as notes: loose files, or the Keep folder of a Takeout. Google can name that folder in the
+     * account's language; without a folder called Keep it is every folder where one of the first files is a Keep note.
+     * The huge JSON of other products is never read. [looking] runs for every folder.
+     */
+    private fun notePaths(files: Map<String, ImportFile>, looking: () -> Unit): List<String> {
+        val paths = files.keys.filter { it.endsWith(".json", ignoreCase = true) }.sorted()
+        val named = paths.filter { '/' !in it || it.startsWith("Keep/") || "/Keep/" in it }
+        if (named.isNotEmpty()) return named
+        return paths.groupBy { it.substringBeforeLast('/') }.values.filter { inside ->
+            looking()
+            inside.filter { files.getValue(it).size <= 1_000_000 }.take(5).any { path ->
+                try { isKeepJson(AiJson.parse(readText(files.getValue(path)))) } catch (_: IOException) { false } catch (_: AiJson.ParseError) { false }
+            }
+        }.flatten()
+    }
 
     /** Every note of the export. Notes in Keep's trash are left out and counted; files that cannot be read are named. */
     fun parse(files: Map<String, ImportFile>, progress: (Int, Int) -> Unit = { _, _ -> }): Export {
@@ -165,7 +182,7 @@ object KeepImport {
         val notes = mutableListOf<Note>()
         val failed = mutableListOf<String>()
         var trashed = 0
-        val sources = files.keys.filter(::isNote).sorted()
+        val sources = notePaths(files) { progress(0, 0) }
         for ((index, source) in sources.withIndex()) {
             progress(index, sources.size)
             val json = try {
@@ -177,7 +194,7 @@ object KeepImport {
                 failed += source
                 continue
             }
-            if (json !is Map<*, *> || json["isTrashed"] !is Boolean || "userEditedTimestampUsec" !in json) continue
+            if (json !is Map<*, *> || !isKeepJson(json)) continue
             if (json["isTrashed"] == true) { trashed++; continue }
             val created = usecToMs(json["createdTimestampUsec"]) ?: usecToMs(json["userEditedTimestampUsec"])
             if (created == null) { failed += source; continue }

@@ -600,11 +600,24 @@ var EN = {
   settings_move_checked_desc: "When you tick a task, it moves below the open tasks in its list. Unticking moves it back up. This changes the order of the lines in the note.",
   settings_download_images: "Save article images",
   settings_download_images_desc: "Download the article thumbnail and save it in your vault when capturing a URL. Turn off to save only the title and link.",
-  // Companion apps (the JotDrop trio)
-  section_companions: "JotDrop is a trio",
-  companions_blurb: "This plugin is one third of JotDrop. For the full Google Keep experience, also install the free Android app (share-sheet capture, OCR, voice memos) and the Chrome web clipper. All three meet in your vault.",
-  companions_android: "Android app on Google Play",
-  companions_clipper: "Chrome web clipper",
+  // Where else JotDrop runs. In each "how" the text of the link stands between square brackets.
+  other_devices: "JotDrop on your other devices",
+  other_devices_next: "Next: JotDrop on your other devices",
+  other_devices_intro: "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. How many of them sync depends on your plan, and JotDrop Plus syncs them all.",
+  other_devices_computer: "On any computer",
+  other_devices_computer_how: "Open [app.jotdrop.net] in your browser and log in. There is nothing to install.",
+  other_devices_android: "On your Android phone or tablet",
+  other_devices_android_how: "Install [JotDrop from Google Play] and sign in, or open this vault there if it is on that device.",
+  other_devices_joplin: "In Joplin",
+  other_devices_joplin_how: "Install the [JotDrop plugin for Joplin] on your computer and connect it with a pairing code, from Devices in JotDrop's settings. Your JotDrop notes come into Joplin. Notes you make in Joplin stay there.",
+  other_devices_chrome: "In Chrome",
+  other_devices_chrome_how: "The [JotDrop Web Clipper] saves web pages to your notes. Connect it with a pairing code, or with the token under Web clipper in JotDrop's settings.",
+  other_devices_again: "You can find this list again at the top of JotDrop's settings.",
+  other_devices_done: "Got it",
+  phone_card_title: "Get JotDrop on your Android phone.",
+  phone_card_text: "Share a link from any app, speak a note or take a photo of a text. It comes to this board through JotDrop Cloud, or through the sync you already use for this vault. The app is free. How many devices JotDrop Cloud syncs depends on your plan.",
+  phone_card_get: "Get it on Google Play",
+  phone_card_close: "Don't show again",
   // Clip server (Chrome extension)
   settings_clip_server_section: "Web clipper (Chrome extension)",
   settings_clip_server_desc: "Run a tiny localhost server (127.0.0.1 only) so the JotDrop Chrome extension can save pages here. The extension needs the token below; paste it into the extension's options page.",
@@ -742,7 +755,7 @@ async function readZip(blob) {
     if (at + 46 > directory.length || dv.getUint32(at, true) !== 33639248) throw damaged();
     const method = dv.getUint16(at + 10, true);
     let compressed = dv.getUint32(at + 20, true);
-    const uncompressed = dv.getUint32(at + 24, true);
+    let size2 = dv.getUint32(at + 24, true);
     let local = dv.getUint32(at + 42, true);
     const nameLength = dv.getUint16(at + 28, true);
     const extraEnd = at + 46 + nameLength + dv.getUint16(at + 30, true);
@@ -754,7 +767,10 @@ async function readZip(blob) {
       if (id === 21589 && dv.getUint16(e + 2, true) >= 5 && dv.getUint8(e + 4) & 1) modified = dv.getUint32(e + 5, true) * 1e3;
       if (id !== 1) continue;
       let p = e + 4;
-      if (uncompressed === 4294967295) p += 8;
+      if (size2 === 4294967295) {
+        size2 = Number(dv.getBigUint64(p, true));
+        p += 8;
+      }
       if (compressed === 4294967295) {
         compressed = Number(dv.getBigUint64(p, true));
         p += 8;
@@ -771,7 +787,7 @@ async function readZip(blob) {
       if (method === 0) return new Uint8Array(await data.arrayBuffer());
       if (method !== 8) throw new Error(`"${name}" uses an unsupported zip compression.`);
       return new Uint8Array(await new Response(data.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
-    }, { modified }));
+    }, { modified, size: size2 }));
   }
   return files;
 }
@@ -801,23 +817,44 @@ function keepColor(value) {
   if (color === "cerulean") return "blue";
   return isColorName(color) ? color : "default";
 }
+var readJson = async (load) => JSON.parse(decoder.decode(await load()));
+var isKeepJson = (json) => !!json && typeof json === "object" && typeof json.isTrashed === "boolean" && json.userEditedTimestampUsec !== void 0;
+async function keepNotePaths(files) {
+  const paths = [...files.keys()].filter((path) => /\.json$/i.test(path)).sort();
+  const named = paths.filter((path) => !path.includes("/") || /(^|\/)Keep\//.test(path));
+  if (named.length) return named;
+  const folders = /* @__PURE__ */ new Map();
+  for (const path of paths) {
+    const folder = path.slice(0, path.lastIndexOf("/"));
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push(path);
+  }
+  const found = [];
+  for (const inside of folders.values()) {
+    for (const path of inside.filter((path2) => (files.get(path2).size ?? 0) <= 1e6).slice(0, 5)) {
+      if (!isKeepJson(await readJson(files.get(path)).catch(() => null))) continue;
+      found.push(...inside);
+      break;
+    }
+  }
+  return found;
+}
 async function parseKeepExport(files) {
   const notes = [];
   const failed = [];
   let trashed = 0;
   let error;
   const index = attachmentIndex(files);
-  const sources = [...files.keys()].filter((path) => /\.json$/i.test(path) && (!path.includes("/") || /(^|\/)Keep\//.test(path)));
-  for (const source of sources.sort()) {
+  for (const source of await keepNotePaths(files)) {
     let json;
     try {
-      json = JSON.parse(decoder.decode(await files.get(source)()));
+      json = await readJson(files.get(source));
     } catch (err) {
       failed.push(source);
       error ??= err instanceof Error ? err.message : String(err);
       continue;
     }
-    if (!json || typeof json !== "object" || typeof json.isTrashed !== "boolean" || json.userEditedTimestampUsec === void 0) continue;
+    if (!isKeepJson(json)) continue;
     if (json.isTrashed) {
       trashed += 1;
       continue;
@@ -1657,7 +1694,7 @@ async function readImport(picked) {
       }))
     };
   }
-  if (paths.some((path) => /\.json$/i.test(path) && (!path.includes("/") || /(^|\/)Keep\//.test(path)))) {
+  if ((await keepNotePaths(files)).length) {
     const { notes: notes2, trashed, failed: failed2, error: error2 } = await parseKeepExport(files);
     return {
       kind: "keep",
