@@ -12,6 +12,10 @@ Open the app, tap +, type. That's about all there is to learn. Every note is a p
 • Find things again with search, labels and hashtags. Archive what you're done with.
 • Light and dark theme. Every color has a name next to it, so you can tell them apart even if you're color-blind.
 
+<b>Coming from Google Keep?</b>
+
+Ask Google for your notes at Google Takeout and open the .zip file in JotDrop. Your notes come over with their colors, pins, labels, checklists and photos, and you don't need a JotDrop account for it. Reminders are not in that file.
+
 <b>Your notes are files you own</b>
 
 JotDrop saves ordinary .md files, the format Obsidian, VS Code and plenty of other apps read. Back them up however you like, sync the folder with Syncthing or another tool you already use, or open the same folder in Obsidian on your computer. If you ever stop using JotDrop, your notes stay right where they are.
@@ -28,4 +32,4 @@ Ask JotDrop answers questions about your notes, adds to a list or tidies up a dr
 
 <b>Also on your computer</b>
 
-There is a web app at app.jotdrop.net, a plugin that puts the same card board inside Obsidian, a plugin for Joplin and a Chrome clipper. In the web app you can import your notes from Google Keep (Takeout), Evernote, Apple Notes or Markdown.
+There is a web app at app.jotdrop.net, a plugin that puts the same card board inside Obsidian, a plugin for Joplin and a Chrome clipper. The web app can also import from Evernote, Apple Notes or Markdown.
