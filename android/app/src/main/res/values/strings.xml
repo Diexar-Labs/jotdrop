@@ -101,11 +101,11 @@
     <string name="keep_import_title">Import from Google Keep</string>
     <string name="keep_import_intro">Bring your notes over, with their colors, pins, labels, checklists and photos. It works without an account: JotDrop reads a file you get from Google. Reminders are not in that file.</string>
     <string name="keep_import_step_get">1. Ask Google for your notes</string>
-    <string name="keep_import_get">At Google Takeout, tap "Deselect all", tick only Keep and make a .zip file. Google sends you an email when it is ready. That can take minutes, and sometimes days. Then download the file on this phone.</string>
+    <string name="keep_import_get">At Google Takeout, tap \"Deselect all\", tick only Keep and make a .zip file. Google sends you an email when it is ready. That can take minutes, and sometimes days. Then download the file on this phone.</string>
     <string name="keep_import_open_takeout">Open Google Takeout</string>
     <string name="keep_import_step_folder">2. Choose a folder for your notes</string>
     <string name="keep_import_folder">JotDrop keeps your notes as plain files in a folder on this phone.</string>
-    <string name="keep_import_step_file">%1$d. Choose the file from Google</string>
+    <string name="keep_import_step_file">2. Choose the file from Google</string>
     <string name="keep_import_file">Did Google send more than one file? Choose them all at the same time.</string>
     <string name="keep_import_choose">Choose the file</string>
     <string name="keep_import_later">Still waiting for Google? You can come back later: Settings, Import from Google Keep.</string>

@@ -99,11 +99,11 @@
     <string name="keep_import_title">Importeren uit Google Keep</string>
     <string name="keep_import_intro">Neem je notities mee, met kleuren, vastgezette notities, labels, vinklijsten en foto\'s. Je hebt geen account nodig: JotDrop leest een bestand dat je van Google krijgt. Herinneringen staan niet in dat bestand.</string>
     <string name="keep_import_step_get">1. Vraag je notities op bij Google</string>
-    <string name="keep_import_get">Tik bij Google Takeout op "Alles deselecteren", vink alleen Keep aan en maak een .zip-bestand. Google mailt je als het klaar is. Dat duurt minuten, en soms dagen. Download het bestand daarna op deze telefoon.</string>
+    <string name="keep_import_get">Tik bij Google Takeout op \"Alles deselecteren\", vink alleen Keep aan en maak een .zip-bestand. Google mailt je als het klaar is. Dat duurt minuten, en soms dagen. Download het bestand daarna op deze telefoon.</string>
     <string name="keep_import_open_takeout">Open Google Takeout</string>
     <string name="keep_import_step_folder">2. Kies een map voor je notities</string>
     <string name="keep_import_folder">JotDrop bewaart je notities als gewone bestanden in een map op deze telefoon.</string>
-    <string name="keep_import_step_file">%1$d. Kies het bestand van Google</string>
+    <string name="keep_import_step_file">2. Kies het bestand van Google</string>
     <string name="keep_import_file">Stuurde Google meer dan één bestand? Kies ze dan allemaal tegelijk.</string>
     <string name="keep_import_choose">Kies het bestand</string>
     <string name="keep_import_later">Wacht je nog op Google? Kom later terug: Instellingen, Importeren uit Google Keep.</string>

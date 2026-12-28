@@ -133,7 +133,7 @@ private fun Steps(problem: String?, hasVault: Boolean, onChooseFolder: () -> Uni
         Text(stringResource(R.string.welcome_folder_hint), style = MaterialTheme.typography.bodySmall)
         Main(R.string.welcome_choose_folder, onChooseFolder)
     } else {
-        Heading(stringResource(R.string.keep_import_step_file, 2))
+        Heading(stringResource(R.string.keep_import_step_file))
         Text(stringResource(R.string.keep_import_file))
         Main(R.string.keep_import_choose, onChooseFile)
     }
