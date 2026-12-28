@@ -17,7 +17,7 @@ import { openOnComputer } from "./openOnComputer";
 import { ExcalidrawPreviews } from "./excalidraw";
 import { AiKeyCloud, AiSettingsStore } from "./ai";
 import { ConfirmModal } from "./confirmModal";
-import { ImportFiles, keepNoteFileName, keepNoteMarkdown, parseKeepExport, readZip } from "./keepImport";
+import { ImportFiles, importFileNames, keepNoteFileName, keepNoteMarkdown, parseKeepExport, readZip } from "./keepImport";
 import { markdownNoteFileName, markdownNoteMarkdown, parseMarkdownExport } from "./markdownImport";
 import { evernoteNoteFileName, evernoteNoteMarkdown, parseEnexExport } from "./evernoteImport";
 
@@ -689,18 +689,14 @@ export default class JotDropPlugin extends Plugin {
     const brokenAttachments = new Set<string>();
     const exists = async (name: string) =>
       (await Promise.all(folders.map((folder) => adapter.exists(normalizePath(`${folder}/${name}`))))).some(Boolean);
-    const written = new Set<string>();
+    const names = importFileNames(items.map((item) => item.name));
     const progress = new Notice(t("import_progress", "0", String(items.length)), 0);
     let imported = 0, existing = 0, failed = unreadable;
     for (const [index, item] of items.entries()) {
       try {
         const times = { ctime: item.createdMs, mtime: item.editedMs };
-        let name = item.name;
-        if (written.has(name)) {
-          // Two notes with the same stamp and title in one export: the next gets a number.
-          const stem = name.replace(/\.md$/, "");
-          for (let n = 2; written.has(name) || (await exists(name)); n++) name = `${stem} ${n}.md`;
-        } else if (await exists(name)) {
+        const name = names[index];
+        if (await exists(name)) {
           existing += 1;
           continue;
         }
@@ -721,7 +717,6 @@ export default class JotDropPlugin extends Plugin {
         const folder = folders[item.archived ? 1 : 0];
         await ensureFolder(folder);
         await this.app.vault.create(normalizePath(`${folder}/${name}`), item.render(attachmentNames), times);
-        written.add(item.name).add(name);
         imported += 1;
       } catch (err) {
         console.error("JotDrop: could not import", item.source, err);
