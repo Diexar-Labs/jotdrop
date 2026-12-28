@@ -32,7 +32,7 @@ const fixture = [
 ];
 
 (async () => {
-  const { readZip, parseKeepExport, keepNoteFileName, keepNoteMarkdown } = await loadSource("src/keepImport.ts");
+  const { readZip, parseKeepExport, keepNoteFileName, importFileNames, keepNoteMarkdown } = await loadSource("src/keepImport.ts");
 
   for (const zip64 of [false, true]) {
     const files = await readZip(makeZip(fixture, { zip64 }));
@@ -100,6 +100,11 @@ const fixture = [
   const oddName = keepNoteFileName(odd);
   assert.ok(!/[\x00-\x1f]/.test(oddName) && !/[\ud800-\udbff](?![\udc00-\udfff])/.test(oddName), JSON.stringify(oddName));
   assert.ok(oddName.startsWith(`${stamp(odd.createdMs)} Tab here 😀`), oddName);
+
+  // Every note gets a file of its own, also on a disk that sees no difference between capitals and small letters, and the
+  // same one on a second import. Android gives the same names (Twin 1 to 3 in check-keep-import-android.mjs).
+  assert.deepEqual(importFileNames(["Twin.md", "twin.md", "Twin 2.md"]), ["Twin.md", "twin 2.md", "Twin 2 2.md"]);
+  assert.deepEqual(importFileNames(["A.md", "A.md", "B.md", "A.md", "ÉTÉ.md", "été.md"]), ["A.md", "A 2.md", "B.md", "A 3.md", "ÉTÉ.md", "été 2.md"]);
 
   // Google in another language names the Keep folder differently: the notes themselves tell which folder it is. A broken
   // file does not hide the folder, other products stay out, and their huge files are not even loaded.

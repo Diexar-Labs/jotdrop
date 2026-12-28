@@ -236,6 +236,22 @@ export function importFileName(createdMs: number, words: string): string {
   return `${stamp} ${name || "Note"}.md`;
 }
 
+/**
+ * The file name of every imported note, before anything is written: a second import must find each note under the name the
+ * first one gave it. Notes with the same time and title get a number, as on Android; most disks see no difference between
+ * capitals and small letters, so neither does this.
+ */
+export function importFileNames(names: string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((name) => {
+    const stem = name.replace(/\.md$/, "");
+    let free = name;
+    for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${stem} ${n}.md`;
+    taken.add(free.toLowerCase());
+    return free;
+  });
+}
+
 /** JotDrop Markdown for a Keep note; `attachmentName` maps an export path to its final vault file name. */
 export function keepNoteMarkdown(note: KeepNote, attachmentName: (source: string) => string): string {
   const frontmatter = [
