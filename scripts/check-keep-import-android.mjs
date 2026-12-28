@@ -33,6 +33,8 @@ const notes = {
   'Arabic': { title: 'قائمة التسوق', textContent: 'حليب #وسم', labels: [{ name: 'بيت "x" \\ y' }] },
   'Numbers': { title: 'Number stamp', createdTimestampUsec: 1700000000123456, userEditedTimestampUsec: 1700000000999999 },
   'NoTime': { title: 'No time', createdTimestampUsec: 'x', userEditedTimestampUsec: null }, 'Color': { title: 'Odd color', color: 'NEW' },
+  // The same second and title, for the phone's storage also when only capitals differ, and a name over 255 bytes.
+  'Twin 1': { title: 'Twin' }, 'Twin 2': { title: 'twin' }, 'Twin 3': { title: 'Twin 2' }, 'Long': { title: '😀'.repeat(80) },
   'Next colors': { title: 'Teal', color: 'TEAL', textContent: 'x'.repeat(5000) },
 };
 const entries = [
@@ -70,7 +72,23 @@ try {
     cwd: path.join(root, 'android'), stdio: 'inherit', env: { ...process.env, JOTDROP_KEEP_INPUT: temporary, JOTDROP_KEEP_OUTPUT: output },
   });
   const actual = JSON.parse(readFileSync(output, 'utf8'));
-  for (const name of Object.keys(zips)) assert.deepEqual(actual[name], expected[name], `${name} differs on Android`);
+  for (const name of Object.keys(zips)) {
+    const { written, ...read } = actual[name];
+    assert.deepEqual(read, expected[name], `${name} differs on Android`);
+    // The names the notes get on the phone: Keep's own, unless another note has it or the storage would shorten it.
+    if (read.error) continue;
+    const own = read.notes.map((note) => note.name), low = written.map((file) => file.toLowerCase());
+    assert.equal(new Set(low).size, own.length, `${name}: two notes would get the same file`);
+    assert.ok(written.every((file) => Buffer.byteLength(file) <= 255 && file.endsWith('.md')), `${name}: a file name is too long`);
+    own.forEach((file, index) => {
+      const alone = own.filter((other) => other.toLowerCase() === file.toLowerCase()).length === 1;
+      if (alone && Buffer.byteLength(file) <= 255 && !/ \d+\.md$/.test(file)) assert.equal(written[index], file);
+    });
+    for (const [title, end] of [['Twin 1', 'Twin.md'], ['Twin 2', 'twin 2.md'], ['Twin 3', 'Twin 2 2.md']]) {
+      const index = read.notes.findIndex((note) => note.source.endsWith(`${title}.json`));
+      assert.ok(written[index].endsWith(` ${end}`), `${name}: ${title} became ${written[index]}`);
+    }
+  }
   console.log(`Android brings the same notes over from Keep: ${Object.keys(zips).length} zips, ${expected['a-plain.zip'].notes.length} notes`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

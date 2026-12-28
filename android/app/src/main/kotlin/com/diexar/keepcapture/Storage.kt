@@ -98,6 +98,16 @@ object Storage {
             .apply()
     }
 
+    /** The folder for the notes, chosen on a first start: the tour and the cloud choice follow. With a folder already there only the folder changes. */
+    fun chooseVault(context: Context, uri: Uri) {
+        val first = getVaultUri(context) == null
+        persistUriPermission(context, uri)
+        saveVaultUri(context, uri)
+        if (!first) return
+        setTutorialPending(context, true)
+        setCloudChoicePending(context, true)
+    }
+
     /** Set only on the welcome screen, so someone updating the app never gets the first-run tour. */
     fun isTutorialPending(context: Context): Boolean =
         PreferenceManager.getDefaultSharedPreferences(context).getBoolean(KEY_TUTORIAL_PENDING, false)
@@ -643,6 +653,151 @@ object Storage {
             if (!noteJournal(context).baseFile.exists()) newFile.delete()
             Result.failure(e)
         }
+        }
+    }
+
+    /** What an import from Google Keep did so far; it also counts when it was stopped halfway. */
+    class KeepImportCounts {
+        var imported = 0
+        var existing = 0
+        /** Attachments that could not be read from the export, and those over the plan's maximum per file. */
+        var broken = 0
+        var tooLarge = 0
+    }
+
+    /** The export could not be read there; unlike a failed write, that is about this one file only. */
+    private class ExportReadException(cause: Exception) : IOException(cause.message, cause)
+
+    /**
+     * Writes the notes of a Google Keep export ([KeepImport]) as new files. A note whose name is in Notes or Archive counts as
+     * imported before; nothing is overwritten. What an import that was cut off left half done (an empty note, the beginning of
+     * an attachment) is finished by the next one. A failed write (phone full, folder gone) ends the import with that error.
+     */
+    suspend fun importKeep(context: Context, notes: List<KeepImport.Note>, files: Map<String, ImportFile>, counts: KeepImportCounts, progress: (Int) -> Unit) {
+        val limit = CloudSyncManager.attachLimit(context)
+        val names = KeepImport.fileNames(notes)
+        // Every folder is listed once, strictly: a folder that cannot be read must not look like an empty one.
+        val known = HashMap<String, ChildDoc>()
+        val attachments = HashMap<String, ChildDoc>()
+        fun key(name: String) = name.lowercase(Locale.ROOT)
+        val folder = noteWriteMutex.withLock {
+            synchronized(cloudFileLock) {
+                if (!recoverNoteJournals(context)) throw IOException(context.getString(R.string.error_interrupted_save))
+                val vault = getVaultUri(context) ?: throw IOException(context.getString(R.string.error_no_vault))
+                val folder = openOrCreateNotesFolder(context).getOrThrow()
+                val dirs = HashMap<String, Uri>()
+                for (child in queryChildren(context, vault, folder.uri, strict = true, dirs = dirs)) known[key(child.name)] = child
+                dirs["Archive"]?.let { archive -> for (child in queryChildren(context, vault, archive, strict = true)) if ((known[key(child.name)]?.size ?: 0L) == 0L) known[key(child.name)] = child }
+                // Both attachment folders: the cloud holds one file under a name, so the two may never differ.
+                dirs[".attachments"]?.let { legacy -> for (child in queryChildren(context, vault, legacy, strict = true)) attachments[key(child.name)] = child }
+                val assets = resolveAssetsFolder(context)
+                if (assets != legacyAssetsPath(context)) DocumentFile.fromTreeUri(context, vault)?.let { traverseSubfolder(context, it, assets) }?.let { own ->
+                    for (child in queryChildren(context, vault, own.uri, strict = true)) attachments[key(child.name)] = child
+                }
+                folder
+            }
+        }
+        val archive by lazy { findOrCreateSubfolder(context, folder, "Archive") ?: throw IOException(context.getString(R.string.error_subfolder_create, "Archive")) }
+        val assets by lazy { getOrCreateAttachmentsFolder(context).getOrThrow() }
+        val embeds = HashMap<String, String>()
+        val left = HashSet<String>()
+        val spool = File(context.cacheDir, "keep-import-attachment")
+        try {
+            for ((index, note) in notes.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                progress(index)
+                val there = known[key(names[index])]
+                if (there != null && there.size != 0L) { counts.existing++; continue }
+                noteWriteMutex.withLock {
+                    synchronized(cloudFileLock) {
+                        for (source in note.attachments) {
+                            if (source in embeds || source in left) continue
+                            try {
+                                spoolExport(files.getValue(source), spool)
+                            } catch (_: ExportReadException) {
+                                left += source
+                                counts.broken++
+                                continue
+                            }
+                            if (limit != null && spool.length() > limit) { left += source; counts.tooLarge++; continue }
+                            embeds[source] = importAttachment(context, source, spool, attachments, ::key) { assets }
+                        }
+                        val bytes = KeepImport.markdown(note, embeds).toByteArray(Charsets.UTF_8)
+                        if (!recoverNoteJournals(context)) throw IOException(context.getString(R.string.error_interrupted_save))
+                        val target = there?.uri ?: ((if (note.archived) archive else folder).createFile("text/markdown", names[index]) ?: throw IOException(context.getString(R.string.keep_import_no_file))).uri
+                        try {
+                            if (!writeNoteBytes(context, target, bytes)) throw IOException(context.getString(R.string.keep_import_no_file))
+                        } catch (e: Exception) {
+                            // With the journal still there, the recovery finishes this note later (as in createNote).
+                            if (there == null && !noteJournal(context).baseFile.exists()) runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
+                            throw e
+                        }
+                        counts.imported++
+                    }
+                }
+            }
+        } finally {
+            spool.delete()
+            if (counts.imported > 0) {
+                CloudSyncManager.request(context)
+                CloudSyncManager.notifyNotesChanged()
+            }
+        }
+    }
+
+    /** Unpacks one file of the export to [target], so its size is known and a bad export is told apart from a full phone. */
+    private fun spoolExport(file: ImportFile, target: File) {
+        val input = try { file.open() } catch (e: IOException) { throw ExportReadException(e) }
+        input.use {
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = try { input.read(buffer) } catch (e: IOException) { throw ExportReadException(e) }
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+    }
+
+    /** Puts [bytes] in the attachments folder, or finds it there already; the result is the name for the `![[embed]]`. */
+    private fun importAttachment(context: Context, source: String, bytes: File, there: MutableMap<String, ChildDoc>, key: (String) -> String, folder: () -> DocumentFile): String {
+        for (number in 1..Int.MAX_VALUE) {
+            val name = KeepImport.attachmentName(source, number)
+            val current = there[key(name)]
+            if (current == null) {
+                // octet-stream: the provider keeps the name as it is instead of adding an extension of its own.
+                val target = folder().createFile("application/octet-stream", name) ?: throw IOException(context.getString(R.string.keep_import_no_file))
+                try { copyInto(context, bytes, target.uri) } catch (e: Exception) { target.delete(); throw e }
+                val real = target.name ?: name
+                there[key(real)] = ChildDoc(target.uri, real, 0L, bytes.length())
+                return real
+            }
+            val same = sameBeginning(context, current.uri, bytes) ?: continue
+            if (same < bytes.length()) copyInto(context, bytes, current.uri)
+            return current.name
+        }
+        error("unreachable")
+    }
+
+    private fun copyInto(context: Context, bytes: File, target: Uri) {
+        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException(context.getString(R.string.keep_import_no_file))
+        output.use { bytes.inputStream().use { input -> input.copyTo(it, 64 * 1024) } }
+    }
+
+    /** The length of the file at [uri] when it is [wanted] or the beginning of it; null when it is another file. */
+    private fun sameBeginning(context: Context, uri: Uri, wanted: File): Long? {
+        val opened = try { context.contentResolver.openInputStream(uri) } catch (_: IOException) { null } ?: return null
+        opened.buffered(64 * 1024).use { mine ->
+            wanted.inputStream().buffered(64 * 1024).use { theirs ->
+                var length = 0L
+                while (true) {
+                    val byte = mine.read()
+                    if (byte < 0) return length
+                    if (byte != theirs.read()) return null
+                    length++
+                }
+            }
         }
     }
 

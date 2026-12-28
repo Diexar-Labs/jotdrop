@@ -82,6 +82,7 @@
         <activity android:name=".AskActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" android:label="@string/ai_title" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AiSettingsActivity" android:exported="false" android:label="@string/ai_settings_title" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".DuplicatesActivity" android:exported="false" android:label="@string/dup_title" />
+        <activity android:name=".KeepImportActivity" android:exported="false" android:label="@string/keep_import_title" />
 
         <!-- singleTask: the way back from Google or GitHub returns to the open sign-in, not a second copy in the browser's task. -->
         <activity android:name=".DrawingActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" android:label="@string/drawing_title" />

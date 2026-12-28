@@ -20,7 +20,7 @@ fun main(arguments: Array<String>) {
             val files = KeepImport.readZip(DiskFile(zip))
             val export = KeepImport.parse(files)
             mapOf(
-                "files" to files.keys.toList(), "trashed" to export.trashed, "failed" to export.failed,
+                "files" to files.keys.toList(), "trashed" to export.trashed, "failed" to export.failed, "written" to KeepImport.fileNames(export.notes),
                 "notes" to export.notes.map { note ->
                     mapOf(
                         "source" to note.source, "name" to KeepImport.fileName(note), "archived" to note.archived, "missing" to note.missingAttachments,

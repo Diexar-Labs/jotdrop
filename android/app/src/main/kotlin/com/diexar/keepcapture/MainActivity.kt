@@ -42,6 +42,7 @@ class MainActivity : ThemedAppCompatActivity() {
         }
         binding.cloudButton.setOnClickListener { startActivity(Intent(this, CloudActivity::class.java)) }
         binding.aiButton.setOnClickListener { startActivity(Intent(this, AiSettingsActivity::class.java)) }
+        binding.keepImportButton.setOnClickListener { startActivity(Intent(this, KeepImportActivity::class.java)) }
         binding.reminderSoundButton.setOnClickListener {
             val channelId = ReminderReceiver.ensureChannel(this)
             try {

@@ -266,6 +266,32 @@ object KeepImport {
         return "${SimpleDateFormat("yyyy-MM-dd HHmmss", Locale.US).format(Date(note.createdMs))} ${name.ifEmpty { "Note" }}.md"
     }
 
+    /**
+     * The file name of every note, before anything is written: a second import must find each note under the name the first
+     * one gave it, also when that one was cut off. Two notes with the same time and title get a number, as in the web app;
+     * the phone's storage sees no difference between capitals and small letters, and shortens a name over 255 bytes itself.
+     */
+    fun fileNames(notes: List<Note>): List<String> {
+        val taken = HashSet<String>()
+        return notes.map { note ->
+            val stem = fileName(note).removeSuffix(".md")
+            generateSequence(1) { it + 1 }.map { fitted(stem, if (it == 1) ".md" else " $it.md") }.first { taken.add(it.lowercase(Locale.ROOT)) }
+        }
+    }
+
+    /** An attachment's name in the vault: no characters that end an `![[embed]]` or that a phone's storage refuses. */
+    fun attachmentName(source: String, number: Int): String {
+        val name = basename(source).map { if (it.isISOControl() || it in "[]|#^<>:\"?*\\") '_' else it }.joinToString("").trimStart('.').ifEmpty { "file" }
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        return fitted(name.substring(0, dot), (if (number == 1) "" else " $number") + name.substring(dot))
+    }
+
+    private fun fitted(stem: String, tail: String): String {
+        var end = stem.length
+        while (end > 1 && stem.substring(0, end).toByteArray().size + tail.toByteArray().size > 255) end = stem.offsetByCodePoints(end, -1)
+        return stem.substring(0, end).trimEnd { isSpace(it) || it == '.' } + tail
+    }
+
     /** The note's Markdown. [names]: the file names the attachments got; one that is not in it could not be saved. */
     fun markdown(note: Note, names: Map<String, String>): String {
         val properties = listOfNotNull(
