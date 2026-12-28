@@ -137,8 +137,8 @@ export class ReminderScheduler {
     if (result.kind === "expired") {
       await this.clearSeries(file);
     } else {
+      // The next date is planned once Obsidian has read it (main.ts); now it would still find the old one, and fire again.
       await updateMeta(this.plugin.app, file, { reminder: result.reminder, reminderDone: result.done });
-      this.scheduleFile(file);
     }
     this.plugin.refreshViews();
   }
@@ -160,7 +160,6 @@ export class ReminderScheduler {
       await this.clearSeries(file);
     } else {
       await updateMeta(this.plugin.app, file, { reminder: result.reminder, reminderDone: result.done });
-      this.scheduleFile(file);
     }
     this.plugin.refreshViews();
   }
