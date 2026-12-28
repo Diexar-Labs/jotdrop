@@ -23,6 +23,7 @@ import { LocalOcr } from "./ocr";
 import {
   colorLabel,
   COLOR_NAMES,
+  ColorName,
   DEFAULT_META,
   formatChangedAgo,
   formatExpiresBadge,
@@ -1108,9 +1109,7 @@ export class JotDropView extends ItemView {
             let fail = 0;
             for (const file of files) {
               try {
-                // In place, like the card's own color menu, so the grid does not re-sort.
-                this.plugin.suppressModifyOnce(file.path);
-                await updateMeta(this.app, file, { color: name });
+                await this.recolor(file, name);
               } catch {
                 fail++;
               }
@@ -2380,6 +2379,20 @@ export class JotDropView extends ItemView {
     }
   }
 
+  /** The properties of a note as its card shows them. */
+  private cardMeta(file: TFile): NoteMeta {
+    const meta = readMeta(this.app, file);
+    // The plugin tags every drawing "excalidraw"; that is its own bookkeeping, not a tag of the user.
+    if (this.plugin.excalidraw.isDrawingFile(file)) { meta.tags = meta.tags.filter((tag) => tag.toLowerCase() !== "excalidraw"); meta.inlineTags = []; }
+    return meta;
+  }
+
+  /** The board was drawn before Obsidian had read this note's properties: its card is missing, or shows the old ones. */
+  showsOldProperties(file: TFile): boolean {
+    const drawn = this.lastCards.find((card) => card.file.path === file.path);
+    return !drawn || JSON.stringify(drawn.meta) !== JSON.stringify(this.cardMeta(file));
+  }
+
   private async collectCards(): Promise<CardData[]> {
     const folder = normalizePath(this.plugin.settings.notesFolder);
     const archive = normalizePath(this.plugin.settings.archiveFolder);
@@ -2402,16 +2415,12 @@ export class JotDropView extends ItemView {
     const cards: CardData[] = [];
     for (const file of files) {
       const content = await this.app.vault.cachedRead(file);
-      const meta = readMeta(this.app, file);
-      const isDrawing = this.plugin.excalidraw.isDrawingFile(file);
-      // The plugin tags every drawing "excalidraw"; that is its own bookkeeping, not a tag of the user.
-      if (isDrawing) { meta.tags = meta.tags.filter((tag) => tag.toLowerCase() !== "excalidraw"); meta.inlineTags = []; }
       cards.push({
         file,
         content,
-        meta,
+        meta: this.cardMeta(file),
         archived: isUnder(file.path, archive),
-        isDrawing,
+        isDrawing: this.plugin.excalidraw.isDrawingFile(file),
       });
     }
 
@@ -3179,6 +3188,24 @@ export class JotDropView extends ItemView {
     bar.style.top = `${top}px`;
   }
 
+  /**
+   * Writes a color that the caller puts on the card itself. In place: drawing the board again would move the card to
+   * the top, because the write bumps its time and the grid re-sorts.
+   */
+  private async recolor(file: TFile, color: ColorName): Promise<void> {
+    this.plugin.suppressModifyOnce(file.path);
+    const drawn = this.lastCards.find((card) => card.file.path === file.path)?.meta;
+    const before = drawn?.color;
+    // Before the write: showsOldProperties is asked as soon as Obsidian has read it.
+    if (drawn) drawn.color = color;
+    try {
+      await updateMeta(this.app, file, { color });
+    } catch (err) {
+      if (drawn && before) drawn.color = before;
+      throw err;
+    }
+  }
+
   private showColorMenu(event: MouseEvent, file: TFile, meta: NoteMeta, cardEl: HTMLElement): void {
     const menu = new Menu();
     for (const name of COLOR_NAMES) {
@@ -3187,10 +3214,7 @@ export class JotDropView extends ItemView {
           .setTitle(colorLabel(name))
           .setIcon(name === meta.color ? "check" : "circle")
           .onClick(async () => {
-            // In-place update: prevents re-rendering from moving the card to
-            // the top because updateMeta bumps mtime and the grid re-sorts.
-            this.plugin.suppressModifyOnce(file.path);
-            await updateMeta(this.app, file, { color: name });
+            await this.recolor(file, name);
             meta.color = name;
             if (name === "default") {
               delete cardEl.dataset.color;

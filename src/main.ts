@@ -113,7 +113,6 @@ export default class JotDropPlugin extends Plugin {
     // Only changes the view can show redraw it: a tool that writes elsewhere in the vault every few seconds
     // would otherwise make the whole view flicker.
     this.registerEvent(this.app.vault.on("create", (f) => {
-      if (f instanceof TFile) this.reminderScheduler.scheduleFile(f);
       if (this.affectsView(f.path)) this.refreshViews();
     }));
     this.registerEvent(this.app.vault.on("delete", (f) => {
@@ -121,7 +120,6 @@ export default class JotDropPlugin extends Plugin {
       if (this.affectsView(f.path)) this.refreshViews();
     }));
     this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (file instanceof TFile) this.reminderScheduler.scheduleFile(file);
       if (this.suppressedPaths.has(file.path)) {
         this.suppressedPaths.delete(file.path);
         return;
@@ -136,6 +134,13 @@ export default class JotDropPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(() => {
       this.reminderScheduler.scheduleAll();
+      // Obsidian reads a note's properties a moment after the file is written, later still in a busy vault. Only then are
+      // its reminder, color and pin known: at "create" and "modify" they are still the old ones, or none for a new note.
+      this.registerEvent(this.app.metadataCache.on("changed", (file) => {
+        if (!this.affectsView(file.path)) return;
+        this.reminderScheduler.scheduleFile(file);
+        if (this.boards().some((view) => view.showsOldProperties(file))) this.refreshViews();
+      }));
       if (Platform.isDesktopApp) this.applyClipServerState();
     });
 
@@ -736,13 +741,11 @@ export default class JotDropPlugin extends Plugin {
     }
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = null;
-      const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_JOTDROP);
-      for (const leaf of leaves) {
-        const view = leaf.view;
-        if (view instanceof JotDropView) {
-          void view.render();
-        }
-      }
+      for (const view of this.boards()) void view.render();
     }, 150);
+  }
+
+  private boards(): JotDropView[] {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_JOTDROP).map((leaf) => leaf.view).filter((view) => view instanceof JotDropView);
   }
 }
