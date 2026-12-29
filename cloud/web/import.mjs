@@ -420,6 +420,7 @@ var EN = {
   changed_days_ago: "{0} days ago",
   tag_filter_clear: "Clear filter",
   tag_overflow_more: "+{0} more",
+  filter_show_less: "Show less",
   tag_sheet_title: "All tags",
   tag_sheet_search: "Search tags\u2026",
   tag_sheet_empty: "No tags found.",

@@ -386,13 +386,29 @@
   background: #a93226;
 }
 
-/* Tag-filter chip-strip onder de toolbar */
+/* Chip strip under the toolbar: one line, and what does not fit waits behind "+N more" (view.ts fitFilterBar). */
 .jotdrop-filter-bar {
   display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 4px 0;
+}
+
+.jotdrop-filter-list {
+  display: flex;
   flex-wrap: wrap;
+  flex: 0 1 auto;
+  min-width: 0;
   gap: 6px;
   align-items: center;
-  padding: 4px 0;
+}
+
+.jotdrop-filter-bar > button {
+  flex: none;
+}
+
+.jotdrop-filter-chip.is-hidden {
+  display: none;
 }
 
 .jotdrop-filter-bar.is-hidden {

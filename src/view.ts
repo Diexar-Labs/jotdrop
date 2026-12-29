@@ -437,6 +437,11 @@ export class JotDropView extends ItemView {
   private gridEl!: HTMLElement;
   private searchEl!: HTMLInputElement;
   private filterBarEl!: HTMLElement;
+  /** The chips of the filter bar, and the button behind which the ones that do not fit wait. */
+  private filterListEl: HTMLElement | null = null;
+  private filterMoreEl: HTMLElement | null = null;
+  /** Every chip is shown, on as many lines as it takes. */
+  private filtersOpen = false;
   private normalToolbarEl!: HTMLElement;
   private selectionToolbarEl!: HTMLElement;
   private selectionCountEl!: HTMLElement;
@@ -665,6 +670,16 @@ export class JotDropView extends ItemView {
     this.renderMissingBar();
 
     this.filterBarEl = root.createDiv({ cls: "jotdrop-filter-bar" });
+    // The chips are measured again when the bar gets another width, also when a hidden tab or the bar itself comes back.
+    let barWidth = 0;
+    const barObserver = new ResizeObserver(() => {
+      const width = this.filterBarEl.clientWidth;
+      if (width === barWidth) return;
+      barWidth = width;
+      this.fitFilterBar();
+    });
+    barObserver.observe(this.filterBarEl);
+    this.register(() => barObserver.disconnect());
     this.trashBarEl = root.createDiv({ cls: "jotdrop-trash-bar is-hidden" });
     this.trashBarEl.createSpan({ text: t("trash_banner") });
     const backBtn = this.trashBarEl.createEl("button", { text: t("trash_back") });
@@ -1914,19 +1929,32 @@ export class JotDropView extends ItemView {
   }
 
   /**
-   * Builds the tag-chip strip below the toolbar: top-N by frequency + always
-   * also any selected tags that fall outside the top (otherwise a selected tag
-   * would disappear after a new note with different tags is added).
-   * Shows a "+N more" chip when tags remain; opens TagPickerModal.
+   * Builds the chip strip below the toolbar: the Paper drawer, the labels and the tags of the cards on this board, on one
+   * line (fitFilterBar). A label that is only on notes elsewhere, such as in the archive, would open an empty board, so it
+   * has no chip; the Labels menu has them all.
    */
   private renderFilterBar(cards: CardData[]): void {
     if (!this.filterBarEl) return;
     this.filterBarEl.empty();
+    this.filterMoreEl = null;
+    this.filterListEl = this.filterBarEl.createDiv({ cls: "jotdrop-filter-list" });
 
+    // The Paper drawer is always there, also before the first paper, so people find it.
+    if (!this.showTrash) this.renderPaperChips(cards);
+
+    // Papers have their own chips above. A chosen label keeps its chip, so its filter can always be seen and undone.
+    const labelFreq = computeLabelFrequency(cards);
+    const boardLabels = this.allLabels
+      .filter((label) => !isPaperDrawer(label.name))
+      .map((label) => ({ name: label.name, count: labelFreq.get(label.name.toLowerCase()) ?? 0 }))
+      .filter((label) => label.count > 0 || this.hasLabelSelected(label.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const label of boardLabels) this.renderLabelChip(label, this.hasLabelSelected(label.name));
+
+    // Top-N tags by frequency, and always any selected tag outside the top (otherwise a selected tag would disappear
+    // after a new note with different tags is added). The rest is in TagPickerModal, behind the last chip.
     const tagFreq = computeTagFrequency(cards);
     if (tagFreq.size > 0) {
-      this.filterBarEl.toggleClass("is-hidden", false);
-
       const byFreqDesc = Array.from(tagFreq.entries())
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
       const top = byFreqDesc.slice(0, TAG_CHIPS_TOP_N).map(([tag]) => tag);
@@ -1942,9 +1970,10 @@ export class JotDropView extends ItemView {
       }
 
       if (overflowCount > 0) {
-        const more = this.filterBarEl.createEl("button", {
+        const more = this.filterListEl.createEl("button", {
           cls: "jotdrop-filter-chip is-overflow",
           text: t("tag_overflow_more", String(overflowCount)),
+          attr: { "data-more": String(overflowCount), title: t("tag_sheet_title") },
         });
         more.addEventListener("click", () => {
           const items: TagItem[] = byFreqDesc
@@ -1962,23 +1991,16 @@ export class JotDropView extends ItemView {
       }
     }
 
-    // The Paper drawer is always there, also before the first paper, so people find it.
-    if (!this.showTrash) {
-      this.filterBarEl.toggleClass("is-hidden", false);
-      this.renderPaperChips(cards);
-    }
+    // Without chips (the trash, say) the bar goes, but not while something is chosen: "Clear filter" is in it.
+    const chosen = this.selectedTags.size > 0 || this.selectedLabels.size > 0;
+    this.filterBarEl.toggleClass("is-hidden", !chosen && !this.filterListEl.childElementCount);
+    this.filterMoreEl = this.filterBarEl.createEl("button", { cls: "jotdrop-filter-chip is-overflow" });
+    this.filterMoreEl.addEventListener("click", () => {
+      this.filtersOpen = !this.filtersOpen;
+      this.fitFilterBar();
+    });
 
-    // Label chips — show when there are any labels (discovered or local); papers have their own chips above.
-    const plainLabels = this.allLabels.filter((label) => !isPaperDrawer(label.name));
-    if (plainLabels.length > 0) {
-      this.filterBarEl.toggleClass("is-hidden", false);
-      const byName = [...plainLabels].sort((a, b) => a.name.localeCompare(b.name));
-      for (const label of byName) {
-        this.renderLabelChip(label, this.hasLabelSelected(label.name));
-      }
-    }
-
-    if (this.selectedTags.size > 0 || this.selectedLabels.size > 0) {
+    if (chosen) {
       const clear = this.filterBarEl.createEl("button", {
         cls: "jotdrop-filter-clear",
         text: t("tag_filter_clear"),
@@ -1990,6 +2012,44 @@ export class JotDropView extends ItemView {
         void this.render();
       });
     }
+    this.fitFilterBar();
+  }
+
+  /**
+   * Keeps the chips on one line, as on the Joplin board: the last ones that do not fit wait behind "+N more", which opens
+   * and closes the rest. A chosen chip never waits, so a filter that is on stays in sight.
+   */
+  private fitFilterBar(): void {
+    const list = this.filterListEl, more = this.filterMoreEl, room = this.filterBarEl.clientWidth;
+    if (!list || !more || !room) return;
+    const chips = Array.from(list.children).filter((el) => el.instanceOf(HTMLElement));
+    for (const chip of chips) chip.removeClass("is-hidden");
+    more.removeClass("is-hidden");
+    more.setText(t("tag_overflow_more", "999"));
+    const gap = 6;
+    const wide = (el: Element) => el.getBoundingClientRect().width + gap;
+    const widths = chips.map(wide);
+    // The buttons beside the chips: this one, and "Clear filter" while something is chosen.
+    const beside = Array.from(this.filterBarEl.children).filter((el) => el !== list && el !== more).reduce((sum, el) => sum + wide(el), 0);
+    let used = widths.reduce((sum, width) => sum + width, 0) + beside;
+    if (used <= room) {
+      more.addClass("is-hidden");
+      return;
+    }
+    more.setAttribute("aria-expanded", String(this.filtersOpen));
+    if (this.filtersOpen) {
+      more.setText(t("filter_show_less"));
+      return;
+    }
+    used += wide(more);
+    let waiting = 0;
+    for (let i = chips.length - 1; i >= 0 && used > room; i--) {
+      if (chips[i].hasClass("is-selected")) continue;
+      chips[i].addClass("is-hidden");
+      used -= widths[i];
+      waiting += Number(chips[i].dataset.more ?? 1);
+    }
+    more.setText(t("tag_overflow_more", String(waiting)));
   }
 
   /** The selected Paper drawer or small drawer, or null. */
@@ -2002,7 +2062,7 @@ export class JotDropView extends ItemView {
     const open = this.selectedPaper();
     const count = (selected: string) => cards.filter((c) => inDrawer(c.meta.labels, selected)).length;
     const chip = (text: string, selected: boolean, icon: string | null, n: number | null, extra = "") => {
-      const el = this.filterBarEl.createEl("button", {
+      const el = this.filterListEl!.createEl("button", {
         cls: `jotdrop-filter-chip jotdrop-filter-chip-label jotdrop-paper-chip${extra}${selected ? " is-selected" : ""}`,
       });
       el.createSpan({ cls: "jotdrop-filter-chip-check" }).setText(selected ? "✓" : "");
@@ -2081,7 +2141,7 @@ export class JotDropView extends ItemView {
 
   private renderTagChip(tag: string, isSelected: boolean): void {
     // A long name is cut with "…" in the row (styles.css); the whole name is the chip's tooltip.
-    const chip = this.filterBarEl.createEl("button", {
+    const chip = this.filterListEl!.createEl("button", {
       cls: `jotdrop-filter-chip${isSelected ? " is-selected" : ""}`,
       attr: { title: `#${tag}` },
     });
@@ -2092,7 +2152,7 @@ export class JotDropView extends ItemView {
   }
 
   private renderLabelChip(label: LabelInfo, isSelected: boolean): void {
-    const chip = this.filterBarEl.createEl("button", {
+    const chip = this.filterListEl!.createEl("button", {
       cls: `jotdrop-filter-chip jotdrop-filter-chip-label${isSelected ? " is-selected" : ""}`,
       attr: { title: label.name },
     });
@@ -3394,6 +3454,15 @@ function computeTagFrequency(cards: CardData[]): Map<string, number> {
     for (const tag of cardTags(c.meta)) {
       freq.set(tag, (freq.get(tag) ?? 0) + 1);
     }
+  }
+  return freq;
+}
+
+/** How many of these cards have each label, by its name in lower case. */
+function computeLabelFrequency(cards: CardData[]): Map<string, number> {
+  const freq = new Map<string, number>();
+  for (const c of cards) {
+    for (const label of new Set(c.meta.labels.map((name) => name.toLowerCase()))) freq.set(label, (freq.get(label) ?? 0) + 1);
   }
   return freq;
 }
