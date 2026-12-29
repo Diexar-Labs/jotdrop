@@ -75,7 +75,9 @@ const mockObsidianPath = path.join(__dirname, "mock-obsidian.cjs");
 
   // The drawer is always in the filter bar, opens its small drawers, and a new date warns a week before by default.
   const view = fs.readFileSync(path.join(ROOT, "src/view.ts"), "utf8");
-  if (!/if \(!this\.showTrash\) \{\s*this\.filterBarEl\.toggleClass\("is-hidden", false\);\s*this\.renderPaperChips\(cards\);/.test(view)) fail("Paper drawer chip is always shown");
+  // Its chip comes first on every board but the trash, and the bar goes only when it has no chip and nothing is chosen.
+  if (!/createDiv\(\{ cls: "jotdrop-filter-list" \}\);\s*(?:\/\/[^\n]*\n\s*)*if \(!this\.showTrash\) this\.renderPaperChips\(cards\);/.test(view)) fail("Paper drawer chip is always shown");
+  if (!view.includes('this.filterBarEl.toggleClass("is-hidden", !chosen && !this.filterListEl.childElementCount);')) fail("filter bar stays while it has a chip");
   if (!view.includes("isPaperDrawer(sel) ? inDrawer(labels, sel)")) fail("drawer filter uses inDrawer");
   if (!view.includes("this.plugin.settings.paperTipClosed = true")) fail("closing the tip is remembered");
   const edit = fs.readFileSync(path.join(ROOT, "src/edit.ts"), "utf8");
