@@ -87,8 +87,51 @@ check("row 51", has(".jotdrop-card.has-cover :is(.jotdrop-card-paper, .jotdrop-c
 check("row 51", has(".jotdrop-card.has-cover :is(.jotdrop-card-thumbnail, .jotdrop-card-voice-banner)", "transform-origin: center -1px"), "the photo does not turn about the paper's top edge");
 check("row 51", /if \(cardPhoto \|\| cardDrawing \|\| audioBasename\) cardEl\.addClass\("has-cover"\);/.test(view), "a card with a photo is not marked");
 
+// The filter bar: a label has a chip only when a card on this board has it, with the number of those cards, and the chips
+// stay on one line behind "+N more". Runs the two functions of view.ts on made-up cards and widths.
+{
+  const { transformSync } = require("esbuild");
+  const run = (code, name) => new Function("t", `${transformSync(code, { loader: "ts" }).code}; return ${name};`)((key, n) => (key === "tag_overflow_more" ? `+${n} more` : key));
+  const cut = (from, to) => { const at = view.indexOf(from); if (at < 0) throw new Error(`view.ts has no ${from.trim()}`); return view.slice(at, view.indexOf(to, at) + to.length); };
+
+  const count = run(cut("function computeLabelFrequency(", "\n}\n"), "computeLabelFrequency");
+  const cards = [["Work", "work"], ["WORK", "Home"], []].map((labels) => ({ meta: { labels } }));
+  check("filter bar", JSON.stringify([...count(cards)]) === '[["work",2],["home",1]]', "the cards with a label are counted wrong");
+  check("filter bar", /labelFreq = computeLabelFrequency\(cards\);/.test(view) && /\.filter\(\(label\) => label\.count > 0 \|\| this\.hasLabelSelected\(label\.name\)\)/.test(view), "a label without a card on the board has a chip, or a chosen one has none");
+
+  const Bar = run(`class Bar { ${cut("  private fitFilterBar(): void {", "\n  }\n")} }`, "Bar");
+  const el = (width, cls = [], dataset = {}) => {
+    const classes = new Set(cls);
+    return { dataset, classes, attrs: {}, text: "", instanceOf: () => true, getBoundingClientRect: () => ({ width }),
+      hasClass: (c) => classes.has(c), addClass: (c) => classes.add(c), removeClass: (c) => classes.delete(c),
+      setText(text) { this.text = text; }, setAttribute(name, value) { this.attrs[name] = value; } };
+  };
+  const fit = (room, chips, open = false, beside = []) => {
+    const list = { children: chips }, more = el(54);
+    Object.assign(Object.create(Bar.prototype), { filterListEl: list, filterMoreEl: more, filterBarEl: { clientWidth: room, children: [list, more, ...beside] }, filtersOpen: open }).fitFilterBar();
+    return `${chips.map((chip) => (chip.classes.has("is-hidden") ? "-" : "x")).join("")} ${more.classes.has("is-hidden") ? "" : more.text}`.trim();
+  };
+  global.HTMLElement ??= class {};
+  const chips = (n, chosen = -1) => Array.from({ length: n }, (_, i) => el(94, i === chosen ? ["is-selected"] : []));
+  const is = (got, want, what) => check("filter bar", got === want, `${what}: ${got} instead of ${want}`);
+  is(fit(600, chips(6)), "xxxxxx", "chips that fit all show, without a button");
+  is(fit(560, chips(6)), "xxxxx- +1 more", "the last chip waits");
+  is(fit(540, chips(6)), "xxxx-- +2 more", "there is room for the button itself");
+  is(fit(560, chips(6, 5)), "xxxx-x +1 more", "a chosen chip never waits");
+  is(fit(560, chips(6), false, [el(94)]), "xxxx-- +2 more", "there is room for Clear filter");
+  is(fit(560, [...chips(6), el(74, [], { more: "12" })]), "xxxxx-- +13 more", "the tags behind their own chip count too");
+  is(fit(560, chips(6), true), "xxxxxx filter_show_less", "an open bar shows every chip");
+  const all = () => [0, 1].map(() => el(94, ["is-selected"]));
+  is(fit(150, all()), "xx", "without a chip that can wait there is no button");
+  is(fit(150, all(), true), "xx", "nor in an open bar");
+  is(fit(0, chips(6)), "xxxxxx", "a hidden bar is left alone");
+  check("filter bar", has(".jotdrop-filter-chip.is-hidden", "display: none"), "a waiting chip still shows");
+  check("filter bar", has(".jotdrop-filter-bar", "flex-wrap: wrap"), "the buttons take width from the chips of an open bar");
+  check("filter bar", /toggleClass\("is-hidden", !chosen && !this\.filterListEl\.childElementCount\)/.test(view), "Clear filter goes with the empty bar while a filter is on");
+}
+
 if (errors.length) {
   console.error(`Board points check failed (${errors.length}):\n- ${errors.join("\n- ")}`);
   process.exit(1);
 }
-console.log("Board points check passed: rows 4, 15, 16, 20, 25, 29, 31, 33, 48, 51 and '1 selected'.");
+console.log("Board points check passed: rows 4, 15, 16, 20, 25, 29, 31, 33, 48, 51, the filter bar and '1 selected'.");
