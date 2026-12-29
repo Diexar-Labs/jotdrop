@@ -74,12 +74,14 @@ const TAG_CHIPS_TOP_N = 8;
 const RENDER_CHUNK = 60;
 // Must match the flex gap of .jotdrop-grid-inner / .jotdrop-grid-col in styles.css.
 const GRID_GAP = 12;
-// One section of the board (pinned, or the rest): its row of columns and the cards drawn in it, in board order.
+// One section of the board (pinned, the rest, or a label's archived notes): its row of columns and the cards drawn in it,
+// in board order.
 interface BoardSection {
   inner: HTMLElement;
   cols: HTMLElement[];
   cards: HTMLElement[];
 }
+type BoardPart = "pinned" | "rest" | "archive";
 const SEARCH_DEBOUNCE_MS = 120;
 // Playful details from design A (Eric, 27 Oct), as on the website. A note made in the last
 // minute drops onto the board the first time it shows up, and gets a "Sealed" stamp once the
@@ -408,9 +410,10 @@ class EditLabelsModal extends Modal {
     this.listEl.empty();
     const labels = this.labels();
     if (!labels.length) this.listEl.createDiv({ text: t("label_empty") });
-    for (const { name, count } of labels) {
+    // Without a number, as in the web app: archived notes change too and are not in it, so "0" beside Delete would mislead.
+    for (const { name } of labels) {
       const row = this.listEl.createDiv({ cls: "jotdrop-labeledit-row" });
-      row.createSpan({ cls: "jotdrop-labeledit-name", text: `${name}  (${count})` });
+      row.createSpan({ cls: "jotdrop-labeledit-name", text: name });
       const button = (text: string, label: string, run: (name: string) => void): HTMLElement => {
         const el = row.createEl("button", { text, attr: { type: "button", "aria-label": `${label}: ${name}` } });
         el.addEventListener("click", () => run(name));
@@ -451,7 +454,9 @@ export class JotDropView extends ItemView {
   private selectionArchiveBtn!: HTMLButtonElement;
   private selectionDeleteBtn!: HTMLButtonElement;
   private labelBtnEl!: HTMLButtonElement;
-  private trashBarEl!: HTMLElement;
+  /** Above the archive and the trash: what this is, and the way back to the notes. */
+  private placeBarEl!: HTMLElement;
+  private placeTextEl!: HTMLElement;
   private conflictBarEl!: HTMLElement;
   private cloudLineEl: HTMLElement | null = null;
   /** Someone asked to start this cloud over, and that waits 7 days: stays until cancelled, finished or put away. */
@@ -464,9 +469,8 @@ export class JotDropView extends ItemView {
   private phoneCardEl: HTMLElement | null = null;
   private phoneCardWanted = false;
   private offCloud: (() => void) | null = null;
-  // Like the Android app: deleted notes go to <notes folder>/Trash and this
-  // view can show that folder instead of the notes.
-  private showTrash = false;
+  // Like the web app and Android: the board shows the notes, the archive or the trash (<notes folder>/Trash).
+  private place: "notes" | "archive" | "trash" = "notes";
   private query = "";
   private selectedTags = new Set<string>();
   private selectedLabels = new Set<string>();
@@ -491,7 +495,7 @@ export class JotDropView extends ItemView {
   // A board in a tab that is not in front has width 0; it is drawn again when it shows, and only if something changed.
   private dirtyHidden = false;
   // The sections of the last render, so a new column count only moves the drawn cards (moveCards).
-  private layout: { pinned: BoardSection | null; rest: BoardSection | null } | null = null;
+  private layout: Partial<Record<BoardPart, BoardSection>> | null = null;
   private moveFrame: number | null = null;
   private searchTimer: number | null = null;
   // Manual order (#177): dragging a card onto another card, and the board drawn again once a press or drag is over.
@@ -681,10 +685,10 @@ export class JotDropView extends ItemView {
     });
     barObserver.observe(this.filterBarEl);
     this.register(() => barObserver.disconnect());
-    this.trashBarEl = root.createDiv({ cls: "jotdrop-trash-bar is-hidden" });
-    this.trashBarEl.createSpan({ text: t("trash_banner") });
-    const backBtn = this.trashBarEl.createEl("button", { text: t("trash_back") });
-    backBtn.addEventListener("click", () => this.setShowTrash(false));
+    this.placeBarEl = root.createDiv({ cls: "jotdrop-trash-bar is-hidden" });
+    this.placeTextEl = this.placeBarEl.createSpan();
+    const backBtn = this.placeBarEl.createEl("button", { text: t("trash_back") });
+    backBtn.addEventListener("click", () => this.setPlace("notes"));
     this.conflictBarEl = root.createDiv({ cls: "jotdrop-trash-bar jotdrop-conflict-bar is-hidden" });
     this.gridEl = root.createDiv({ cls: "jotdrop-grid" });
     this.applyCardWidth();
@@ -790,10 +794,10 @@ export class JotDropView extends ItemView {
       new LabelPickerModal(this.app, this.plugin, this.selectedFiles()).open();
     });
 
-    // In the trash this button restores, like Android's selection bar.
+    // In the trash this button restores, like Android's selection bar; so it does when every chosen note is archived.
     this.selectionArchiveBtn = bar.createEl("button", { cls: "jotdrop-selection-action" });
     this.selectionArchiveBtn.addEventListener("click", () => {
-      if (this.showTrash) void this.bulkRestore();
+      if (this.showTrash || this.selectionArchived()) void this.bulkRestore();
       else this.confirmBulkArchive();
     });
 
@@ -806,18 +810,39 @@ export class JotDropView extends ItemView {
   private updateSelectionActions(): void {
     this.selectionColorBtn.toggleClass("is-hidden", this.showTrash);
     this.selectionLabelsBtn.toggleClass("is-hidden", this.showTrash);
-    this.selectionArchiveBtn.setAttribute("aria-label", t(this.showTrash ? "action_restore" : "action_archive"));
-    setIcon(this.selectionArchiveBtn, this.showTrash ? "archive-restore" : "archive");
+    const archived = this.selectionArchived();
+    this.selectionArchiveBtn.setAttribute("aria-label", t(this.showTrash ? "action_restore" : archived ? "action_unarchive" : "action_archive"));
+    setIcon(this.selectionArchiveBtn, this.showTrash || archived ? "archive-restore" : "archive");
     this.selectionDeleteBtn.setAttribute("aria-label", t(this.showTrash ? "action_delete_forever" : "action_move_to_trash"));
   }
 
-  private setShowTrash(show: boolean): void {
+  private get showTrash(): boolean {
+    return this.place === "trash";
+  }
+
+  private get showArchive(): boolean {
+    return this.place === "archive";
+  }
+
+  private setPlace(place: "notes" | "archive" | "trash"): void {
     if (this.selectionMode) this.exitSelection();
-    this.showTrash = show;
-    this.trashBarEl.toggleClass("is-hidden", !show);
+    // The archive opens with every archived note; those of one label are at the bottom of that label.
+    if (place === "archive") this.selectedLabels.clear();
+    this.place = place;
+    this.placeTextEl.setText(place === "notes" ? "" : t(place === "archive" ? "archive_banner" : "trash_banner"));
+    this.placeBarEl.toggleClass("is-hidden", place === "notes");
     this.updateSelectionActions();
     this.renderLimit = RENDER_CHUNK;
     void this.render();
+  }
+
+  private inArchive(path: string): boolean {
+    return isUnder(path, normalizePath(this.plugin.settings.archiveFolder));
+  }
+
+  /** Every chosen note is archived: the archive button restores them. Otherwise it archives the ones that are not (R7). */
+  private selectionArchived(): boolean {
+    return this.selectedPaths.size > 0 && Array.from(this.selectedPaths).every((path) => this.inArchive(path));
   }
 
   private trashFolder(): string {
@@ -833,6 +858,7 @@ export class JotDropView extends ItemView {
       this.lastFiltered.length > 0 &&
       this.lastFiltered.every((c) => this.selectedPaths.has(c.file.path));
     this.selectAllBtn.toggleClass("is-active", allSelected);
+    this.updateSelectionActions();
   }
 
   private enterSelection(initialPath: string): void {
@@ -1072,8 +1098,13 @@ export class JotDropView extends ItemView {
     void this.render();
   }
 
+  /** The chosen notes that are not archived yet: an archived note stays where it is, also in a folder of its own. */
+  private notArchivedPaths(): string[] {
+    return Array.from(this.selectedPaths).filter((path) => !this.inArchive(path));
+  }
+
   private confirmBulkArchive(): void {
-    const count = this.selectedPaths.size;
+    const count = this.notArchivedPaths().length;
     if (count === 0) return;
     new ConfirmModal(
       this.app,
@@ -1142,10 +1173,9 @@ export class JotDropView extends ItemView {
     this.showMenu(menu, event);
   }
 
-  private async bulkMove(folder: string, successKey: string): Promise<void> {
-    // Snapshot of paths — selection may change during the operation
-    // (unlikely) and we want to work sequentially.
-    const paths = Array.from(this.selectedPaths);
+  // A snapshot of the paths: the selection may change during the operation
+  // (unlikely) and we want to work sequentially.
+  private async bulkMove(folder: string, successKey: string, paths = Array.from(this.selectedPaths)): Promise<void> {
     let ok = 0;
     let fail = 0;
     for (const path of paths) {
@@ -1166,7 +1196,7 @@ export class JotDropView extends ItemView {
   }
 
   private async bulkArchive(): Promise<void> {
-    await this.bulkMove(normalizePath(this.plugin.settings.archiveFolder), "notice_bulk_archived");
+    await this.bulkMove(normalizePath(this.plugin.settings.archiveFolder), "notice_bulk_archived", this.notArchivedPaths());
   }
 
   private async bulkDelete(): Promise<void> {
@@ -1336,7 +1366,8 @@ export class JotDropView extends ItemView {
 
     // Keep hidden cards in the rank calculation so filtering does not move a
     // reordered card past unrelated notes when the filter is cleared.
-    const bucket = this.lastCards.filter((c) => c.meta.pinned === dragged.meta.pinned);
+    // A label's archived notes are not among them: they keep the archive's order (R8).
+    const bucket = this.lastCards.filter((c) => c.meta.pinned === dragged.meta.pinned && c.archived === dragged.archived);
     const others = bucket.filter((c) => c.file.path !== dragged.file.path);
     let k = others.findIndex((c) => c.file.path === target.file.path);
     if (k < 0) return;
@@ -1645,7 +1676,7 @@ export class JotDropView extends ItemView {
       if (!tagFreq.has(sel)) this.selectedTags.delete(sel);
     }
 
-    const filtered = cards.filter((c) => this.matchesFilters(c));
+    const filtered = this.inBoardOrder(cards.filter((c) => this.matchesFilters(c)));
     this.lastFiltered = filtered;
 
     // Drop selected paths that are outside the current filtered set or no
@@ -1659,7 +1690,7 @@ export class JotDropView extends ItemView {
     if (this.selectionMode) this.updateSelectionToolbar();
 
     // An empty drawer explains itself; a filled one shows a tip until it is closed.
-    const paper = this.showTrash ? null : this.selectedPaper();
+    const paper = this.place === "notes" ? this.selectedPaper() : null;
     if (paper && filtered.length === 0 && !this.query && this.selectedTags.size === 0) {
       this.renderPaperIntro(this.gridEl, false);
       this.hasRendered = true;
@@ -1669,8 +1700,8 @@ export class JotDropView extends ItemView {
 
     if (filtered.length === 0) {
       const empty = this.gridEl.createDiv({ cls: "jotdrop-empty" });
-      if (cards.length === 0 && this.showTrash) {
-        empty.createEl("h3", { text: t("trash_empty") });
+      if (cards.length === 0 && this.place !== "notes") {
+        empty.createEl("h3", { text: t(this.showArchive ? "archive_empty" : "trash_empty") });
       } else if (cards.length === 0) {
         empty.createEl("h3", { text: t("empty_no_notes_title") });
         empty.createEl("p", { text: t("empty_no_notes_desc") });
@@ -1703,9 +1734,7 @@ export class JotDropView extends ItemView {
       return;
     }
 
-    const pinned = filtered.filter((c) => c.meta.pinned);
-    const rest = filtered.filter((c) => !c.meta.pinned);
-    const ordered = [...pinned, ...rest];
+    const hasPinned = this.sectionOf(filtered[0]) === "pinned";
 
     // Row-major masonry: cards are distributed round-robin over explicit column
     // stacks, so the newest note sits top-LEFT and the next one to its RIGHT —
@@ -1713,7 +1742,7 @@ export class JotDropView extends ItemView {
     // filled column-wise (newest ran DOWN the first column, with old notes at
     // the top of the other columns), which read as a broken sort order.
     this.lastColumnCount = this.computeColumnCount();
-    const layout: { pinned: BoardSection | null; rest: BoardSection | null } = { pinned: null, rest: null };
+    const layout: Partial<Record<BoardPart, BoardSection>> = {};
     this.layout = layout;
 
     // moveCards can change the column count while the lazy loader below still adds cards: new sections and cards
@@ -1729,34 +1758,25 @@ export class JotDropView extends ItemView {
     };
 
     // Sections are created lazily so a render window that ends inside the
-    // pinned section does not leave an empty "Other" header behind.
+    // pinned section does not leave an empty "Other" header behind. Without
+    // pinned notes the rest has no header; "Archive" always has its own.
+    const headings: Record<BoardPart, string> = { pinned: "section_pinned", rest: hasPinned ? "section_other" : "", archive: "nav_archive" };
     const appendCard = (c: CardData): void => {
-      if (c.meta.pinned) {
-        if (!layout.pinned) {
-          const section = this.gridEl.createDiv({ cls: "jotdrop-section" });
-          section.createDiv({ cls: "jotdrop-section-label", text: t("section_pinned") });
-          layout.pinned = makeSection(section);
-        }
-        place(layout.pinned, c);
-      } else {
-        if (!layout.rest) {
-          if (pinned.length > 0) {
-            const section = this.gridEl.createDiv({ cls: "jotdrop-section" });
-            section.createDiv({ cls: "jotdrop-section-label", text: t("section_other") });
-            layout.rest = makeSection(section);
-          } else {
-            layout.rest = makeSection(this.gridEl);
-          }
-        }
-        place(layout.rest, c);
+      const part = this.sectionOf(c);
+      let section = layout[part];
+      if (!section) {
+        const parent = headings[part] ? this.gridEl.createDiv({ cls: "jotdrop-section" }) : this.gridEl;
+        if (headings[part]) parent.createDiv({ cls: "jotdrop-section-label", text: t(headings[part]) });
+        section = layout[part] = makeSection(parent);
       }
+      place(section, c);
     };
 
     let renderedCount = 0;
     const renderUpTo = (n: number): void => {
-      const target = Math.min(n, ordered.length);
+      const target = Math.min(n, filtered.length);
       while (renderedCount < target) {
-        appendCard(ordered[renderedCount]);
+        appendCard(filtered[renderedCount]);
         renderedCount++;
       }
       this.renderLimit = Math.max(this.renderLimit, renderedCount);
@@ -1766,13 +1786,13 @@ export class JotDropView extends ItemView {
     this.contentEl.scrollTop = scrollTop;
     this.hasRendered = true;
 
-    if (renderedCount < ordered.length) {
+    if (renderedCount < filtered.length) {
       const sentinel = this.gridEl.createDiv({ cls: "jotdrop-grid-sentinel" });
       const observer = new IntersectionObserver(
         (entries) => {
           if (!entries.some((e) => e.isIntersecting)) return;
           renderUpTo(renderedCount + RENDER_CHUNK);
-          if (renderedCount >= ordered.length) {
+          if (renderedCount >= filtered.length) {
             observer.disconnect();
             sentinel.remove();
             if (this.sentinelObserver === observer) this.sentinelObserver = null;
@@ -1789,6 +1809,20 @@ export class JotDropView extends ItemView {
       observer.observe(sentinel);
       this.sentinelObserver = observer;
     }
+  }
+
+  /**
+   * The part of the board a card is in. A label shows its archived notes last, under "Archive", as Keep does (design
+   * archief-blijft-in-label, R1); a pin does not count there. The Archive itself is one part, without headings.
+   */
+  private sectionOf(card: CardData): BoardPart {
+    if (this.showArchive) return "rest";
+    return card.archived ? "archive" : card.meta.pinned ? "pinned" : "rest";
+  }
+
+  /** The cards as the board shows them: part by part, each in the order it had. */
+  private inBoardOrder(cards: CardData[]): CardData[] {
+    return (["pinned", "rest", "archive"] as const).flatMap((part) => cards.filter((card) => this.sectionOf(card) === part));
   }
 
   /** Number of masonry columns that fit the view at the configured card width. */
@@ -1817,8 +1851,7 @@ export class JotDropView extends ItemView {
       return;
     }
     const scrollTop = this.contentEl.scrollTop;
-    for (const section of [this.layout.pinned, this.layout.rest]) {
-      if (!section) continue;
+    for (const section of Object.values(this.layout)) {
       const inner = section.inner.ownerDocument.createElement("div");
       inner.addClass("jotdrop-grid-inner");
       const cols = this.addColumns(inner, count);
@@ -1839,8 +1872,8 @@ export class JotDropView extends ItemView {
 
   /**
    * Opens the edit modal with a navigation snapshot of the current grid in
-   * display order (pinned section first, then the rest), so the modal can step
-   * to the previous/next card with arrows, swipe or the header buttons.
+   * display order (section by section), so the modal can step to the
+   * previous/next card with arrows, swipe or the header buttons.
    */
   /** Ask JotDrop, for all notes or about one note; a note it names opens in the editor. */
   openAsk(options: Omit<AskOptions, "openNote" | "trash"> = {}): void {
@@ -1909,10 +1942,7 @@ export class JotDropView extends ItemView {
       void this.app.workspace.getLeaf("tab").openFile(file);
       return;
     }
-    const ordered = [
-      ...this.lastFiltered.filter((c) => c.meta.pinned),
-      ...this.lastFiltered.filter((c) => !c.meta.pinned),
-    ].filter((c) => !c.isDrawing).map((c) => c.file);
+    const ordered = this.lastFiltered.filter((c) => !c.isDrawing).map((c) => c.file);
     const index = ordered.findIndex((f) => f.path === file.path);
     new EditNoteModal(
       this.app,
@@ -1931,8 +1961,8 @@ export class JotDropView extends ItemView {
 
   /**
    * Builds the chip strip below the toolbar: the Paper drawer, the labels and the tags of the cards on this board, on one
-   * line (fitFilterBar). A label that is only on notes elsewhere, such as in the archive, would open an empty board, so it
-   * has no chip; the Labels menu has them all.
+   * line (fitFilterBar). The numbers count the notes that are not archived, also while a label shows its archived ones
+   * below (R9). A label that is only on archived notes has no chip until it is chosen; the Labels menu has them all.
    */
   private renderFilterBar(cards: CardData[]): void {
     if (!this.filterBarEl) return;
@@ -1940,11 +1970,12 @@ export class JotDropView extends ItemView {
     this.filterMoreEl = null;
     this.filterListEl = this.filterBarEl.createDiv({ cls: "jotdrop-filter-list" });
 
+    const counted = this.showArchive ? cards : cards.filter((c) => !c.archived);
     // The Paper drawer is always there, also before the first paper, so people find it.
-    if (!this.showTrash) this.renderPaperChips(cards);
+    if (!this.showTrash) this.renderPaperChips(counted);
 
     // Papers have their own chips above. A chosen label keeps its chip, so its filter can always be seen and undone.
-    const labelFreq = computeLabelFrequency(cards);
+    const labelFreq = computeLabelFrequency(counted);
     const boardLabels = this.allLabels
       .filter((label) => !isPaperDrawer(label.name))
       .map((label) => ({ name: label.name, count: labelFreq.get(label.name.toLowerCase()) ?? 0 }))
@@ -2220,11 +2251,10 @@ export class JotDropView extends ItemView {
       menu.addItem((i) =>
         i
           .setTitle(t("label_all_notes"))
-          .setIcon(this.selectedLabels.size === 0 ? "check" : "folder")
+          .setIcon(this.place === "notes" && this.selectedLabels.size === 0 ? "check" : "folder")
           .onClick(() => {
             this.selectedLabels.clear();
-            this.renderLimit = RENDER_CHUNK;
-            void this.render();
+            this.setPlace("notes");
           }),
       );
       for (const label of this.allLabels) {
@@ -2277,9 +2307,15 @@ export class JotDropView extends ItemView {
       menu.addSeparator();
       menu.addItem((i) =>
         i
+          .setTitle(t("nav_archive"))
+          .setIcon(this.showArchive ? "check" : "archive")
+          .onClick(() => this.setPlace(this.showArchive ? "notes" : "archive")),
+      );
+      menu.addItem((i) =>
+        i
           .setTitle(t("nav_trash"))
           .setIcon(this.showTrash ? "check" : "trash-2")
-          .onClick(() => this.setShowTrash(!this.showTrash)),
+          .onClick(() => this.setPlace(this.showTrash ? "notes" : "trash")),
       );
       this.showMenu(menu, event);
     });
@@ -2457,18 +2493,14 @@ export class JotDropView extends ItemView {
 
   private async collectCards(): Promise<CardData[]> {
     const folder = normalizePath(this.plugin.settings.notesFolder);
-    const archive = normalizePath(this.plugin.settings.archiveFolder);
-    const showArchived = this.plugin.settings.showArchived;
-
     const trashPath = this.trashFolder();
     const all = this.app.vault.getMarkdownFiles().filter((f) => {
-      if (this.showTrash) return isUnder(f.path, trashPath);
-      const inArchive = isUnder(f.path, archive);
-      const inFolder = isUnder(f.path, folder);
-      if (!inFolder) return false;
-      if (inArchive && !showArchived) return false;
-      if (isUnder(f.path, trashPath)) return false;
-      return true;
+      const inTrash = isUnder(f.path, trashPath);
+      if (this.showTrash || inTrash) return this.showTrash && inTrash;
+      // A label also shows its archived notes (R1), chosen by their properties: only those are read below. The archive can
+      // be a folder outside the notes folder.
+      if (this.inArchive(f.path)) return this.showArchive || (this.selectedLabels.size > 0 && this.hasChosenLabel(this.cardMeta(f)));
+      return !this.showArchive && isUnder(f.path, folder);
     });
 
     const manual = this.plugin.settings.sortMode === "manual";
@@ -2481,7 +2513,7 @@ export class JotDropView extends ItemView {
         file,
         content,
         meta: this.cardMeta(file),
-        archived: isUnder(file.path, archive),
+        archived: this.inArchive(file.path),
         isDrawing: this.plugin.excalidraw.isDrawingFile(file),
       });
     }
@@ -2508,15 +2540,16 @@ export class JotDropView extends ItemView {
       card.meta.labels.some((l) => l.toLowerCase().includes(q));
     if (!matchesQuery) return false;
 
-    if (this.selectedLabels.size > 0) {
-      // The Paper drawer holds its small drawers too; a small drawer only its own papers.
-      const labels = card.meta.labels;
-      if (!Array.from(this.selectedLabels).some((sel) =>
-        isPaperDrawer(sel) ? inDrawer(labels, sel) : labels.some((l) => l.toLowerCase() === sel.toLowerCase()))) return false;
-    }
+    if (this.selectedLabels.size > 0 && !this.hasChosenLabel(card.meta)) return false;
 
     if (this.selectedTags.size === 0) return true;
     return cardTags(card.meta).some((t) => this.selectedTags.has(t));
+  }
+
+  /** The Paper drawer holds its small drawers too; a small drawer only its own papers. */
+  private hasChosenLabel({ labels }: NoteMeta): boolean {
+    return Array.from(this.selectedLabels).some((sel) =>
+      isPaperDrawer(sel) ? inDrawer(labels, sel) : labels.some((l) => l.toLowerCase() === sel.toLowerCase()));
   }
 
   private renderCard(parent: HTMLElement, card: CardData): void {
@@ -2554,8 +2587,10 @@ export class JotDropView extends ItemView {
     // require manual" path: drag/reorder is unavailable until the user selects
     // "Manual" in settings, so card clicks/checklist/selection stay untouched.
     // The drag code (onOpen) moves a card that carries its group, within that group (pinned or not). Like the web app:
-    // not a note of a shared group (the order is per person, the file is everyone's) and not a conflict copy.
-    if (this.plugin.settings.sortMode === "manual" && !this.selectionMode && !this.showTrash
+    // not a note of a shared group (the order is per person, the file is everyone's) and not a conflict copy. An archived
+    // card stays where it is (R8): notes without a date in their name share one rank, so one drag could renumber, and so
+    // write and sync, a whole archive.
+    if (this.plugin.settings.sortMode === "manual" && !this.selectionMode && !this.showTrash && !archived
       && !this.plugin.cloud?.spaceOf(file.path) && !file.name.includes(".cloud-conflict-")) {
       cardEl.dataset.drag = meta.pinned ? "pinned" : "others";
     }
@@ -2577,9 +2612,9 @@ export class JotDropView extends ItemView {
     // hiding it in the hover-only action row. The icon changes shape as well as
     // state, so the distinction does not rely on colour.
     const space = this.plugin.cloud?.spaceOf(file.path);
-    // Words, never only a colour: who else is in this note. Pin is per person and not in a shared note.
+    // Words, never only a colour: who else is in this note. Pin is per person and not in a shared note, nor in the archive.
     if (space) cardEl.createDiv({ cls: "jotdrop-card-shared", text: space.gone ? "Shared, no access any more" : space.frozen ? "Shared, read-only" : space.others.length ? `Shared with ${space.others.join(", ")}` : "Shared, only you so far" });
-    if (!this.showTrash && !space) {
+    if (!this.showTrash && !space && !archived) {
       const quickPinBtn = cardEl.createEl("button", {
         cls: `jotdrop-card-quick-pin${meta.pinned ? " is-active" : ""}`,
         attr: {

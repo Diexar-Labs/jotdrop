@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Platform, Scope, SuggestModal, TFile, setIcon } from "obsidian";
+import { App, Modal, Notice, Platform, Scope, SuggestModal, TFile, normalizePath, setIcon } from "obsidian";
 import type JotDropPlugin from "./main";
 import { LightboxModal } from "./lightbox";
 import { DrawingModal, isDrawingName, readDrawingAt, saveDrawingFile } from "./drawing";
@@ -16,6 +16,7 @@ import editorObsidianCss from "./editor-obsidian.css";
 import { AskJotDropModal } from "./askJotDrop";
 import { draftAnswer } from "./ai";
 import { fileKind, isFileEmbed, renderFileChip } from "./fileKinds";
+import { isUnder } from "./labelManager";
 import {
   colorLabel,
   COLOR_NAMES,
@@ -352,6 +353,10 @@ export class EditNoteModal extends Modal {
     this.footerEl?.remove();
 
     this.renderNavHeader(root);
+    // Like Keep and the web app: an archived note says so, also when it was opened from a label. In sight without scrolling.
+    if (this.file && isUnder(this.file.path, normalizePath(this.plugin.settings.archiveFolder))) {
+      root.createDiv({ cls: "jotdrop-edit-archived", text: t("note_in_archive") });
+    }
 
     const controls = root.createDiv({ cls: "jotdrop-edit-controls" });
     this.renderControls(controls);

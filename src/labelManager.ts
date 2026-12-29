@@ -21,7 +21,9 @@ function labelsMatch(a: string, b: string): boolean {
  * Discovers all labels from `jotdrop_labels` frontmatter in managed folders
  * (notesFolder + archiveFolder). Returns sorted by name. Does NOT discover
  * vault-wide tags — labels are strictly separated. Case-insensitive dedup
- * merges counts for case variants (e.g. "Work" and "work" count as one).
+ * merges counts for case variants (e.g. "Work" and "work" count as one). The
+ * count is of the notes on the board: a label that is only on archived or
+ * thrown away notes is in the list with 0.
  */
 export async function discoverLabels(
   app: App,
@@ -30,21 +32,23 @@ export async function discoverLabels(
 ): Promise<LabelInfo[]> {
   const root = normalizePath(notesFolder);
   const archive = normalizePath(archiveFolder);
+  const trash = normalizePath(`${notesFolder}/Trash`);
   const freq = new Map<string, number>();
   const canonical = new Map<string, string>();
 
   for (const file of app.vault.getMarkdownFiles()) {
     if (!isUnder(file.path, root) && !isUnder(file.path, archive)) continue;
+    const one = isUnder(file.path, archive) || isUnder(file.path, trash) ? 0 : 1;
     try {
       const meta = readMeta(app, file);
       for (const label of meta.labels) {
         const lower = label.toLowerCase();
         const existing = canonical.get(lower);
         if (existing !== undefined) {
-          freq.set(existing, freq.get(existing)! + 1);
+          freq.set(existing, freq.get(existing)! + one);
         } else {
           canonical.set(lower, label);
-          freq.set(label, 1);
+          freq.set(label, one);
         }
       }
     } catch {
@@ -215,7 +219,7 @@ async function mayHold(app: App, file: TFile, name: string): Promise<boolean> {
   }
 }
 
-function isUnder(filePath: string, folderPath: string): boolean {
+export function isUnder(filePath: string, folderPath: string): boolean {
   if (!folderPath) return false;
   const f = folderPath.replace(/\/+$/, "");
   return filePath === f || filePath.startsWith(`${f}/`);

@@ -1522,6 +1522,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* "Note in Archive": a word, in sight without scrolling */
+.jotdrop-edit-archived {
+  font-size: 0.85em;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
 /* Edit window, also of a new note */
 
 .jotdrop-edit-controls {
