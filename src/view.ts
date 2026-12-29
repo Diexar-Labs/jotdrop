@@ -676,7 +676,8 @@ export class JotDropView extends ItemView {
       const width = this.filterBarEl.clientWidth;
       if (width === barWidth) return;
       barWidth = width;
-      this.fitFilterBar();
+      // In the next frame: a bar that gets higher while it is being measured is an error for the browser.
+      window.requestAnimationFrame(() => this.fitFilterBar());
     });
     barObserver.observe(this.filterBarEl);
     this.register(() => barObserver.disconnect());
@@ -2032,7 +2033,8 @@ export class JotDropView extends ItemView {
     // The buttons beside the chips: this one, and "Clear filter" while something is chosen.
     const beside = Array.from(this.filterBarEl.children).filter((el) => el !== list && el !== more).reduce((sum, el) => sum + wide(el), 0);
     let used = widths.reduce((sum, width) => sum + width, 0) + beside;
-    if (used <= room) {
+    // With every chip chosen there is none that can wait, also when they take more than one line.
+    if (used <= room || chips.every((chip) => chip.hasClass("is-selected"))) {
       more.addClass("is-hidden");
       return;
     }

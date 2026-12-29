@@ -121,8 +121,12 @@ check("row 51", /if \(cardPhoto \|\| cardDrawing \|\| audioBasename\) cardEl\.ad
   is(fit(560, chips(6), false, [el(94)]), "xxxx-- +2 more", "there is room for Clear filter");
   is(fit(560, [...chips(6), el(74, [], { more: "12" })]), "xxxxx-- +13 more", "the tags behind their own chip count too");
   is(fit(560, chips(6), true), "xxxxxx filter_show_less", "an open bar shows every chip");
+  const all = () => [0, 1].map(() => el(94, ["is-selected"]));
+  is(fit(150, all()), "xx", "without a chip that can wait there is no button");
+  is(fit(150, all(), true), "xx", "nor in an open bar");
   is(fit(0, chips(6)), "xxxxxx", "a hidden bar is left alone");
   check("filter bar", has(".jotdrop-filter-chip.is-hidden", "display: none"), "a waiting chip still shows");
+  check("filter bar", has(".jotdrop-filter-bar", "flex-wrap: wrap"), "the buttons take width from the chips of an open bar");
   check("filter bar", /toggleClass\("is-hidden", !chosen && !this\.filterListEl\.childElementCount\)/.test(view), "Clear filter goes with the empty bar while a filter is on");
 }
 

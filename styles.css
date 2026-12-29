@@ -386,9 +386,11 @@
   background: #a93226;
 }
 
-/* Chip strip under the toolbar: one line, and what does not fit waits behind "+N more" (view.ts fitFilterBar). */
+/* Chip strip under the toolbar: one line, and what does not fit waits behind "+N more" (view.ts fitFilterBar). When the
+   chips take more lines they get the whole width, with the buttons below them: beside them a phone has little room left. */
 .jotdrop-filter-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: flex-start;
   padding: 4px 0;
