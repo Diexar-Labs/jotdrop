@@ -97,7 +97,7 @@ check("row 51", /if \(cardPhoto \|\| cardDrawing \|\| audioBasename\) cardEl\.ad
   const count = run(cut("function computeLabelFrequency(", "\n}\n"), "computeLabelFrequency");
   const cards = [["Work", "work"], ["WORK", "Home"], []].map((labels) => ({ meta: { labels } }));
   check("filter bar", JSON.stringify([...count(cards)]) === '[["work",2],["home",1]]', "the cards with a label are counted wrong");
-  check("filter bar", /labelFreq = computeLabelFrequency\(cards\);/.test(view) && /\.filter\(\(label\) => label\.count > 0 \|\| this\.hasLabelSelected\(label\.name\)\)/.test(view), "a label without a card on the board has a chip, or a chosen one has none");
+  check("filter bar", /const counted = this\.showArchive \? cards : cards\.filter\(\(c\) => !c\.archived\);/.test(view) && /labelFreq = computeLabelFrequency\(counted\);/.test(view) && /\.filter\(\(label\) => label\.count > 0 \|\| this\.hasLabelSelected\(label\.name\)\)/.test(view), "a label without a card on the board has a chip, a chosen one has none, or archived cards are in the numbers");
 
   const Bar = run(`class Bar { ${cut("  private fitFilterBar(): void {", "\n  }\n")} }`, "Bar");
   const el = (width, cls = [], dataset = {}) => {

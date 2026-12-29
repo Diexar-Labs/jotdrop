@@ -346,6 +346,10 @@ const EN: Record<string, string> = {
   notice_bulk_deleted: "{0} notes deleted",
   notice_bulk_trashed: "{0} notes moved to trash",
   notice_bulk_restored: "{0} notes restored",
+  nav_archive: "Archive",
+  archive_banner: "Archive: your archived notes. The ones with a label are at the bottom of that label too.",
+  archive_empty: "Nothing in the archive",
+  note_in_archive: "Note in Archive",
   nav_trash: "Trash",
   trash_banner: "Trash: notes stay here until you delete them forever.",
   trash_back: "Back to notes",
@@ -477,9 +481,6 @@ const EN: Record<string, string> = {
   sort_manual: "Manual (drag to reorder)",
   settings_card_width: "Card width",
   settings_card_width_desc: "Minimum width of a card in pixels.",
-  settings_show_archived: "Show archive",
-  settings_show_archived_desc:
-    "Also show archived cards in the main view.",
   settings_straight_cards: "Straight cards",
   settings_straight_cards_desc:
     "No tilt, no folded corner and no tape on the cards. A pinned card keeps its pushpin.",
@@ -899,6 +900,10 @@ const NL: Record<string, string> = {
   notice_bulk_deleted: "{0} notities verwijderd",
   notice_bulk_trashed: "{0} notities naar de prullenbak",
   notice_bulk_restored: "{0} notities teruggezet",
+  nav_archive: "Archief",
+  archive_banner: "Archief: je gearchiveerde notities. Notities met een label staan ook onderaan dat label.",
+  archive_empty: "Het archief is leeg",
+  note_in_archive: "Notitie in archief",
   nav_trash: "Prullenbak",
   trash_banner: "Prullenbak: notities blijven hier tot je ze voorgoed verwijdert.",
   trash_back: "Terug naar notities",
@@ -1023,9 +1028,6 @@ const NL: Record<string, string> = {
   sort_manual: "Handmatig (slepen om te ordenen)",
   settings_card_width: "Kaart-breedte",
   settings_card_width_desc: "Minimale breedte van een kaartje in pixels.",
-  settings_show_archived: "Toon archief",
-  settings_show_archived_desc:
-    "Laat ook gearchiveerde kaartjes zien in de hoofdweergave.",
   settings_straight_cards: "Rechte kaarten",
   settings_straight_cards_desc:
     "Niet scheef, zonder omgevouwen hoekje en zonder plakband. Een vastgezette kaart houdt zijn punaise.",

@@ -28,7 +28,6 @@ export interface JotDropSettings {
   assetsFolder: string;
   sortMode: SortMode;
   cardWidth: number;
-  showArchived: boolean;
   /** "Straight cards": no tilt, no folded corner and no tape on the board. Per device, off by default (Diexar-Labs/joplin-plugin-jotdrop#48). */
   straightCards: boolean;
   /** "Show images on cards": the photo or drawing at the top of a card. Per device, on by default (Diexar-Labs/joplin-plugin-jotdrop#70). */
@@ -70,7 +69,6 @@ export const DEFAULT_SETTINGS: JotDropSettings = {
   assetsFolder: "",
   sortMode: "manual",
   cardWidth: 240,
-  showArchived: false,
   straightCards: false,
   showCardImages: true,
   moveChecked: false,
@@ -208,17 +206,6 @@ export class JotDropSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
             this.plugin.refreshViews();
           })
-      );
-
-    new Setting(containerEl)
-      .setName(t("settings_show_archived"))
-      .setDesc(t("settings_show_archived_desc"))
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.showArchived).onChange(async (value) => {
-          this.plugin.settings.showArchived = value;
-          await this.plugin.saveSettings();
-          this.plugin.refreshViews();
-        })
       );
 
     new Setting(containerEl)

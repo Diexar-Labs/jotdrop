@@ -114,7 +114,7 @@ const source = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
   // Wiring: cards, search, navigation and the editor never treat a drawing as a note.
   const view = source("src/view.ts");
   assert.match(view, /if \(this\.plugin\.excalidraw\.isDrawingFile\(file\)\) \{\s*void this\.app\.workspace\.getLeaf\("tab"\)\.openFile\(file\);\s*return;\s*\}/);
-  assert.match(view, /\]\.filter\(\(c\) => !c\.isDrawing\)\.map\(\(c\) => c\.file\);/);
+  assert.match(view, /this\.lastFiltered\.filter\(\(c\) => !c\.isDrawing\)\.map\(\(c\) => c\.file\);/);
   assert.match(view, /\(!card\.isDrawing && card\.content\.toLowerCase\(\)\.includes\(q\)\)/);
   assert.match(view, /meta\.tags = meta\.tags\.filter\(\(tag\) => tag\.toLowerCase\(\) !== "excalidraw"\)/);
   assert.match(view, /const titleText = isDrawing \? drawingTitle\(file\.basename\)/);
