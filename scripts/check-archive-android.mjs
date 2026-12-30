@@ -25,6 +25,12 @@ const reading = between(storage, 'suspend fun listLabelArchive(', '\n    }\n');
 assert(reading.includes('ensureActive()'), 'Reading an archive must stop when a newer list is asked for');
 assert(reading.indexOf('mayHaveLabel') > 0 && reading.indexOf('mayHaveLabel') < reading.indexOf('buildNoteSummaries('), 'Only notes with a label get a card made');
 
+// Notes that are gone make way in what the app remembers only after a whole load: halfway, the archive was not asked for yet.
+const remembered = source('NotePreviewCache');
+assert(/isNotEmpty\(\)\s+\}\.also \{ NotePreviewCache\.allNotesRead\(\) \}\s+\} finally/.test(reading) && storage.split('allNotesRead()').length === 2, 'Only an archive read to the end makes notes that are gone make way');
+assert(/childrenUri, projection, null, null, null\) \?: error\(/.test(storage) && /if \(strict\) throw e[^}]*NotePreviewCache\.listingFailed\(\)/.test(storage), 'A folder that cannot be read does not count as empty');
+assert(!/JSONObject|readFully/.test(remembered), 'What the app remembers is read and written note by note, never as one text');
+
 // The archive takes seconds to read again: a card thrown away, moved out, coloured or taken out of the label must not wait for that.
 assert(/if \(result\.isSuccess\) \{\s+deleted \+= uri\s+onArchivedChanged\(uri\) \{ null \}/.test(list), 'A deleted card leaves the end of its label at once');
 assert.equal(list.split('onArchivedChanged(uri)').length - 1, 4, 'Deleting, moving to a folder, colouring and taking off a label show at once');
