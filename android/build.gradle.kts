@@ -285,7 +285,7 @@ tasks.register<JavaExec>("checkPaperDrawer") {
 }
 
 val archiveInLabelClasses = layout.buildDirectory.dir("archive-in-label-check")
-val archiveInLabelSources = files("app/src/main/kotlin/com/diexar/keepcapture/ArchiveInLabel.kt", "app/src/main/kotlin/com/diexar/keepcapture/PaperDrawer.kt", "app/src/main/kotlin/com/diexar/keepcapture/ExpiryWords.kt",
+val archiveInLabelSources = files("app/src/main/kotlin/com/diexar/keepcapture/ArchiveInLabel.kt", "app/src/main/kotlin/com/diexar/keepcapture/NotePreviews.kt", "app/src/main/kotlin/com/diexar/keepcapture/PaperDrawer.kt", "app/src/main/kotlin/com/diexar/keepcapture/ExpiryWords.kt",
     "app/src/main/kotlin/com/diexar/keepcapture/Metadata.kt", "app/src/main/kotlin/com/diexar/keepcapture/InlineTags.kt",
     "checks/PaperDrawerR.kt", "checks/PaperDrawerColor.kt", "checks/ArchiveInLabelCheck.kt")
 val archiveInLabelCompile = tasks.register<JavaExec>("archiveInLabelCompile") {

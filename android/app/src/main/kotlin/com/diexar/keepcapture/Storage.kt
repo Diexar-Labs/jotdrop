@@ -873,7 +873,7 @@ object Storage {
                 currentCoroutineContext().ensureActive()
                 val preview = cachedPreview(context, child)
                 ArchiveInLabel.mayHaveLabel(preview) && FrontmatterParser.parse(preview).meta.labels.isNotEmpty()
-            }
+            }.also { NotePreviewCache.allNotesRead() }
         } finally {
             // Also when stopped halfway, by opening a note or leaving the app: what was read need not be read again.
             NotePreviewCache.save(context)
@@ -977,9 +977,8 @@ object Storage {
         )
         val out = mutableListOf<ChildDoc>()
         try {
-            val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
-            if (strict && cursor == null) error("Kan de notitiemap niet lezen.")
-            cursor?.use { cursor ->
+            val cursor = context.contentResolver.query(childrenUri, projection, null, null, null) ?: error("Kan de notitiemap niet lezen.")
+            cursor.use {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
@@ -994,6 +993,7 @@ object Storage {
         } catch (e: Exception) {
             if (strict) throw e
             // Cursor kan falen bij intrekken van permissies; lege lijst voorkomt crash.
+            NotePreviewCache.listingFailed()
         }
         return out
     }

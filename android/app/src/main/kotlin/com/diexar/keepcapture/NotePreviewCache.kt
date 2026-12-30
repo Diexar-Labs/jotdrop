@@ -3,7 +3,8 @@ package com.diexar.keepcapture
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
-import org.json.JSONObject
+import android.util.JsonReader
+import android.util.JsonWriter
 import java.io.File
 
 /**
@@ -14,24 +15,45 @@ import java.io.File
  */
 internal object NotePreviewCache {
     private const val MAX_ENTRY_CHARS = 64 * 1024
-    private const val MAX_ENTRIES = 5000
-    private class Entry(val modified: Long, val size: Long, val preview: String)
-    private val entries = HashMap<String, Entry>()
+    // A character takes one or two bytes, so at most a quarter of the memory the app may use.
+    private val entries = NotePreviews(Runtime.getRuntime().maxMemory() / 8)
     private var loaded = false
     private var dirty = false
+    private var listingFailed = false
 
     private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "note-previews.json"))
 
+    // Read and written note by note: the whole file as one text takes several times the memory of the notes in it.
     private fun load(context: Context) {
         if (loaded) return
         loaded = true
         try {
-            val json = JSONObject(file(context).readFully().toString(Charsets.UTF_8))
-            if (json.optInt("version") != 1) return
-            val items = json.getJSONObject("notes")
-            for (key in items.keys()) {
-                val item = items.getJSONObject(key)
-                entries[key] = Entry(item.getLong("m"), item.getLong("s"), item.getString("p"))
+            JsonReader(file(context).openRead().bufferedReader()).use { json ->
+                json.beginObject()
+                while (json.hasNext()) when (json.nextName()) {
+                    "version" -> if (json.nextInt() != 1) return
+                    "notes" -> {
+                        json.beginObject()
+                        while (json.hasNext()) {
+                            val key = json.nextName()
+                            var modified = 0L
+                            var size = -1L
+                            var preview = ""
+                            json.beginObject()
+                            while (json.hasNext()) when (json.nextName()) {
+                                "m" -> modified = json.nextLong()
+                                "s" -> size = json.nextLong()
+                                "p" -> preview = json.nextString()
+                                else -> json.skipValue()
+                            }
+                            json.endObject()
+                            entries.put(key, NotePreviews.Entry(modified, size, preview))
+                        }
+                        json.endObject()
+                    }
+                    else -> json.skipValue()
+                }
+                json.endObject()
             }
         } catch (_: Exception) {
             entries.clear()
@@ -42,8 +64,7 @@ internal object NotePreviewCache {
     fun get(context: Context, uri: Uri, modified: Long, size: Long): String? {
         if (modified <= 0L || size < 0L) return null
         load(context)
-        val entry = entries[uri.toString()] ?: return null
-        return entry.preview.takeIf { entry.modified == modified && entry.size == size }
+        return entries.get(uri.toString(), modified, size)
     }
 
     @Synchronized
@@ -51,23 +72,34 @@ internal object NotePreviewCache {
         load(context)
         val key = uri.toString()
         if (modified <= 0L || size < 0L || preview.length > MAX_ENTRY_CHARS) {
-            if (entries.remove(key) != null) dirty = true
+            if (entries.remove(key)) dirty = true
             return
         }
-        if (entries.size >= MAX_ENTRIES && key !in entries) entries.clear()
-        entries[key] = Entry(modified, size, preview)
-        dirty = true
+        if (entries.put(key, NotePreviews.Entry(modified, size, preview).apply { used = true })) dirty = true
+    }
+
+    /** A folder that could not be read: its notes were not asked for, but they are still there. */
+    @Synchronized
+    fun listingFailed() { listingFailed = true }
+
+    /** After the notes and the archive were both read to the end. */
+    @Synchronized
+    fun allNotesRead() {
+        if (!listingFailed && entries.dropUnused()) dirty = true
     }
 
     @Synchronized
     fun save(context: Context) {
         if (!dirty) return
-        val notes = JSONObject()
-        for ((key, entry) in entries) notes.put(key, JSONObject().put("m", entry.modified).put("s", entry.size).put("p", entry.preview))
         val target = file(context)
         val out = target.startWrite()
         try {
-            out.write(JSONObject().put("version", 1).put("notes", notes).toString().toByteArray(Charsets.UTF_8))
+            val json = JsonWriter(out.bufferedWriter())
+            json.beginObject().name("version").value(1L).name("notes").beginObject()
+            for ((key, entry) in entries.all) {
+                json.name(key).beginObject().name("m").value(entry.modified).name("s").value(entry.size).name("p").value(entry.preview).endObject()
+            }
+            json.endObject().endObject().flush()
             target.finishWrite(out)
             dirty = false
         } catch (e: Exception) {
