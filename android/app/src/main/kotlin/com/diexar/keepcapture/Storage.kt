@@ -860,6 +860,38 @@ object Storage {
         }
     }
 
+    /**
+     * The archived notes that have a label, for the end of an open label. Not under noteWriteMutex: the first time every note
+     * of the archive is read, which takes long with thousands, and a tick or a pin must not wait for that.
+     */
+    suspend fun listLabelArchive(context: Context): List<NoteSummary> {
+        val vaultUri = getVaultUri(context) ?: return emptyList()
+        val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: return emptyList()
+        val folder = traverseSubfolder(context, tree, folderPath(context, NoteFolder.ARCHIVE)) ?: return emptyList()
+        val labelled = try {
+            noteFiles(context, vaultUri, folder.uri).filter { child ->
+                currentCoroutineContext().ensureActive()
+                val preview = cachedPreview(context, child)
+                ArchiveInLabel.mayHaveLabel(preview) && FrontmatterParser.parse(preview).meta.labels.isNotEmpty()
+            }
+        } finally {
+            // Also when stopped halfway, by opening a note or leaving the app: what was read need not be read again.
+            NotePreviewCache.save(context)
+        }
+        if (labelled.isEmpty()) return emptyList()
+        return buildNoteSummaries(context, labelled, snapshotAttachments(context, vaultUri))
+    }
+
+    /** Whether [uri] is a note in the Archive folder, by its place in the folder (as [spaceIdOf] does): no provider is asked. */
+    fun isArchived(context: Context, uri: Uri?): Boolean = uri != null && runCatching {
+        ArchiveInLabel.isArchived(DocumentsContract.getDocumentId(uri), DocumentsContract.getTreeDocumentId(getVaultUri(context)), getSubfolder(context))
+    }.getOrDefault(false)
+
+    /** Unchanged notes (same modified time and size) come from the preview cache instead of being opened again. */
+    private fun cachedPreview(context: Context, child: ChildDoc): String =
+        NotePreviewCache.get(context, child.uri, child.lastModified, child.size)
+            ?: readPreview(context, child.uri).also { NotePreviewCache.put(context, child.uri, child.lastModified, child.size, it) }
+
     private fun buildNoteSummaries(
         context: Context,
         children: List<ChildDoc>,
@@ -868,10 +900,7 @@ object Storage {
         attachments: Map<String, Uri>?,
     ): List<NoteSummary> {
         val summaries = children.map { child ->
-            // Unchanged notes (same modified time and size) come from the preview cache instead of being opened again.
-            val preview = NotePreviewCache.get(context, child.uri, child.lastModified, child.size)
-                ?: readPreview(context, child.uri).also { NotePreviewCache.put(context, child.uri, child.lastModified, child.size, it) }
-            val parsed = FrontmatterParser.parse(preview)
+            val parsed = FrontmatterParser.parse(cachedPreview(context, child))
             if (attachments == null) return@map NoteSummary(child.uri, child.name, child.lastModified, extractTitle(parsed.body, child.name), "", meta = parsed.meta, size = child.size)
             val firstImage = findEmbeddedImageBasenames(parsed.body).firstOrNull()
             // Also in a note with a photo: its card shows the recording when images are off.
@@ -1909,7 +1938,8 @@ object Storage {
         return ext in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac", "3gp", "amr", "webm")
     }
 
-    fun archiveNote(context: Context, uri: Uri): Result<Unit> {
+    /** The result is where the note is now, as with [restoreNote]. */
+    fun archiveNote(context: Context, uri: Uri): Result<Uri> {
         return moveNoteToFolder(context, uri, NoteFolder.ARCHIVE)
     }
 
@@ -1918,7 +1948,7 @@ object Storage {
      * Verifies target output exists and matches source content BEFORE deleting
      * the source. If verification fails, source is retained and failure returned.
      */
-    private fun moveNoteToFolder(context: Context, uri: Uri, folder: NoteFolder, ownName: Boolean = false): Result<Unit> =
+    private fun moveNoteToFolder(context: Context, uri: Uri, folder: NoteFolder, ownName: Boolean = false): Result<Uri> =
         moveNoteToPath(context, uri, folderPath(context, folder), keepSource = false, unique = true, ownName = ownName)
 
     /**
@@ -1928,10 +1958,10 @@ object Storage {
      * Bijlagen blijven waar ze zijn; de links werken in dezelfde vault.
      */
     fun moveNoteToVaultFolder(context: Context, uri: Uri, folderPath: String, copy: Boolean): Result<Unit> =
-        moveNoteToPath(context, uri, folderPath, keepSource = copy, unique = false)
+        moveNoteToPath(context, uri, folderPath, keepSource = copy, unique = false).map { }
 
     /** [ownName]: a conflict or recovery copy gets the name of a note of its own ([CloudSyncEngine.ownName]); any other note keeps its name. */
-    private fun moveNoteToPath(context: Context, uri: Uri, folderPath: String, keepSource: Boolean, unique: Boolean, ownName: Boolean = false): Result<Unit> {
+    private fun moveNoteToPath(context: Context, uri: Uri, folderPath: String, keepSource: Boolean, unique: Boolean, ownName: Boolean = false): Result<Uri> {
         synchronized(cloudFileLock) {
         val content = readNote(context, uri).getOrElse { return Result.failure(it) }
 
@@ -1977,7 +2007,7 @@ object Storage {
                 }
             }
             CloudSyncManager.request(context)
-            Result.success(Unit)
+            Result.success(newFile.uri)
         } catch (e: Exception) {
             newFile.delete()
             Result.failure(e)
@@ -2004,7 +2034,7 @@ object Storage {
     }
 
     fun trashNote(context: Context, uri: Uri): Result<Unit> {
-        return moveNoteToFolder(context, uri, NoteFolder.TRASH)
+        return moveNoteToFolder(context, uri, NoteFolder.TRASH).map { }
     }
 
     /**
@@ -2012,7 +2042,7 @@ object Storage {
      * or "Plan (phone version)": under its copy name it would never sync, a note only on this phone that looks like any other.
      * From the archive a copy keeps its name, next to nothing as before: there its note can still wait for a choice.
      */
-    fun restoreNote(context: Context, uri: Uri): Result<Unit> {
+    fun restoreNote(context: Context, uri: Uri): Result<Uri> {
         val copy = uri.toString().let { it.contains(".cloud-conflict-") || it.contains(".cloud-recovery-") }
         return moveNoteToFolder(context, uri, NoteFolder.NOTES, ownName = copy && runCatching { isInFolder(context, uri, NoteFolder.TRASH) }.getOrDefault(false))
     }
@@ -2026,7 +2056,7 @@ object Storage {
         val path = CloudListLinks.cloudPath(context, uri, allowPreserved = true)?.takeIf { it.substringAfterLast('/').contains(".cloud-conflict-") }
             ?: return Result.failure(IllegalStateException("The folder of this copy could not be read."))
         val folder = (getSubfolder(context).trim('/') + "/" + path.removePrefix("notes/")).substringBeforeLast('/')
-        return moveNoteToPath(context, uri, folder, keepSource = false, unique = true, ownName = true)
+        return moveNoteToPath(context, uri, folder, keepSource = false, unique = true, ownName = true).map { }
     }
 
     /**

@@ -337,6 +337,7 @@
     <string name="nav_create_label">Create label</string>
     <string name="nav_assign_label">Add label to selected notes</string>
     <string name="nav_archive">Archive</string>
+    <string name="note_in_archive">Note in Archive</string>
     <string name="nav_trash">Trash</string>
     <string name="nav_help">Help and feedback</string>
     <string name="nav_feedback">Report an issue</string>

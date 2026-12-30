@@ -119,6 +119,10 @@ jobs:
         working-directory: .
         run: npm run check:keep-import-android
 
+      - name: Check archived notes in a label on Android
+        working-directory: .
+        run: npm run check:archive-android
+
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
         working-directory: .

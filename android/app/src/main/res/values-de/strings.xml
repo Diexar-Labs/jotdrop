@@ -29,6 +29,7 @@
     <string name="nav_create_label">Neues Label erstellen</string>
     <string name="nav_assign_label">Label zu ausgewählten Notizen hinzufügen</string>
     <string name="nav_archive">Archiv</string>
+    <string name="note_in_archive">Notiz im Archiv</string>
     <string name="nav_trash">Papierkorb</string>
     <string name="nav_help">Hilfe und Feedback</string>
     <string name="nav_feedback">Problem melden</string>

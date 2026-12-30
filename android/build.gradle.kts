@@ -284,6 +284,31 @@ tasks.register<JavaExec>("checkPaperDrawer") {
     args(file("../cloud/shared/fixtures/expiry-cases.tsv").absolutePath)
 }
 
+val archiveInLabelClasses = layout.buildDirectory.dir("archive-in-label-check")
+val archiveInLabelSources = files("app/src/main/kotlin/com/diexar/keepcapture/ArchiveInLabel.kt", "app/src/main/kotlin/com/diexar/keepcapture/PaperDrawer.kt", "app/src/main/kotlin/com/diexar/keepcapture/ExpiryWords.kt",
+    "app/src/main/kotlin/com/diexar/keepcapture/Metadata.kt", "app/src/main/kotlin/com/diexar/keepcapture/InlineTags.kt",
+    "checks/PaperDrawerR.kt", "checks/PaperDrawerColor.kt", "checks/ArchiveInLabelCheck.kt")
+val archiveInLabelCompile = tasks.register<JavaExec>("archiveInLabelCompile") {
+    inputs.files(archiveInLabelSources)
+    outputs.dir(archiveInLabelClasses)
+    classpath(kotlinCompiler)
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    doFirst {
+        args("-Xdisable-default-scripting-plugin", "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+            project(":app").configurations.getByName("playDebugCompileClasspath").asPath,
+            "-d", archiveInLabelClasses.get().asFile.absolutePath)
+        args(archiveInLabelSources.files.map { it.absolutePath })
+    }
+}
+
+// A label also shows its archived notes: which ones, and what archiving a mixed selection does.
+tasks.register<JavaExec>("checkArchiveInLabel") {
+    dependsOn(archiveInLabelCompile)
+    classpath(archiveInLabelClasses)
+    classpath(provider { project(":app").configurations.getByName("playDebugCompileClasspath") })
+    mainClass.set("com.diexar.keepcapture.ArchiveInLabelCheckKt")
+}
+
 val inlineTagsClasses = layout.buildDirectory.dir("inline-tags-check")
 val inlineTagsSources = files("app/src/main/kotlin/com/diexar/keepcapture/InlineTags.kt",
     "app/src/main/kotlin/com/diexar/keepcapture/CardText.kt", "checks/InlineTagsCheck.kt")
