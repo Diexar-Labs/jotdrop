@@ -325,6 +325,7 @@
     <string name="nav_create_label">Nieuw label maken</string>
     <string name="nav_assign_label">Label toevoegen aan geselecteerde notities</string>
     <string name="nav_archive">Archief</string>
+    <string name="note_in_archive">Notitie in archief</string>
     <string name="nav_trash">Prullenbak</string>
     <string name="nav_help">Help en feedback</string>
     <string name="nav_feedback">Probleem melden</string>

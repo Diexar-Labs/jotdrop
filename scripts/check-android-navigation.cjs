@@ -367,7 +367,7 @@ assert(list.includes('R.string.view_one_column') && list.includes('R.string.view
 assert(storage.includes('getBoolean(KEY_STRAIGHT_CARDS, false)'), 'Straight cards must be off by default');
 assert(list.includes('Storage.getStraightCards(context)') && list.includes('Storage.saveStraightCards(context, straightCards)'), 'The straight-cards choice must be saved per device');
 assert(list.includes('R.string.view_straight_cards'), 'The overflow menu must offer straight cards');
-assert.strictEqual(gridCode.split('straight = straightCards,').length - 1, 3, 'All three cards of the grid (pinned, others, dragged) must follow straight cards');
+assert.strictEqual(gridCode.split('straight = straightCards,').length - 1, 2, 'Both cards of the grid (the one for every section, and the dragged one) must follow straight cards');
 const cardCode = list.slice(list.indexOf('private fun NoteCard('), list.indexOf('private fun NoteCard(') + 8000);
 assert(cardCode.includes('if (straight) 0f else tiltFor(note.filename)'), 'A straight card must not be tilted');
 assert(cardCode.includes('straight = straight)'), 'A straight card must be drawn without the folded corner');
@@ -381,7 +381,7 @@ for (const folder of ['values', 'values-nl']) {
 assert(storage.includes('getBoolean(KEY_CARD_IMAGES, true)'), 'Images on cards must be on by default');
 assert(list.includes('Storage.getCardImages(context)') && list.includes('Storage.saveCardImages(context, cardImages)'), 'The images choice must be saved per device');
 assert(list.includes('R.string.view_card_images'), 'The overflow menu must offer images on cards');
-assert.strictEqual(gridCode.split('showImages = cardImages,').length - 1, 3, 'All three cards of the grid (pinned, others, dragged) must follow the images choice');
+assert.strictEqual(gridCode.split('showImages = cardImages,').length - 1, 2, 'Both cards of the grid (the one for every section, and the dragged one) must follow the images choice');
 assert(cardCode.includes('val thumbnailUri = if (showImages) note.thumbnailUri else null'), 'A card without images must be drawn as a card without a photo');
 assert(list.includes('note.audioBasename != null && (!showImages || note.thumbnailBasename == null)'), 'A recording beside a photo shows only when images are off');
 assert(!/val firstAudio = if \(firstImage == null\)/.test(storage), 'The recording of a note with a photo must be known, for the card without images');

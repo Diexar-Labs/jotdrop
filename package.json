@@ -112,6 +112,7 @@
     "check:ai-android": "node scripts/check-ai-android.mjs",
     "check:format-android": "node scripts/check-format-android.mjs",
     "check:keep-import-android": "node scripts/check-keep-import-android.mjs",
+    "check:archive-android": "node scripts/check-archive-android.mjs",
     "cloud:dev": "npm run verify:base && node cloud/server.mjs",
     "cloud:backup": "node cloud/backup.mjs",
     "build:web-clipper": "node scripts/build-web-clipper.mjs",

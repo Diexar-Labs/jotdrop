@@ -1645,6 +1645,16 @@ private fun EditorScreen(
                     onNext = { navigateTo(1) },
                 )
             }
+            // Like Keep: an open archived note says so, in words and in sight without scrolling.
+            if (remember(currentUri) { Storage.isArchived(context, currentUri?.let(Uri::parse)) }) {
+                Text(
+                    text = stringResource(R.string.note_in_archive),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fg.copy(alpha = 0.8f),
+                )
+            }
             // Undo and Redo stand at the start of whichever bar is there, always at the same place (design
             // checklists-77-v2, 4.4). Only the caret in the body or in a table has a bar: with the caret in the title,
             // among the tags or nowhere, the two stand in a small block over the note, for as long as there is a step

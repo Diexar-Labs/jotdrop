@@ -259,13 +259,16 @@ import kotlinx.coroutines.sync.withLock
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemScope
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.zIndex
@@ -296,6 +299,11 @@ class NotesListActivity : ThemedComponentActivity() {
     private val labelsState = MutableStateFlow<List<String>>(emptyList())
     private var loadJob: Job? = null
     private var stateEpoch = 0L
+    // The archived notes that have a label, shown at the end of an open label; null: not read yet. A list of its own, so
+    // what goes over all notes of the board (reminders, the manual order) never touches them. Read ahead, after every load of
+    // the board: Android needs seconds to list a large archive, and nobody should wait for that after opening a label.
+    private val labelArchive = MutableStateFlow<List<NoteSummary>?>(null)
+    private var labelArchiveJob: Job? = null
     private val checklistEpochs = mutableMapOf<Uri, Long>()
     // With "Move checked items to the bottom" a tick settles until the card shows the note's new order.
     private val checklistSettling = mutableMapOf<Uri, Job>()
@@ -466,6 +474,9 @@ class NotesListActivity : ThemedComponentActivity() {
                     stateFlow = notesState.asStateFlow(),
                     folderFlow = folderFlow.asStateFlow(),
                     labelsFlow = labelsState.asStateFlow(),
+                    labelArchiveFlow = labelArchive.asStateFlow(),
+                    onNoteMoved = ::noteMoved,
+                    onArchivedChanged = ::archivedChanged,
                     onFolderChange = { next ->
                         if (folderFlow.value != next) {
                             folderFlow.value = next
@@ -718,6 +729,7 @@ class NotesListActivity : ThemedComponentActivity() {
 
     override fun onStop() {
         loadJob?.cancel()
+        labelArchiveJob?.cancel()
         // A tick on a card does not reload the list: leaving the app is when the home screen shows again.
         HomeWidgets.refresh(this)
         super.onStop()
@@ -748,17 +760,29 @@ class NotesListActivity : ThemedComponentActivity() {
         val startedAt = SystemClock.elapsedRealtime()
         labelsState.value = Storage.getLabels(this)
         if (notesState.value !is NotesUiState.Loaded) notesState.value = NotesUiState.Loading
+        // Like the board, a label keeps its archived notes on screen until they are read again. Not after Archive or Trash: notes were put back or deleted there.
+        labelArchiveJob?.cancel()
+        if (folder != NoteFolder.NOTES) labelArchive.value = null
         loadJob = lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 Storage.noteWriteMutex.withLock { Storage.listNotes(this@NotesListActivity, folder) }
             }
-            if (requestEpoch != stateEpoch) return@launch
+            if (requestEpoch != stateEpoch) {
+                if (folder == NoteFolder.NOTES) loadLabelArchive()
+                return@launch
+            }
             notesState.value = result.fold(
                 onSuccess = { NotesUiState.Loaded(sortNotes(it, sortModeFlow.value)) },
                 onFailure = { NotesUiState.Error(it.message ?: getString(R.string.error_unknown)) },
             )
             val notes = result.getOrNull() ?: return@launch
             Log.i("JotDropStartup", "cards_ready_ms=${SystemClock.elapsedRealtime() - startedAt}; count=${notes.size}")
+
+            // Only now, so the cards of the board are never later for it; the maintenance below reads the same files and waits.
+            if (folder == NoteFolder.NOTES) {
+                loadLabelArchive()
+                labelArchiveJob?.join()
+            }
 
             // Publish cards first. Discovery and overdue reminders must not hold the spinner open.
             val maintenanceStarted = SystemClock.elapsedRealtime()
@@ -782,14 +806,56 @@ class NotesListActivity : ThemedComponentActivity() {
         }
     }
 
+    private fun loadLabelArchive() {
+        labelArchiveJob?.cancel()
+        val startedAt = SystemClock.elapsedRealtime()
+        labelArchiveJob = lifecycleScope.launch {
+            val notes = withContext(Dispatchers.IO) { Storage.listLabelArchive(this@NotesListActivity) }
+            labelArchive.value = sortNotes(notes, sortModeFlow.value)
+            Log.i("JotDropStartup", "label_archive_ready_ms=${SystemClock.elapsedRealtime() - startedAt}; count=${notes.size}")
+        }
+    }
+
+    /** Archived or restored inside a label: the card goes to the label's other part at once, without leaving the screen first. */
+    private fun noteMoved(from: Uri, to: Uri, archived: Boolean) {
+        if (folderFlow.value != NoteFolder.NOTES) return
+        val board = (notesState.value as? NotesUiState.Loaded)?.notes ?: return
+        val archive = labelArchive.value ?: return
+        val note = (if (archived) board else archive).firstOrNull { it.uri == from }?.copy(uri = to) ?: return
+        stateEpoch++
+        labelArchiveJob?.cancel()
+        // A list read a moment ago may have the note at its new place already; twice the same card stops the grid.
+        fun List<NoteSummary>.without() = filter { it.uri != from && it.uri != to }
+        notesState.value = NotesUiState.Loaded(if (archived) board.without() else sortNotes(board.without() + note, sortModeFlow.value))
+        labelArchive.value = if (archived) sortNotes(archive.without() + note, sortModeFlow.value) else archive.without()
+    }
+
+    /** A change to a card at the end of a label ([change] null: it is gone) shows at once: the refresh that follows needs seconds for the archive. */
+    private fun archivedChanged(uri: Uri, change: (NoteSummary) -> NoteSummary?) {
+        val archive = labelArchive.value ?: return
+        if (archive.none { it.uri == uri }) return
+        // What is being read now may still be from before this change.
+        labelArchiveJob?.cancel()
+        labelArchive.value = archive.mapNotNull { if (it.uri == uri) change(it) else it }
+    }
+
     private fun setSortMode(mode: NoteSortMode) {
         sortModeFlow.value = mode
         Storage.saveSortMode(this, mode)
+        labelArchive.value = labelArchive.value?.let { sortNotes(it, mode) }
         val loaded = notesState.value as? NotesUiState.Loaded
         if (loaded != null) notesState.value = NotesUiState.Loaded(sortNotes(loaded.notes, mode)) else reload()
     }
 
     private fun updateLoadedNotes(change: (List<NoteSummary>) -> List<NoteSummary>) {
+        labelArchive.value?.let { archive ->
+            val changed = change(archive)
+            if (changed != archive) {
+                labelArchive.value = sortNotes(changed, sortModeFlow.value)
+                // What is being read now may still be from before this change.
+                if (labelArchiveJob?.isActive == true) loadLabelArchive()
+            }
+        }
         val loaded = notesState.value as? NotesUiState.Loaded
         if (loaded != null) {
             stateEpoch++
@@ -921,7 +987,7 @@ class NotesListActivity : ThemedComponentActivity() {
             val key = previewTaskKeys(previewTaskRows(note.snippet))[index] ?: return
             lifecycleScope.launch {
                 settling.join()
-                val current = (notesState.value as? NotesUiState.Loaded)?.notes?.firstOrNull { it.uri == note.uri } ?: return@launch
+                val current = ((notesState.value as? NotesUiState.Loaded)?.notes.orEmpty() + labelArchive.value.orEmpty()).firstOrNull { it.uri == note.uri } ?: return@launch
                 val at = previewTaskKeys(previewTaskRows(current.snippet)).entries.firstOrNull { it.value == key }?.key ?: return@launch
                 toggleChecklist(current, at)
             }
@@ -1055,6 +1121,9 @@ private fun NotesListScreen(
     stateFlow: StateFlow<NotesUiState>,
     folderFlow: StateFlow<NoteFolder>,
     labelsFlow: StateFlow<List<String>>,
+    labelArchiveFlow: StateFlow<List<NoteSummary>?>,
+    onNoteMoved: (from: Uri, to: Uri, archived: Boolean) -> Unit,
+    onArchivedChanged: (Uri, (NoteSummary) -> NoteSummary?) -> Unit,
     onFolderChange: (NoteFolder) -> Unit,
     sortModeFlow: StateFlow<NoteSortMode>,
     onRefresh: () -> Unit,
@@ -1152,13 +1221,21 @@ private fun NotesListScreen(
     // top-bar (op Scaffold-niveau) toegang heeft tot het gefilterde aantal voor
     // "Alles selecteren".
     val loadedNotes = (state as? NotesUiState.Loaded)?.notes.orEmpty()
+    // Like Keep: a label also shows its archived notes, last, under "Archive". They are read after the board.
+    val labelArchive by labelArchiveFlow.collectAsState()
+    val showsArchive = ArchiveInLabel.shows(folder == NoteFolder.NOTES, remindersOnly, selectedLabel)
+    val archiveLoading = showsArchive && labelArchive == null
+    val archivedInLabel = remember(labelArchive, selectedLabel, showsArchive) {
+        if (showsArchive) applyFilters(labelArchive.orEmpty(), "", emptySet(), selectedLabel) else emptyList()
+    }
+    val boardNotes = remember(loadedNotes, archivedInLabel) { loadedNotes + archivedInLabel }
     // Conflict copies whose note still waits for a choice (design A6): their card opens the comparison, and throwing
     // one away is choosing the version on this phone. Any other copy is a note like the rest.
     // Read again after every sync, also when the list itself did not change, and once more at the moment a copy is thrown away.
     val readWaitingCopies: suspend () -> Map<Uri, CloudSyncConflict> = {
         withContext(Dispatchers.IO) {
             runCatching {
-                val copies = loadedNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) }
+                val copies = boardNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) }
                 val waiting = if (copies.isEmpty()) emptyList() else CloudSyncManager.conflicts(context)
                 copies.mapNotNull { note -> CloudSyncManager.conflictOfCopy(context, note.uri, waiting)?.let { note.uri to it } }.toMap()
             }.getOrDefault(emptyMap())
@@ -1171,7 +1248,7 @@ private fun NotesListScreen(
     val readExtraCopies: suspend () -> Set<Uri>? = {
         withContext(Dispatchers.IO) {
             runCatching {
-                val copies = loadedNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) && it.space == null }
+                val copies = boardNotes.filter { it.filename.contains(CLOUD_CONFLICT_MARK) && it.space == null }
                 if (copies.isEmpty()) emptySet()
                 else if (!CloudSyncManager.conflictsKnown(context)) null
                 else CloudSyncManager.conflicts(context, paused = true).let { waiting -> copies.filter { CloudSyncManager.conflictOfCopy(context, it.uri, waiting) == null }.map { it.uri }.toSet() }
@@ -1183,12 +1260,12 @@ private fun NotesListScreen(
     var extraCopies by remember { mutableStateOf(emptySet<Uri>()) }
     var extraCopyTarget by remember { mutableStateOf<NoteSummary?>(null) }
     // While it is not known which copies are extra, the ones that were stay so: a copy does not start to wait again for the cloud version it holds.
-    LaunchedEffect(loadedNotes, syncTick) {
+    LaunchedEffect(boardNotes, syncTick) {
         waitingCopies = readWaitingCopies()
         readExtraCopies()?.let { extraCopies = it }
     }
-    val tagsByFrequency = remember(loadedNotes) {
-        loadedNotes.flatMap { it.meta.allTags }
+    val tagsByFrequency = remember(boardNotes) {
+        boardNotes.flatMap { it.meta.allTags }
             .groupingBy { it }.eachCount()
             .entries
             .sortedWith(
@@ -1197,8 +1274,8 @@ private fun NotesListScreen(
             )
             .map { it.key }
     }
-    val allTagsAlpha = remember(loadedNotes) {
-        loadedNotes.flatMap { it.meta.allTags }
+    val allTagsAlpha = remember(boardNotes) {
+        boardNotes.flatMap { it.meta.allTags }
             .distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
     }
     val allLabels = remember(loadedNotes, storedLabels) {
@@ -1217,6 +1294,8 @@ private fun NotesListScreen(
             !remindersOnly || !it.meta.reminder.isNullOrBlank()
         }
     }
+    val filteredArchive = remember(archivedInLabel, searchQuery, selectedTags) { applyFilters(archivedInLabel, searchQuery, selectedTags, null) }
+    val archivedUris = remember(archivedInLabel) { archivedInLabel.map { it.uri }.toSet() }
 
     // Selection-helpers — gewone lambdas (geen @Composable) zodat ze in callbacks/
     // dialog-onConfirm-handlers gebruikt kunnen worden.
@@ -1238,7 +1317,7 @@ private fun NotesListScreen(
         selectedNoteUris = setOf(uri)
     }
     val selectAll: () -> Unit = {
-        selectedNoteUris = filtered.filter { it.space == null }.map { it.uri }.toSet()
+        selectedNoteUris = (filtered + filteredArchive).filter { it.space == null }.map { it.uri }.toSet()
     }
     val onCardClick: (NoteSummary) -> Unit = { note ->
         if (selectionMode) {
@@ -1246,7 +1325,7 @@ private fun NotesListScreen(
         } else {
             // Kaartvolgorde zoals het grid rendert (gepind eerst, dan de rest) —
             // daarmee kan de editor naar de vorige/volgende notitie navigeren.
-            val ordered = filtered.filter { it.meta.pinned } + filtered.filter { !it.meta.pinned }
+            val ordered = filtered.filter { it.meta.pinned } + filtered.filter { !it.meta.pinned } + filteredArchive
             onOpenNote(note, ordered.map { it.uri })
         }
     }
@@ -1364,6 +1443,7 @@ private fun NotesListScreen(
                 val result = withContext(Dispatchers.IO) {
                     Storage.noteWriteMutex.withLock { Storage.archiveNote(context, note.uri) }
                 }
+                result.onSuccess { onNoteMoved(note.uri, it, true) }
                 Toast.makeText(
                     context,
                     result.fold({ context.getString(R.string.toast_archived) }, { context.getString(R.string.toast_error, it.message ?: "") }),
@@ -1390,6 +1470,7 @@ private fun NotesListScreen(
                 val result = withContext(Dispatchers.IO) {
                     Storage.noteWriteMutex.withLock { Storage.restoreNote(context, note.uri) }
                 }
+                result.onSuccess { onNoteMoved(note.uri, it, false) }
                 if (result.isSuccess) withContext(Dispatchers.IO) { ReminderScheduler.rescheduleAll(context) }
                 Toast.makeText(
                     context,
@@ -1438,17 +1519,18 @@ private fun NotesListScreen(
         containerColor = Color.Transparent,
         topBar = {
             if (selectionMode) {
+                val restores = folder != NoteFolder.NOTES || ArchiveInLabel.restores(selectedNoteUris, archivedUris)
                 SelectionTopBar(
                     selectedCount = selectedNoteUris.size,
-                    canSelectAll = selectedNoteUris.size < filtered.size,
+                    canSelectAll = selectedNoteUris.size < filtered.size + filteredArchive.size,
                     canBulkAct = selectedNoteUris.isNotEmpty(),
                     onExit = exitSelection,
                     onSelectAll = selectAll,
                     onLabels = { bulkLabelsOpen = true },
                     onColor = { bulkColorOpen = true },
-                    restoreMode = folder != NoteFolder.NOTES,
+                    restoreMode = restores,
                     onArchive = {
-                        if (folder == NoteFolder.NOTES) {
+                        if (!restores) {
                             showBulkArchiveDialog = true
                         } else {
                             val toRestore = selectedNoteUris.toList()
@@ -1456,7 +1538,7 @@ private fun NotesListScreen(
                                 val (ok, fail) = bulkPerform(toRestore) { uri ->
                                     withContext(Dispatchers.IO) {
                                         Storage.noteWriteMutex.withLock { Storage.restoreNote(context, uri) }
-                                    }
+                                    }.onSuccess { onNoteMoved(uri, it, false) }.map { }
                                 }
                                 // Restored URIs are in Notes, regardless of the currently displayed folder.
                                 if (ok > 0) withContext(Dispatchers.IO) {
@@ -1788,7 +1870,7 @@ private fun NotesListScreen(
                     onAction = onRefresh,
                 )
                 is NotesUiState.Loaded -> {
-                    if (s.notes.isEmpty()) {
+                    if (s.notes.isEmpty() && archivedInLabel.isEmpty() && !archiveLoading) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             StartOverNotice()
                             if (folder != NoteFolder.TRASH) ClearedCopiesLine(onOpenTrash = { navigate(NoteFolder.TRASH, false, null) })
@@ -1802,7 +1884,7 @@ private fun NotesListScreen(
                         }
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel) && !paperTipClosed && filtered.isNotEmpty()) {
+                            if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel) && !paperTipClosed && (filtered.isNotEmpty() || filteredArchive.isNotEmpty())) {
                                 PaperDrawerTip(onClose = {
                                     paperTipClosed = true
                                     context.getSharedPreferences(PAPER_PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(PAPER_TIP_CLOSED, true).apply()
@@ -1847,17 +1929,20 @@ private fun NotesListScreen(
                                 }
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(pullState.nestedScrollConnection)) {
-                                if (filtered.isEmpty()) {
+                                if (filtered.isEmpty() && archiveLoading) LoadingSpinner()
+                                else if (filtered.isEmpty() && filteredArchive.isEmpty()) {
                                     // A drawer without papers yet explains itself instead of saying nothing matched.
                                     if (folder == NoteFolder.NOTES && PaperDrawer.isPaperDrawer(selectedLabel) && searchQuery.isBlank()) PaperDrawerIntro(onScan = onScanDocument)
                                     else CenteredText(stringResource(R.string.empty_no_results))
                                 } else {
                                     NotesGrid(
                                         notes = filtered,
+                                        archivedNotes = filteredArchive,
                                         firstPinModifier = Modifier.onGloballyPositioned { tutorialAnchors[TutorialTarget.PIN] = it.boundsInRoot() },
                                         selectionMode = selectionMode,
                                         selectedUris = selectedNoteUris,
-                                        manualMode = sortMode == NoteSortMode.MANUAL && folder != NoteFolder.TRASH,
+                                        // Archived cards do not drag: a drop can number the whole archive again, thousands of notes.
+                                        manualMode = sortMode == NoteSortMode.MANUAL && folder == NoteFolder.NOTES,
                                         oneColumn = oneColumn,
                                         straightCards = straightCards,
                                         cardImages = cardImages,
@@ -1954,20 +2039,21 @@ private fun NotesListScreen(
         )
     }
     if (showBulkArchiveDialog) {
+        // Notes chosen from both parts of a label: the archived ones stay where they are.
+        val toArchive = ArchiveInLabel.moves(selectedNoteUris, archivedUris)
         AlertDialog(
             onDismissRequest = { showBulkArchiveDialog = false },
-            title = { Text(stringResource(R.string.bulk_archive_title, selectedNoteUris.size)) },
+            title = { Text(stringResource(R.string.bulk_archive_title, toArchive.size)) },
             text = { Text(stringResource(R.string.bulk_archive_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     showBulkArchiveDialog = false
-                    val toArchive = selectedNoteUris.toList()
                     scope.launch {
                         val (ok, fail) = bulkPerform(toArchive) { uri ->
                             ReminderScheduler.cancel(context, uri)
                             withContext(Dispatchers.IO) {
                                 Storage.noteWriteMutex.withLock { Storage.archiveNote(context, uri) }
-                            }
+                            }.onSuccess { onNoteMoved(uri, it, true) }.map { }
                         }
                         val msg = if (fail == 0) {
                             context.getString(R.string.toast_bulk_archived, ok)
@@ -2041,7 +2127,10 @@ private fun NotesListScreen(
                         withContext(Dispatchers.IO) {
                             Storage.noteWriteMutex.withLock { Storage.deleteOrTrashNote(context, uri, attachments) }
                         }.also { result ->
-                            if (result.isSuccess) deleted += uri
+                            if (result.isSuccess) {
+                                deleted += uri
+                                onArchivedChanged(uri) { null }
+                            }
                             deleteProgress = deleteProgress?.let { it.copy(done = it.done + 1) }
                         }
                     }
@@ -2219,7 +2308,7 @@ private fun NotesListScreen(
     }
     if (bulkColorOpen) {
         // Like Keep: long-press cards, then pick one color for all of them.
-        val colors = loadedNotes.filter { it.uri in actionUris }.map { it.meta.color }.distinct()
+        val colors = boardNotes.filter { it.uri in actionUris }.map { it.meta.color }.distinct()
         ColorPickerDialog(
             current = colors.singleOrNull(),
             dark = dark,
@@ -2230,7 +2319,7 @@ private fun NotesListScreen(
                     val (ok, fail) = bulkPerform(uris) { uri ->
                         withContext(Dispatchers.IO) {
                             Storage.noteWriteMutex.withLock { Storage.setNoteColor(context, uri, picked) }
-                        }
+                        }.onSuccess { onArchivedChanged(uri) { it.copy(meta = it.meta.copy(color = picked)) } }
                     }
                     if (fail > 0) Toast.makeText(context, context.getString(R.string.toast_bulk_partial, ok, fail), Toast.LENGTH_SHORT).show()
                     finishAction()
@@ -2241,7 +2330,7 @@ private fun NotesListScreen(
         )
     }
     if (bulkLabelsOpen) {
-        val chosen = loadedNotes.filter { it.uri in actionUris }
+        val chosen = boardNotes.filter { it.uri in actionUris }
         val memberships = chosen.flatMap { it.meta.labels }.distinctBy { it.lowercase() }
         val common = memberships.filter { label -> chosen.all { note -> note.meta.labels.any { it.equals(label, true) } } }.toSet()
         LabelAssignmentSheet(
@@ -2254,6 +2343,8 @@ private fun NotesListScreen(
                     withContext(Dispatchers.IO) {
                         if (added.isEmpty() && removed.isEmpty()) Result.success(Unit)
                         else Storage.updateLabels(context, uri, added, removed).map { Unit }
+                    }.onSuccess {
+                        onArchivedChanged(uri) { note -> note.copy(meta = note.meta.copy(labels = note.meta.labels.filterNot { label -> removed.any { it.equals(label, true) } })) }
                     }
                 }
                 onRefresh()
@@ -2284,7 +2375,10 @@ private fun NotesListScreen(
                     result.onSuccess {
                         Toast.makeText(context, context.getString(if (copy) R.string.toast_copied_to else R.string.toast_moved_to, shownFolder), Toast.LENGTH_SHORT).show()
                         // The note left JotDrop, so its reminder goes with it.
-                        if (!copy) ReminderScheduler.cancel(context, uri)
+                        if (!copy) {
+                            ReminderScheduler.cancel(context, uri)
+                            onArchivedChanged(uri) { null }
+                        }
                     }.onFailure { err ->
                         Toast.makeText(context, context.getString(R.string.toast_error, err.message ?: ""), Toast.LENGTH_LONG).show()
                     }
@@ -2343,6 +2437,7 @@ private suspend fun bulkPerform(
 @Composable
 private fun NotesGrid(
     notes: List<NoteSummary>,
+    archivedNotes: List<NoteSummary>,
     firstPinModifier: Modifier,
     selectionMode: Boolean,
     selectedUris: Set<Uri>,
@@ -2507,7 +2602,7 @@ private fun NotesGrid(
                 x >= info.offset.x && x <= info.offset.x + info.size.width &&
                 position.y >= info.offset.y && position.y <= info.offset.y + info.size.height
         }
-        val note = ordered.firstOrNull { item?.key == noteKey(it) }
+        val note = ordered.firstOrNull { item?.key == noteKey(it) } ?: archivedNotes.firstOrNull { item?.key == noteKey(it) }
         if (item != null && note != null) note to Offset(x - item.offset.x, position.y - item.offset.y)
         else null
     }
@@ -2516,9 +2611,10 @@ private fun NotesGrid(
     val longPressHitTest by rememberUpdatedState(hitTest)
     val longPressAction by rememberUpdatedState(onCardLongClick)
     val gridGesture = if (manualMode) Modifier.noteGridDragGestures(
-        notes = notes,
+        notes = notes + archivedNotes,
         selectionMode = selectionMode,
         hitTest = hitTest,
+        canDrag = { it !in archivedNotes },
         onClick = onCardClick,
         onLongPress = onCardLongClick,
         onDragStart = handleDragStart,
@@ -2530,6 +2626,40 @@ private fun NotesGrid(
     // The last card can scroll clear of the floating buttons (#131): room below it from the top of the buttons down, plus 8dp.
     var gridBottom by remember { mutableStateOf<Float?>(null) }
     val fabRoom = with(density) { ((gridBottom ?: 0f) - (fabTop ?: Float.MAX_VALUE)).coerceAtLeast(0f).toDp() }
+    val firstCardUri = (ordered.firstOrNull { it.meta.pinned } ?: ordered.firstOrNull())?.uri
+    val card: @Composable LazyStaggeredGridItemScope.(NoteSummary, Boolean) -> Unit = { note, archivedCard ->
+            NoteCard(
+                note = note,
+                darkTheme = dark,
+                selectionMode = selectionMode,
+                isSelected = note.uri in selectedUris,
+                isDragPlaceholder = note.uri == draggingUri,
+                isDropTarget = note.uri == dropTarget,
+                modifier = if (manualMode && !archivedCard) Modifier.animateItemPlacement(
+                    animationSpec = placementSpec,
+                ) else Modifier,
+                manualMode = manualMode,
+                onClick = { onCardClick(note) },
+                onLongClick = { onCardLongClick(note) },
+                onPinClick = { onTogglePin(note) },
+                pinModifier = if (note.uri == firstCardUri) firstPinModifier else Modifier,
+                onChecklistClick = { index -> onToggleChecklist(note, index) },
+                onUrlClick = onUrlClick,
+                onLabelClick = onLabelClick,
+                onTagClick = onTagClick,
+                onResolveConflict = { onResolveConflict(note) },
+                resolvable = note.uri in resolvable,
+                onExtraCopy = { onExtraCopy(note) },
+                extraCopy = note.uri in extraCopies,
+                cardActions = if (archivedCard) cardActionsFor(NoteFolder.ARCHIVE) else cardActions,
+                onCardAction = { action -> onCardAction(note, action) },
+                archived = archivedCard,
+                straight = straightCards,
+                showImages = cardImages,
+                droppedAt = droppedAt[noteKey(note)],
+                sealedAt = sealedAt[noteKey(note)],
+            )
+    }
     Box(Modifier.fillMaxSize().onGloballyPositioned { gridBottom = it.boundsInRoot().bottom }.then(gridGesture)) {
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(columnCount),
@@ -2541,80 +2671,22 @@ private fun NotesGrid(
     ) {
         val pinned = ordered.filter { it.meta.pinned }
         val rest = ordered.filter { !it.meta.pinned }
-        val firstCard = pinned.firstOrNull() ?: rest.firstOrNull()
         if (pinned.isNotEmpty()) {
             item(span = StaggeredGridItemSpan.FullLine, key = "label-pinned") {
                 SectionLabel(stringResource(R.string.section_pinned))
             }
-            items(pinned, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note ->
-                NoteCard(
-                    note = note,
-                    darkTheme = dark,
-                    selectionMode = selectionMode,
-                    isSelected = note.uri in selectedUris,
-                    isDragPlaceholder = note.uri == draggingUri,
-                    isDropTarget = note.uri == dropTarget,
-                    modifier = if (manualMode) Modifier.animateItemPlacement(
-                        animationSpec = placementSpec,
-                    ) else Modifier,
-                    manualMode = manualMode,
-                    onClick = { onCardClick(note) },
-                    onLongClick = { onCardLongClick(note) },
-                    onPinClick = { onTogglePin(note) },
-                    pinModifier = if (note === firstCard) firstPinModifier else Modifier,
-                    onChecklistClick = { index -> onToggleChecklist(note, index) },
-                    onUrlClick = onUrlClick,
-                    onLabelClick = onLabelClick,
-                    onTagClick = onTagClick,
-                    onResolveConflict = { onResolveConflict(note) },
-                    resolvable = note.uri in resolvable,
-                    onExtraCopy = { onExtraCopy(note) },
-                    extraCopy = note.uri in extraCopies,
-                    cardActions = cardActions,
-                    onCardAction = { action -> onCardAction(note, action) },
-                    archived = archived,
-                    straight = straightCards,
-                    showImages = cardImages,
-                    droppedAt = droppedAt[noteKey(note)],
-                    sealedAt = sealedAt[noteKey(note)],
-                )
-            }
+            items(pinned, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note -> card(note, archived) }
             item(span = StaggeredGridItemSpan.FullLine, key = "label-other") {
                 SectionLabel(stringResource(R.string.section_other))
             }
         }
-        items(rest, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note ->
-            NoteCard(
-                note = note,
-                darkTheme = dark,
-                selectionMode = selectionMode,
-                isSelected = note.uri in selectedUris,
-                isDragPlaceholder = note.uri == draggingUri,
-                isDropTarget = note.uri == dropTarget,
-                modifier = if (manualMode) Modifier.animateItemPlacement(
-                    animationSpec = placementSpec,
-                ) else Modifier,
-                manualMode = manualMode,
-                onClick = { onCardClick(note) },
-                onLongClick = { onCardLongClick(note) },
-                onPinClick = { onTogglePin(note) },
-                pinModifier = if (note === firstCard) firstPinModifier else Modifier,
-                onChecklistClick = { index -> onToggleChecklist(note, index) },
-                onUrlClick = onUrlClick,
-                onLabelClick = onLabelClick,
-                onTagClick = onTagClick,
-                onResolveConflict = { onResolveConflict(note) },
-                resolvable = note.uri in resolvable,
-                onExtraCopy = { onExtraCopy(note) },
-                extraCopy = note.uri in extraCopies,
-                cardActions = cardActions,
-                onCardAction = { action -> onCardAction(note, action) },
-                archived = archived,
-                straight = straightCards,
-                showImages = cardImages,
-                droppedAt = droppedAt[noteKey(note)],
-                sealedAt = sealedAt[noteKey(note)],
-            )
+        items(rest, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note -> card(note, archived) }
+        // A word, not a colour, marks where the archived notes of a label start, as Keep has it.
+        if (archivedNotes.isNotEmpty()) {
+            item(span = StaggeredGridItemSpan.FullLine, key = "label-archive") {
+                SectionLabel(stringResource(R.string.nav_archive))
+            }
+            items(archivedNotes, key = { noteKey(it) }, contentType = { noteContentType(it) }) { note -> card(note, true) }
         }
     }
     if (draggedNote != null && dragSize.width > 0 && dragSize.height > 0) {
@@ -2716,6 +2788,7 @@ private fun Modifier.noteGridDragGestures(
     notes: List<NoteSummary>,
     selectionMode: Boolean,
     hitTest: (Offset) -> Pair<NoteSummary, Offset>?,
+    canDrag: (NoteSummary) -> Boolean,
     onClick: (NoteSummary) -> Unit,
     onLongPress: (NoteSummary) -> Unit,
     onDragStart: (NoteSummary, Offset) -> Unit,
@@ -2754,6 +2827,12 @@ private fun Modifier.noteGridDragGestures(
             if (timedOut != null) {
                 // Geen long-press: alleen een tap (up zonder beweging) opent de kaart.
                 if (releasedWithoutMove && !childHandledTap) onClick(note)
+                return@awaitEachGesture
+            }
+
+            if (!canDrag(note)) {
+                onLongPress(note)
+                consumeRest(down.id)
                 return@awaitEachGesture
             }
 
@@ -2820,12 +2899,16 @@ private fun Modifier.noteGridLongPress(
         }
         if (notLong != null) return@awaitEachGesture
         onLongPress(note)
-        // The rest of this touch is ours, so the card or its text does not open the note on lift and the list stays put.
-        while (true) {
-            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-            change.consume()
-            if (change.changedToUpIgnoreConsumed()) break
-        }
+        consumeRest(down.id)
+    }
+}
+
+/** The rest of a touch after a long press is ours, so the card or its text does not open the note on lift and the list stays put. */
+private suspend fun AwaitPointerEventScope.consumeRest(id: PointerId) {
+    while (true) {
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == id } ?: break
+        change.consume()
+        if (change.changedToUpIgnoreConsumed()) break
     }
 }
 

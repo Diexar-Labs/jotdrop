@@ -29,6 +29,7 @@
     <string name="nav_create_label">Crear etiqueta</string>
     <string name="nav_assign_label">Añadir etiqueta a notas seleccionadas</string>
     <string name="nav_archive">Archivo</string>
+    <string name="note_in_archive">Nota en el archivo</string>
     <string name="nav_trash">Papelera</string>
     <string name="nav_help">Ayuda y comentarios</string>
     <string name="nav_feedback">Reportar un problema</string>
