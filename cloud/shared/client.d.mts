@@ -16,6 +16,16 @@ export class CloudError extends Error {
   devices?: unknown;
   /** With code 'restart-waiting': from when starting over can be finished. */
   readyAt?: unknown;
+  /** With code 'device-limit': how many devices the plan syncs. */
+  deviceLimit?: unknown;
+  /** With code 'device-limit' while signing in: JotDrop Plus can be bought right there. */
+  checkout?: unknown;
+  founderPrice?: unknown;
+  familyCheckout?: unknown;
+  /** `{ month, year }`, in euros and dollars alike (a founder price only in euros); an older server leaves it out. */
+  prices?: unknown;
+  /** With code 'device-limit': there is a subscription already, waiting for its payment. */
+  subscribed?: unknown;
 }
 
 export function validateUrl(value: string): string;

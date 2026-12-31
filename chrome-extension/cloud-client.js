@@ -192,7 +192,7 @@
       throw new CloudError("The server did not return a valid response.", response.status);
     }
     if (!result || typeof result !== "object" || Array.isArray(result)) throw new CloudError("The server did not return a valid response.", response.status);
-    if (!response.ok) throw Object.assign(new CloudError(typeof result.error === "string" ? result.error : "Cloud request failed.", response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt, deviceLimit: result.deviceLimit, checkout: result.checkout, founderPrice: result.founderPrice, familyCheckout: result.familyCheckout, subscribed: result.subscribed });
+    if (!response.ok) throw Object.assign(new CloudError(typeof result.error === "string" ? result.error : "Cloud request failed.", response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt, deviceLimit: result.deviceLimit, checkout: result.checkout, founderPrice: result.founderPrice, familyCheckout: result.familyCheckout, prices: result.prices, subscribed: result.subscribed });
     return result;
   }
   async function uploadPath(prepared) {

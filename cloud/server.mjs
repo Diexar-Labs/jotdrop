@@ -594,6 +594,9 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   };
   // Abandoned payments do not use a founder place.
   const founderPrice = () => Boolean(stripe?.founderYearPrice) && one('SELECT COUNT(DISTINCT vaultId) AS count FROM subscriptions WHERE paidUntil>0').count < (stripe.founderLimit ?? 500);
+  // What JotDrop Plus costs, for an app that sells it on the wall: an installed app must not carry an amount that can change
+  // here. The same numbers in euros and in dollars, except the founder price, which is in euros only. As in web/app.js.
+  const plusPrices = () => ({ month: 3.99, year: founderPrice() ? 29 : 39 });
   const stripeCall = (path, init = {}, timeout = 15000) => fetcher(`https://api.stripe.com/v1${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${stripe.secretKey}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(timeout) });
   function checkoutChoice(value) {
     requireValue(value && typeof value === 'object' && ['month', 'year'].includes(value.interval) && [undefined, 'plus', 'family'].includes(value.plan) && [undefined, 'eur', 'usd'].includes(value.currency), 'Choose a monthly or yearly plan');
@@ -640,7 +643,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
       return [200, { url: await startCheckout(vaultId, choice, origin, 'wall') }];
     }
     // Only what is sold: the wall shows its buttons from this. A subscription that waits for its payment is not sold again.
-    if (stripe) Object.assign(refused.extra, subscribed(refused.limit.vaultId) ? { subscribed: true } : { checkout: true, founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0 });
+    if (stripe) Object.assign(refused.extra, subscribed(refused.limit.vaultId) ? { subscribed: true } : { checkout: true, founderPrice: founderPrice(), familyCheckout: familyPrices.length > 0, prices: plusPrices() });
     throw refused;
   }
   // Stripe signs "<timestamp>.<body>" with the webhook secret; older events are refused, so a copied one cannot be replayed.

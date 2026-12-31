@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -106,6 +106,8 @@ test('the wall of a full account can sell Plus: a payment page, no device, and t
   const refused = await verify();
   assert.equal(refused.status, 403);
   assert.deepEqual([refused.body.code, refused.body.checkout, refused.body.founderPrice, refused.body.familyCheckout], ['device-limit', true, true, true]);
+  // The amounts come along, for the apps that are installed: they never carry a price of their own.
+  assert.deepEqual(refused.body.prices, { month: 3.99, year: 29 });
 
   const paying = await verify({ checkout: MONTH });
   assert.deepEqual([paying.status, paying.body], [200, { url: 'https://checkout.stripe.com/c/pay/cs_1' }]);
@@ -273,7 +275,7 @@ test('the shared client: the refusal says what is sold, a purchase gives the pay
   const cloud = await fixture(t), email = 'ann@example.test', password = 'correct horse battery staple', deviceName = 'Web browser';
   const { client: phone, recoveryCode } = await confirmSignup(await startSignUp({ url: cloud.url, email, password, deviceName: 'Phone' }), cloud.lastCode(email, 'verify'));
   const page = /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_\d$/, checkout = { interval: 'year', plan: 'plus', currency: 'eur' };
-  const full = (error) => error.code === 'device-limit' && error.deviceLimit === 1 && error.devices.length === 1 && error.checkout === true && error.founderPrice === true && error.familyCheckout === true;
+  const full = (error) => error.code === 'device-limit' && error.deviceLimit === 1 && error.devices.length === 1 && error.checkout === true && error.founderPrice === true && error.familyCheckout === true && error.prices.year === 29;
 
   const pending = await startLogIn({ url: cloud.url, email, password, deviceName }), code = cloud.lastCode(email, 'login');
   await assert.rejects(confirmLogin(pending, code), full);
@@ -313,6 +315,19 @@ test('nothing is sold where the sign-in could not go on after paying: with a new
   for (const refused of refusals) assert.deepEqual([refused.status, refused.body.code, refused.body.checkout], [403, 'device-limit', undefined]);
   assert.equal((await complete({ checkout: MONTH })).status, 400);
   assert.equal(cloud.sessions.length, 0);
+});
+
+test('the amounts on the wall are those of the web app, and the founder price ends with its places', async (t) => {
+  const web = await readFile(new URL('./web/app.js', import.meta.url), 'utf8');
+  const amount = (key) => Number(new RegExp(`'${key}': \\{ title: 'JotDrop Plus', price: \\(\\) => \`\\$\\{money\\(([\\d.]+)\\)\\}`).exec(web)[1]);
+  const founder = Number(/FOUNDER_PRICES = \{ 'plus-year': '€(\d+) per year/.exec(web)[1]);
+  const cloud = await fixture(t);
+  const ann = await signUp(cloud, 'ann'), bob = await signUp(cloud, 'bob'), refused = async (owner) => (await (await logIn(cloud, owner))()).body;
+  assert.deepEqual((await refused(ann)).prices, { month: amount('plus-month'), year: founder });
+  // The only founder place goes to Bob; the next one sees the normal price.
+  await cloud.stripeHas('sub_bob', bob, { periodEnd: Math.floor((cloud.now() + 30 * DAY) / 1000) });
+  const next = await refused(ann);
+  assert.deepEqual([next.founderPrice, next.prices], [false, { month: amount('plus-month'), year: amount('plus-year') }]);
 });
 
 test('a server without payments offers none, and the family plan only where it is sold', async (t) => {

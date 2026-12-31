@@ -28,7 +28,7 @@ export function confirmSignup(pending: SignupPending, code: string, options?: Wi
 export function confirmSignup(pending: { url: string; signupId: string; vaultId: string }, code: string, options?: WithFetcher): Promise<{ vaultId: string }>;
 export function logIn(options: { url: string; email: string; password: string; deviceName: string; fetcher?: Fetcher }): Promise<LoginPending>;
 export function confirmLogin(pending: LoginPending, code: string, options?: WithFetcher & { replaceDeviceId?: string; checkout?: undefined }): Promise<CloudClient>;
-export function confirmLogin(pending: LoginPending, code: string, options: WithFetcher & { checkout: Checkout }): Promise<CloudClient | PaymentPage>;
+export function confirmLogin(pending: LoginPending, code: string, options: WithFetcher & { replaceDeviceId?: string; checkout?: Checkout }): Promise<CloudClient | PaymentPage>;
 export function accountInfo(client: CloudClient): Promise<AccountInfo>;
 export function changePassword(client: CloudClient, options: { currentPassword: string; newPassword: string; signOutOtherDevices?: boolean }): Promise<CloudAnswer>;
 export function newRecoveryCode(client: CloudClient, options?: { password?: string }): Promise<string>;
@@ -48,10 +48,10 @@ export function providerTicket(options: { url: string; ticket: string; verifier:
 export function providerSignUp(signIn: ProviderSignIn, options: { deviceName: string; newsletter?: boolean }, more?: WithFetcher): Promise<Connected>;
 export function providerApproval(signIn: ProviderSignIn, options?: WithFetcher): Promise<ApprovalPending>;
 export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; replaceDeviceId?: string; checkout?: undefined }, more?: WithFetcher): Promise<CloudClient>;
-export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; checkout: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
+export function providerRecover(signIn: ProviderSignIn, options: { recoveryCode: string; deviceName: string; replaceDeviceId?: string; checkout?: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
 export function checkApproval(pending: ApprovalPending, options?: WithFetcher): Promise<Approved | null>;
 export function completeApproval(approved: Approved, options: { newPassword?: string; deviceName: string; replaceDeviceId?: string; checkout?: undefined }, more?: WithFetcher): Promise<CloudClient>;
-export function completeApproval(approved: Approved, options: { deviceName: string; checkout: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
+export function completeApproval(approved: Approved, options: { newPassword?: string; deviceName: string; replaceDeviceId?: string; checkout?: Checkout }, more?: WithFetcher): Promise<CloudClient | PaymentPage>;
 export function listApprovals(client: CloudClient): Promise<WaitingDevice[]>;
 export function approveDevice(client: CloudClient, approval: { id: string; publicKey: string }): Promise<CloudAnswer>;
 export function rejectDevice(client: CloudClient, id: string): Promise<CloudAnswer>;
