@@ -1,7 +1,6 @@
-An archived note now stays in its label.
+Labels are updated much faster.
 
-• Open a label and its archived notes are at the bottom, under "Archive". Open one and it says "Note in Archive".
-• Archived cards can no longer be dragged.
-• More than 5,000 notes? JotDrop now remembers what it has read, so it does not read them all again each time.
+• Each time you opened the app, JotDrop read every note again to look for labels, in the background. Now it only reads what is new or changed. With thousands of notes that can save minutes.
+• Also new since 0.28.108: an archived note stays in its label, at the bottom under "Archive".
 
-The first time you open this version, JotDrop reads your archive in the background. With thousands of notes that can take a few minutes. You can use your notes meanwhile.
+The first time you open this version, JotDrop may read your archive in the background. With thousands of notes that can take a few minutes. You can use your notes meanwhile.
