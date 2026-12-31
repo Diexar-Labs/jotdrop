@@ -116,7 +116,7 @@ export class JotDropSettingTab extends PluginSettingTab {
     renderOtherDevices(places);
     if (this.plugin.cloud?.signedIn) void this.plugin.cloud.connectedApps(true).then((apps) => {
       places.empty();
-      if (!renderOtherDevices(places, apps)) elsewhere.remove();
+      if (!renderOtherDevices(places, apps, this.plugin.cloud?.plusForMore)) elsewhere.remove();
     });
 
     new Setting(containerEl)

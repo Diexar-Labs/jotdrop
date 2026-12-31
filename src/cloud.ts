@@ -4,9 +4,10 @@ import { ConfirmModal } from "./confirmModal";
 import { CloudClient } from "../cloud/shared/client.mjs";
 import { acceptInvite, blockMember, createSpace, deleteSpace, leaveSpace, listSpaces, makeInvite, readInvite, removeMember, replaceSpace, reportSpace, saveSpacePrefs, setMemberName, spaceClient, spaceDetails, takeOverSpace, withdrawInvite } from "../cloud/shared/spaces.mjs";
 import { accountInfo, availableProviders, cancelRestart, checkApproval, completeApproval, confirmLogin, confirmSignup, logIn, personCheckKey, providerApproval, providerRecover, providerSignUp, providerTicket, requestApproval, resetWithRecoveryCode, signUp, startOver, startProviderSignIn, startReset } from "../cloud/shared/account.mjs";
-import type { LoginPending, SignupPending, WaitingRestart } from "../cloud/shared/account.mjs";
+import type { Checkout, LoginPending, PaymentPage, SignupPending, WaitingRestart } from "../cloud/shared/account.mjs";
 import { AuthenticatorModal, RecoveryCodeModal } from "./cloudAccount";
-import { OtherDevicesModal } from "./otherDevices";
+import { OtherDevicesModal, type PlusForMore } from "./otherDevices";
+import { currencyFor, type FullAccount, offers, plusForMore, readFullAccount, replaceLabel, replaceQuestion, wallText, wallTitle } from "./planWall";
 import { ConflictReviewModal, MissingReviewModal, TimeMachineModal } from "./cloudReview";
 import { type Envelope, base64ToBytes, decryptEnvelope, isSpacePath, MAX_CHUNKED_BYTES, MAX_FILE_BYTES, objectId, sha256Hex } from "../cloud/shared/crypto.mjs";
 import { cloudTimeline, conflictOriginal, copyName, fromHex, hash, isPreserved, remoteFiles, restorePlan, syncFolder, syncPath, unavailable } from "../cloud/shared/sync.mjs";
@@ -536,6 +537,8 @@ export class CloudController {
   holdSkipped?: string;
   /** The apps this account ever connected, asked at most once an hour ({@link connectedApps}). */
   private apps?: { client: CloudClient; at: number; known: Promise<Set<string> | undefined> };
+  /** {@link plusForMore}, for the cloud that said it. */
+  private more?: { client: CloudClient; plus: { buy: boolean } | null };
   /** A sync asked for as a check: on hold, only a check (or 30 minutes) asks the cloud again. */
   private pendingCheck = false;
   /** "Sync here instead" on the board: the settings open with this device ticked and the choice in sight. */
@@ -783,18 +786,25 @@ export class CloudController {
 
   /**
    * The apps this account ever connected, as /devices names them ("android", "web", ...), signed-out ones too: who had an app
-   * knows it. Empty without an account, undefined when the cloud did not say.
+   * knows it. Empty without an account, undefined when the cloud did not say. Whether another device needs JotDrop Plus is
+   * read along with it ({@link plusForMore}).
    */
   async connectedApps(fresh = false): Promise<Set<string> | undefined> {
     await this.ready;
     const client = this.client;
     if (!client) return new Set();
     if (fresh || this.apps?.client !== client || Date.now() - this.apps.at >= 3_600_000) {
-      const known = (client.devices() as Promise<{ devices: HoldDevice[] }>).then(({ devices }) => new Set(devices.flatMap((device) => device.app ?? [])), () => undefined);
+      const known = Promise.all([client.devices() as Promise<{ devices: HoldDevice[] }>, client.status()]).then(([{ devices }, status]) => {
+        this.more = { client, plus: plusForMore(status.plan) };
+        return new Set(devices.flatMap((device) => device.app ?? []));
+      }, () => undefined);
       this.apps = { client, at: Date.now(), known };
     }
     return this.apps.known;
   }
+
+  /** Free with one device: another device needs JotDrop Plus, and the texts about other devices say so. Null when more devices sync, or while the cloud has not said. */
+  get plusForMore(): PlusForMore | null { return this.more?.plus && this.more.client === this.client ? { ...this.more.plus, website: this.website } : null; }
 
   /** The start-over that waits and was not put away here with "It was me": what the notice, the board and the settings show. */
   get restartWaiting(): WaitingRestart | null { return this.restartAsked && this.restartSeen !== this.restartAsked.requestedAt ? this.restartAsked : null; }
@@ -906,6 +916,7 @@ export class CloudController {
       // The plan first, before anything goes up: a device on hold stops here, also with an upload cut off by a restart.
       const cloudStatus = await client.status();
       this.learnRestart(cloudStatus.restart);
+      this.more = { client, plus: plusForMore(cloudStatus.plan) };
       if (await this.notePlan(client, state, cloudStatus.plan?.sync)) {
         state.message = HOLD_STATUS;
         await save();
@@ -1914,7 +1925,21 @@ class HoldSignInModal extends Modal {
 
 /** After the email and password: a new account waits for its email code, a login for its email or app code. */
 type Pending = (SignupPending | LoginPending) & { secondFactor?: string };
-type LimitError = { code?: string; message?: string; devices?: Array<{ id: string; name: string; lastSeenAt: string }> };
+/** What the person chose on the wall: the device to sign out, or JotDrop Plus. Never both. */
+type WallChoice = { replaceDeviceId?: string; checkout?: Checkout };
+/** A sign-in step that a full account can refuse. The server keeps its code or ticket, so the same step goes again with the choice. */
+type SignInStep = {
+  /** Signs in, or gives the address of the payment page when the choice is to buy. */
+  connect: (choice: WallChoice) => Promise<string | undefined>;
+  /** Only with a code from an authenticator app, which runs out while the wall shows: whether it probably did, and asking for a new one. */
+  isOld?: () => boolean;
+  renew?: (choice: WallChoice) => void;
+  /** The payment page that was opened here: from then on this step sells nothing again. */
+  page?: string;
+};
+// Half a minute after a code was typed the authenticator app shows another one, and until then the server still takes it.
+const CODE_FRESH_MS = 30_000;
+const SIGN_IN_EXPIRED = "The sign-in has expired. Start again.";
 
 /** Log in or create an account, with the email code, the free device limit, the recovery code and "forgot password". */
 /** The groups on this device, the people in them, and using an invitation link. */
@@ -2076,20 +2101,75 @@ class CloudSignInModal extends Modal {
     new Setting(el).setName("Email me news about JotDrop").addToggle((toggle) => toggle.setValue(false).onChange(set));
   }
 
-  /** At the free device limit this device takes the place of one the person no longer uses; `connect` repeats the step. */
-  private async withDeviceChoice(choices: HTMLElement, connect: (replaceDeviceId?: string) => Promise<void>): Promise<void> {
-    try { await connect(); }
+  /** The end of a sign-in step: the notes open here, or the address of the payment page when the answer is that. */
+  private async opened(answer: CloudClient | PaymentPage, email: string): Promise<string | undefined> {
+    if ("checkoutUrl" in answer) return answer.checkoutUrl;
+    await this.cloud.finishSignIn(answer, email);
+    this.done();
+    return undefined;
+  }
+
+  /** Runs a sign-in step. A full account refuses it: then the wall takes over this window, and the step goes again with the choice made there. */
+  private async signInWith(step: SignInStep, choice: WallChoice = {}): Promise<void> {
+    let page: string | undefined;
+    try { page = await step.connect(choice); }
     catch (error) {
-      const limit = error as LimitError;
-      if (limit.code !== "device-limit" || !limit.devices) throw error;
-      choices.empty();
-      choices.createEl("p", { text: `${limit.message} Choose the device this one replaces:` });
-      for (const device of limit.devices) {
-        new Setting(choices).setName(device.name).setDesc(`Last used ${new Date(device.lastSeenAt).toLocaleDateString()}`)
-          .addButton((choice) => choice.setButtonText("Sign out that device").onClick(() => this.busy(choice.buttonEl, () => connect(device.id))));
-      }
-      this.status("");
+      const full = readFullAccount(error);
+      if (!full) throw error;
+      if (step.page) this.paying(step, "Not confirmed yet. Wait a moment and try again.");
+      else this.wall(step, full);
+      return;
     }
+    if (!page) return;
+    step.page = page;
+    window.open(page);
+    this.paying(step);
+  }
+
+  /** The same from a button on the wall or on the payment screen. All `buttons` wait meanwhile: two tries would use the same code twice. */
+  private async goOn(step: SignInStep, choice: WallChoice, buttons: HTMLButtonElement[]): Promise<void> {
+    // The server counts a code that ran out as a wrong guess, so such a code is not sent.
+    if (step.isOld?.()) { step.renew?.(choice); return; }
+    for (const button of buttons) button.disabled = true;
+    this.status("Working securely on this device...");
+    try { await this.signInWith(step, choice); }
+    catch (error) {
+      if ((error as { status?: number }).status !== 401) this.status(error instanceof Error ? error.message : "Something went wrong. Try again.");
+      else if (step.renew) step.renew(choice);
+      else { this.form(); this.status(step.page ? "This sign-in has expired. JotDrop Plus turns on as soon as Stripe confirms your payment. Log in again to open your notes here." : SIGN_IN_EXPIRED); }
+    } finally { for (const button of buttons) button.disabled = false; }
+  }
+
+  /** A screen of the wall: what it is about, and one button per choice. */
+  private wallScreen(title: string, text: string): (label: string, run: () => unknown, cta?: boolean) => HTMLButtonElement {
+    const el = this.start(title);
+    el.createEl("p", { text });
+    this.message = createEl("p", { attr: { role: "status" } });
+    const choices = el.createDiv({ cls: "jotdrop-wall" });
+    el.appendChild(this.message);
+    return (label, run, cta = false) => {
+      const button = choices.createEl("button", { text: label, cls: cta ? "mod-cta" : "" });
+      button.addEventListener("click", () => { void run(); });
+      return button;
+    };
+  }
+
+  /** The wall (Hand-off/ontwerp-free-een-apparaat.md, deel 5): JotDrop Plus, which takes no device place, or this device in the place of another one. */
+  private wall(step: SignInStep, full: FullAccount): void {
+    const currency = currencyFor(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const add = this.wallScreen(wallTitle(full), wallText(full, currency)), buttons: HTMLButtonElement[] = [];
+    for (const { interval, label } of offers(full, currency)) buttons.push(add(label, () => this.goOn(step, { checkout: { interval, plan: "plus", currency } }, buttons), true));
+    for (const device of full.devices) buttons.push(add(replaceLabel(full, device), () => {
+      new ConfirmModal(this.app, { title: `Sign out ${device.name}?`, message: replaceQuestion(device), confirmLabel: "Sign out that device" }, () => this.goOn(step, { replaceDeviceId: device.id }, buttons)).open();
+    }));
+    buttons.push(add("Cancel", () => this.form()));
+  }
+
+  /** The payment page is open in the browser; this window keeps the sign-in, so nobody logs in again after paying. It never asks the server by itself. */
+  private paying(step: SignInStep, status = ""): void {
+    const add = this.wallScreen("Finish paying in your browser", "JotDrop Plus turns on as soon as Stripe confirms your payment. Then come back to this window and choose \"I have paid\": your notes open here."), buttons: HTMLButtonElement[] = [];
+    buttons.push(add("I have paid", () => this.goOn(step, {}, buttons), true), add("Open the payment page again", () => { window.open(step.page); }), add("Cancel", () => this.form()));
+    this.status(status);
   }
 
   private form(): void {
@@ -2144,7 +2224,6 @@ class CloudSignInModal extends Modal {
     const el = this.start(signIn.account ? "Open your notes in this vault" : "Create your JotDrop cloud");
     el.createEl("p", { text: `Signed in with ${PROVIDER_NAMES[signIn.provider] ?? signIn.provider} as ${signIn.email}.` });
     const options = { deviceName: deviceName() };
-    const choices = createDiv();
     if (!signIn.account) {
       el.createEl("p", { text: "Your notes are encrypted on this device before they leave it. You get a recovery code: keep it safe, it opens your notes if you lose your devices." });
       let newsletter = false;
@@ -2161,23 +2240,22 @@ class CloudSignInModal extends Modal {
       })));
       let recoveryCode = "";
       new Setting(el).setName("Or use your recovery code").addTextArea((input) => input.onChange((value) => { recoveryCode = value.trim(); }));
-      new Setting(el).addButton((button) => button.setButtonText("Use recovery code").onClick(() => this.busy(button.buttonEl, () => this.withDeviceChoice(choices, async (replaceDeviceId) => {
-        await this.cloud.finishSignIn(await providerRecover(signIn, { ...options, recoveryCode, replaceDeviceId }, { fetcher: cloudFetch }), signIn.email);
-        this.done();
+      new Setting(el).addButton((button) => button.setButtonText("Use recovery code").onClick(() => this.busy(button.buttonEl, () => this.signInWith({
+        connect: async (choice) => this.opened(await providerRecover(signIn, { ...options, recoveryCode, ...choice }, { fetcher: cloudFetch }), signIn.email),
       }))));
     }
     this.message = el.createEl("p", { attr: { role: "status" } });
-    el.appendChild(choices);
     new Setting(el).addButton((button) => button.setButtonText("Back").onClick(() => this.form()));
   }
 
-  private code(pending: Pending, email: string, password: string): void {
+  /** `renewed`: the code of the authenticator app ran out after a choice on the wall, and a new one goes on with that choice. */
+  private code(pending: Pending, email: string, password: string, renewed?: { choice: WallChoice; page?: string }): void {
     const el = this.start("Enter your code");
     el.createEl("p", { text: pending.secondFactor === "totp" ? "Enter the 6-digit code from your authenticator app." : `Enter the 6-digit code we emailed to ${email}.` });
-    let code = "";
+    let code = "", refused = 0;
     new Setting(el).setName("Code").addText((input) => { input.inputEl.inputMode = "numeric"; input.inputEl.autocomplete = "one-time-code"; input.onChange((value) => { code = value.trim(); }); });
     this.message = el.createEl("p", { attr: { role: "status" } });
-    const choices = el.createDiv();
+    if (renewed) this.status("That code has expired. Enter the new code from your authenticator app to go on.");
     new Setting(el).addButton((button) => button.setButtonText("Continue").setCta().onClick(() => this.busy(button.buttonEl, async () => {
       if (this.signup) {
         const { client, recoveryCode } = await confirmSignup(pending as SignupPending, code, { fetcher: cloudFetch });
@@ -2186,10 +2264,20 @@ class CloudSignInModal extends Modal {
         this.done(recoveryCode, password, true);
         return;
       }
-      await this.withDeviceChoice(choices, async (replaceDeviceId) => {
-        await this.cloud.finishSignIn(await confirmLogin(pending as LoginPending, code, { fetcher: cloudFetch, replaceDeviceId }), email);
-        this.done();
-      });
+      const sent = code, typedAt = Date.now();
+      const step: SignInStep = { page: renewed?.page, connect: async (choice) => this.opened(await confirmLogin(pending as LoginPending, sent, { fetcher: cloudFetch, ...choice }), email) };
+      if (pending.secondFactor === "totp") {
+        step.isOld = () => Date.now() - typedAt > CODE_FRESH_MS;
+        step.renew = (choice) => this.code(pending, email, password, { choice, page: step.page });
+      }
+      try { await this.signInWith(step, renewed?.choice); }
+      catch (error) {
+        // The server does not say whether the code is wrong or the sign-in is over. After the wall one refusal can be a
+        // typing error; after two new codes in vain it is over.
+        if ((error as { status?: number }).status !== 401 || !renewed || ++refused < 2) throw error;
+        this.form();
+        throw new Error(SIGN_IN_EXPIRED);
+      }
     })));
   }
 
@@ -2236,15 +2324,12 @@ class CloudSignInModal extends Modal {
       .setValue(route).onChange((value) => { route = value; showRoute(); }));
     showRoute();
     this.message = el.createEl("p", { attr: { role: "status" } });
-    const choices = el.createDiv();
     new Setting(el).addButton((button) => button.setButtonText("Continue").setCta().onClick(() => this.busy(button.buttonEl, async () => {
       if (password !== repeat) throw new Error("The passwords do not match.");
       const options = { newPassword: password, deviceName: deviceName() };
       if (route === "recover") {
-        await this.withDeviceChoice(choices, async (replaceDeviceId) => {
-          await this.cloud.finishSignIn(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, replaceDeviceId }, { fetcher: cloudFetch }), email);
-          this.done();
-        });
+        // Setting a new password: the server sells nothing here, because a refusal takes that password back too.
+        await this.signInWith({ connect: async ({ replaceDeviceId }) => this.opened(await resetWithRecoveryCode(reset, { ...options, code, recoveryCode, replaceDeviceId }, { fetcher: cloudFetch }), email) });
       } else if (route === "restart") {
         if (!confirmed) throw new Error("Turn on \"Delete my old cloud notes\" to confirm.");
         const withoutAuthenticator = authenticator && lost;
@@ -2280,7 +2365,6 @@ class CloudSignInModal extends Modal {
     el.createEl("p", { text: "On a device that is still signed in, open JotDrop Cloud (website: Devices & recovery; Obsidian: JotDrop settings). Approve only if it shows exactly these words:" });
     el.createEl("p", { cls: "jotdrop-approval-words", text: pending.words.join("  ") });
     this.message = el.createEl("p", { attr: { role: "status" }, text: "Waiting for approval..." });
-    const choices = el.createDiv();
     let active = true;
     new Setting(el).addButton((button) => button.setButtonText("Cancel").onClick(() => { active = false; this.form(); }));
     const poll = async () => {
@@ -2291,10 +2375,7 @@ class CloudSignInModal extends Modal {
         if (!approved) { window.setTimeout(() => void poll(), 3000); return; }
         active = false;
         this.status(options.newPassword === undefined ? "Approved. Opening your notes..." : "Approved. Setting your new password...");
-        await this.withDeviceChoice(choices, async (replaceDeviceId) => {
-          await this.cloud.finishSignIn(await completeApproval(approved, { ...options, newPassword: options.newPassword, replaceDeviceId }, { fetcher: cloudFetch }), email);
-          this.done();
-        });
+        await this.signInWith({ connect: async (choice) => this.opened(await completeApproval(approved, { ...options, ...choice }, { fetcher: cloudFetch }), email) });
       } catch (error) {
         active = false;
         this.status((error as { status?: number }).status === 401 ? "The request was rejected or has expired. Go back and start again." : error instanceof Error ? error.message : "Something went wrong.");
@@ -2308,7 +2389,7 @@ class CloudSignInModal extends Modal {
   private done(recoveryCode?: string, password?: string, newAccount = false): void {
     this.close();
     new Notice("Signed in to JotDrop Cloud.");
-    const elsewhere = newAccount ? () => new OtherDevicesModal(this.app).open() : undefined;
+    const elsewhere = newAccount ? () => new OtherDevicesModal(this.app, this.cloud).open() : undefined;
     const secure = password === undefined ? elsewhere : () => new AuthenticatorModal(this.app, this.cloud, { password, then: elsewhere }).open();
     if (recoveryCode) new RecoveryCodeModal(this.app, recoveryCode, secure).open();
   }

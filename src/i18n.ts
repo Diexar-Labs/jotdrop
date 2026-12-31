@@ -499,6 +499,8 @@ const EN: Record<string, string> = {
   other_devices_next: "Next: JotDrop on your other devices",
   other_devices_intro:
     "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. How many of them sync depends on your plan, and JotDrop Plus syncs them all.",
+  other_devices_intro_plus:
+    "With a JotDrop Cloud account your notes are on your other devices too: use the same account everywhere. Every app or browser you connect counts as one device. Free syncs 1 device. With JotDrop Plus your notes are on all your devices.",
   other_devices_computer: "On any computer",
   other_devices_computer_how: "Open [app.jotdrop.net] in your browser and log in. There is nothing to install.",
   other_devices_android: "On your Android phone or tablet",
@@ -514,6 +516,8 @@ const EN: Record<string, string> = {
   phone_card_title: "Get JotDrop on your Android phone.",
   phone_card_text:
     "Share a link from any app, speak a note or take a photo of a text. It comes to this board through JotDrop Cloud, or through the sync you already use for this vault. The app is free. How many devices JotDrop Cloud syncs depends on your plan.",
+  phone_card_text_plus:
+    "Share a link from any app, speak a note or take a photo of a text. With JotDrop Plus your notes are on your phone too. The sync you already use for this vault works as well. The app is free.",
   phone_card_get: "Get it on Google Play",
   phone_card_close: "Don't show again",
 
@@ -557,6 +561,7 @@ const EN: Record<string, string> = {
   // board, in all six languages like Android; the cloud settings stay English, like the rest of those screens.
   hold_status: "Sync is on hold on this device.",
   hold_limit: "Your plan syncs {0} devices, and this is not one of them.",
+  hold_limit_one: "Your plan syncs 1 device, and that is another one.",
   hold_stays: "Changes you make here stay on this device and go up once it syncs again.",
   hold_wait: "You can change your devices again from {0}.",
   hold_here: "Sync here instead",
@@ -566,8 +571,10 @@ const EN: Record<string, string> = {
   hold_still: "Sync is still on hold on this device.",
   hold_plus: "JotDrop Plus on the website",
   ending_text: "Your plan syncs {0} devices. From {1} sync goes on hold on: {2}. Your notes stay on them.",
+  ending_text_one: "Your plan syncs 1 device. From {1} sync goes on hold on: {2}. Your notes stay there.",
   ending_some: "some of your devices",
   ending_choose: "Choose devices",
+  ending_choose_one: "Choose device",
   ending_later: "Not now",
   hold_this_device: "this device",
   hold_device_app: "{0} ({1})",
@@ -1045,6 +1052,8 @@ const NL: Record<string, string> = {
   other_devices_next: "Hierna: JotDrop op je andere apparaten",
   other_devices_intro:
     "Met een JotDrop Cloud-account staan je notities ook op je andere apparaten: gebruik overal hetzelfde account. Elke app of browser die je koppelt telt als één apparaat. Hoeveel ervan synchroniseren, hangt af van je abonnement, en JotDrop Plus synchroniseert ze allemaal.",
+  other_devices_intro_plus:
+    "Met een JotDrop Cloud-account staan je notities ook op je andere apparaten: gebruik overal hetzelfde account. Elke app of browser die je koppelt telt als één apparaat. Free synchroniseert 1 apparaat. Met JotDrop Plus staan je notities op al je apparaten.",
   other_devices_computer: "Op elke computer",
   other_devices_computer_how: "Open [app.jotdrop.net] in je browser en log in. Je hoeft niets te installeren.",
   other_devices_android: "Op je Android-telefoon of -tablet",
@@ -1060,6 +1069,8 @@ const NL: Record<string, string> = {
   phone_card_title: "Zet JotDrop ook op je Android-telefoon.",
   phone_card_text:
     "Deel een link vanuit elke app, spreek een notitie in of maak een foto van een tekst. Het komt op dit bord via JotDrop Cloud, of via de sync die je al voor deze vault gebruikt. De app is gratis. Hoeveel apparaten JotDrop Cloud synchroniseert, hangt af van je abonnement.",
+  phone_card_text_plus:
+    "Deel een link vanuit elke app, spreek een notitie in of maak een foto van een tekst. Met JotDrop Plus staan je notities ook op je telefoon. De sync die je al voor deze vault gebruikt, werkt ook. De app is gratis.",
   phone_card_get: "Haal hem op Google Play",
   phone_card_close: "Niet meer tonen",
 
@@ -1098,6 +1109,7 @@ const NL: Record<string, string> = {
 
   hold_status: "Synchroniseren staat in de wacht op dit apparaat.",
   hold_limit: "Je abonnement synchroniseert {0} apparaten, en dit is er niet een van.",
+  hold_limit_one: "Je abonnement synchroniseert 1 apparaat, en dat is een ander.",
   hold_stays: "Wat je hier wijzigt, blijft op dit apparaat en gaat mee zodra het weer synchroniseert.",
   hold_wait: "Je kunt je apparaten weer wijzigen vanaf {0}.",
   hold_here: "Hier synchroniseren",
@@ -1107,8 +1119,10 @@ const NL: Record<string, string> = {
   hold_still: "Synchroniseren staat nog in de wacht op dit apparaat.",
   hold_plus: "JotDrop Plus op de website",
   ending_text: "Je abonnement synchroniseert {0} apparaten. Vanaf {1} staat synchroniseren in de wacht op: {2}. Je notities blijven daar staan.",
+  ending_text_one: "Je abonnement synchroniseert 1 apparaat. Vanaf {1} staat synchroniseren in de wacht op: {2}. Je notities blijven daar staan.",
   ending_some: "een paar van je apparaten",
   ending_choose: "Apparaten kiezen",
+  ending_choose_one: "Apparaat kiezen",
   ending_later: "Niet nu",
   hold_this_device: "dit apparaat",
   hold_app_android: "Android-app",
@@ -1120,6 +1134,7 @@ const NL: Record<string, string> = {
 const ES: Record<string, string> = {
   hold_status: "La sincronización está en espera en este dispositivo.",
   hold_limit: "Tu plan sincroniza {0} dispositivos y este no es uno de ellos.",
+  hold_limit_one: "Tu plan sincroniza 1 dispositivo y es otro.",
   hold_stays: "Lo que cambies aquí se queda en este dispositivo y se sube en cuanto vuelva a sincronizar.",
   hold_wait: "Podrás volver a cambiar tus dispositivos a partir de {0}.",
   hold_here: "Sincronizar aquí",
@@ -1129,8 +1144,10 @@ const ES: Record<string, string> = {
   hold_still: "La sincronización sigue en espera en este dispositivo.",
   hold_plus: "JotDrop Plus en el sitio web",
   ending_text: "Tu plan sincroniza {0} dispositivos. A partir de {1} la sincronización queda en espera en: {2}. Tus notas se quedan en ellos.",
+  ending_text_one: "Tu plan sincroniza 1 dispositivo. A partir de {1} la sincronización queda en espera en: {2}. Tus notas se quedan ahí.",
   ending_some: "algunos de tus dispositivos",
   ending_choose: "Elegir dispositivos",
+  ending_choose_one: "Elegir dispositivo",
   ending_later: "Ahora no",
   hold_this_device: "este dispositivo",
   hold_app_android: "app de Android",
@@ -1140,6 +1157,7 @@ const ES: Record<string, string> = {
 const DE: Record<string, string> = {
   hold_status: "Die Synchronisierung ruht auf diesem Gerät.",
   hold_limit: "Dein Tarif synchronisiert {0} Geräte, und dieses gehört nicht dazu.",
+  hold_limit_one: "Dein Tarif synchronisiert 1 Gerät, und das ist ein anderes.",
   hold_stays: "Was du hier änderst, bleibt auf diesem Gerät und wird übertragen, sobald es wieder synchronisiert.",
   hold_wait: "Du kannst deine Geräte ab {0} wieder ändern.",
   hold_here: "Stattdessen hier synchronisieren",
@@ -1149,8 +1167,10 @@ const DE: Record<string, string> = {
   hold_still: "Die Synchronisierung ruht weiterhin auf diesem Gerät.",
   hold_plus: "JotDrop Plus auf der Website",
   ending_text: "Dein Tarif synchronisiert {0} Geräte. Ab {1} ruht die Synchronisierung auf: {2}. Deine Notizen bleiben dort.",
+  ending_text_one: "Dein Tarif synchronisiert 1 Gerät. Ab {1} ruht die Synchronisierung auf: {2}. Deine Notizen bleiben dort.",
   ending_some: "einigen deiner Geräte",
   ending_choose: "Geräte wählen",
+  ending_choose_one: "Gerät wählen",
   ending_later: "Nicht jetzt",
   hold_this_device: "diesem Gerät",
   hold_app_android: "Android-App",
@@ -1160,6 +1180,7 @@ const DE: Record<string, string> = {
 const FR: Record<string, string> = {
   hold_status: "La synchronisation est en attente sur cet appareil.",
   hold_limit: "Ton offre synchronise {0} appareils, et celui-ci n'en fait pas partie.",
+  hold_limit_one: "Ton offre synchronise 1 appareil, et c'est un autre.",
   hold_stays: "Ce que tu modifies ici reste sur cet appareil et sera envoyé dès qu'il se synchronisera à nouveau.",
   hold_wait: "Tu pourras de nouveau changer tes appareils dès le {0}.",
   hold_here: "Synchroniser ici",
@@ -1169,8 +1190,10 @@ const FR: Record<string, string> = {
   hold_still: "La synchronisation est toujours en attente sur cet appareil.",
   hold_plus: "JotDrop Plus sur le site web",
   ending_text: "Ton offre synchronise {0} appareils. À partir du {1}, la synchronisation se met en attente sur : {2}. Tes notes y restent.",
+  ending_text_one: "Ton offre synchronise 1 appareil. À partir du {1}, la synchronisation se met en attente sur : {2}. Tes notes y restent.",
   ending_some: "certains de tes appareils",
   ending_choose: "Choisir les appareils",
+  ending_choose_one: "Choisir l'appareil",
   ending_later: "Pas maintenant",
   hold_this_device: "cet appareil",
   hold_app_android: "appli Android",
@@ -1180,6 +1203,7 @@ const FR: Record<string, string> = {
 const IT: Record<string, string> = {
   hold_status: "La sincronizzazione è in attesa su questo dispositivo.",
   hold_limit: "Il tuo piano sincronizza {0} dispositivi e questo non è tra quelli.",
+  hold_limit_one: "Il tuo piano sincronizza 1 dispositivo ed è un altro.",
   hold_stays: "Quello che modifichi qui resta su questo dispositivo e viene inviato appena torna a sincronizzare.",
   hold_wait: "Potrai cambiare di nuovo i tuoi dispositivi dal {0}.",
   hold_here: "Sincronizza qui",
@@ -1189,8 +1213,10 @@ const IT: Record<string, string> = {
   hold_still: "La sincronizzazione è ancora in attesa su questo dispositivo.",
   hold_plus: "JotDrop Plus sul sito web",
   ending_text: "Il tuo piano sincronizza {0} dispositivi. Dal {1} la sincronizzazione va in attesa su: {2}. Le tue note restano lì.",
+  ending_text_one: "Il tuo piano sincronizza 1 dispositivo. Dal {1} la sincronizzazione va in attesa su: {2}. Le tue note restano lì.",
   ending_some: "alcuni dei tuoi dispositivi",
   ending_choose: "Scegli i dispositivi",
+  ending_choose_one: "Scegli il dispositivo",
   ending_later: "Non ora",
   hold_this_device: "questo dispositivo",
   hold_app_android: "app Android",

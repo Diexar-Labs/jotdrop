@@ -2367,6 +2367,9 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
 .jotdrop-hold-bar-icon svg { width: 16px; height: 16px; }
 .jotdrop-hold-bar-text { flex: 1 1 18em; min-width: 0; }
 .jotdrop-hold-bar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* The wall: signing in while the plan is full. One choice per line, and a long one wraps on a phone. */
+.jotdrop-wall { display: grid; gap: 8px; }
+.jotdrop-wall button { width: 100%; height: auto; min-height: var(--input-height); padding-block: 8px; white-space: normal; }
 
 /* Playful details from design A (Eric, 27 Oct), as on the website: paper cards a little askew,
    a folded corner like the logo, tape on pinned notes, a pen line through done tasks, a new note

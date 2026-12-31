@@ -77,9 +77,15 @@ export const choosing = (plan: SyncPlan | null | undefined): plan is SyncPlan =>
 /** The devices that go on hold when the pause starts, for the notice before it: signed in and not chosen. */
 export const goingOnHold = (devices: HoldDevice[]): HoldDevice[] => devices.filter((device) => !device.revoked && device.syncing === false);
 
-/** "Sync here instead" ticks this device first, so the person only unticks the device that makes room. */
-export function startingChoice(devices: HoldDevice[], here: string | null): Set<string> {
+/**
+ * "Sync here instead" ticks this device first, so the person only unticks the device that makes room. On a plan of one
+ * device that is a swap: this device takes the place of the other one, with nothing to untick.
+ */
+export function startingChoice(devices: HoldDevice[], here: string | null, limit: number | null): Set<string> {
   const picked = new Set(devices.filter((device) => !device.revoked && device.syncing).map((device) => device.id));
-  if (here && devices.some((device) => device.id === here && !device.revoked)) picked.add(here);
+  if (here && devices.some((device) => device.id === here && !device.revoked)) {
+    if (limit === 1) picked.clear();
+    picked.add(here);
+  }
   return picked;
 }

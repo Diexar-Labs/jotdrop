@@ -86,9 +86,16 @@ const ROOT = path.join(__dirname, "..");
     { id: "e", name: "Unknown" },
   ];
   check(same(goingOnHold(devices).map((device) => device.id), ["c"]), "only signed-in devices that do not sync go on hold");
-  check(same([...startingChoice(devices, null)].sort(), ["a", "b"]), "the choice starts from the devices that sync");
-  check(same([...startingChoice(devices, "c")].sort(), ["a", "b", "c"]), "Sync here instead ticks this device too");
-  check(same([...startingChoice(devices, "d")].sort(), ["a", "b"]), "a revoked device is never ticked");
+  check(same([...startingChoice(devices, null, 2)].sort(), ["a", "b"]), "the choice starts from the devices that sync");
+  check(same([...startingChoice(devices, "c", 2)].sort(), ["a", "b", "c"]), "Sync here instead ticks this device too");
+  check(same([...startingChoice(devices, "d", 2)].sort(), ["a", "b"]), "a revoked device is never ticked");
+  // A plan of one device: the choice is a swap.
+  const single = [{ id: "a", name: "Phone", syncing: true }, { id: "c", name: "Obsidian on Windows", syncing: false }, { id: "d", name: "Old browser", syncing: false, revoked: true }];
+  check(same([...startingChoice(single, null, 1)], ["a"]), "one device: the choice starts from the device that syncs");
+  check(same([...startingChoice(single, "c", 1)], ["c"]), "one device: Sync here instead takes its place");
+  check(same([...startingChoice(single, "a", 1)], ["a"]), "one device: this device already syncs");
+  check(same([...startingChoice(single, "d", 1)], ["a"]), "one device: a revoked device takes no place");
+  check(choosing(plan({ limit: 1 })) === true && onHold(plan({ limit: 1 })) === true, "one device: there is a choice, and the other device waits");
 
   if (failures) { console.error(`${failures} sync-hold check(s) failed.`); process.exit(1); }
   console.log("PASS: sync on hold rules (Obsidian) match Android and the web app.");
