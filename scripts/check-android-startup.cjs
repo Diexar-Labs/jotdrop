@@ -27,4 +27,12 @@ assert(/\}\.also \{ NotePreviewCache\.save\(context\) \}/.test(scan), 'Keep what
 const rename = storage.slice(storage.indexOf('suspend fun renameLabel('), storage.indexOf('// ── Einde labels'));
 assert(rename.includes('labelRemovals++'), 'Rename/delete must invalidate scans that started before it');
 assert(refresh.includes('labelRemovals'), 'An older scan must not bring back a renamed or deleted label');
+// Renaming or deleting a label opened every note too, all under noteWriteMutex: a minute and a half with 3,500 notes (31 Dec 2026).
+const known = rename.indexOf('NotePreviewCache.get('), opened = rename.indexOf('readNote(');
+assert(known > 0 && known < opened, 'A note that surely lacks the label must not be opened to rename or delete it');
+const whole = rename.indexOf('recoverInterruptedNoteWrite(context)');
+assert(whole > 0 && whole < rename.indexOf('queryChildren('), 'With a save cut off halfway, what is remembered can be half a note without its label');
+assert(rename.includes('!known.isNullOrEmpty() && !hasLabel(known)'), 'Not remembered, or remembered as empty, is not a note without the label');
+assert(rename.includes('val current = note.getOrThrow()') && rename.includes('FrontmatterWriter.applyLabels(current, labels)'), 'Write only what was just read, never what is remembered');
+assert(!rename.includes('ensureActive()') && !rename.includes('.cloud-conflict-'), 'A rename goes on to the end and covers conflict copies');
 console.log('Android startup guards passed');

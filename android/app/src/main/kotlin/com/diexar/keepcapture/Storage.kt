@@ -1801,6 +1801,8 @@ object Storage {
      *
      * Behoudt het lichaam (body) van elke notitie; bij partiële mislukkingen
      * wordt het register OUD gehouden en het aantal failures gerapporteerd.
+     *
+     * A note that [NotePreviewCache] knows without the label is not opened; what is written was always just read.
      */
     suspend fun renameLabel(context: Context, old: String, new: String?): Result<Unit> {
         return noteWriteMutex.withLock {
@@ -1810,10 +1812,18 @@ object Storage {
                 val tree = DocumentFile.fromTreeUri(context, vaultUri) ?: error("Vault-map kan niet worden geopend.")
                 // Failed reads/writes retain the old registry entry so the operation can be retried.
                 var parked: Throwable? = null
+                // Opening every note took a minute and a half with 3,500 notes, and every save waited for it. With a save cut
+                // off halfway, what is remembered can be half a note without its label: then every note is opened.
+                val remembered = recoverInterruptedNoteWrite(context)
+                fun hasLabel(text: String) =
+                    ArchiveInLabel.mayHaveLabel(text) && FrontmatterParser.parse(text).meta.labels.any { it.equals(old, true) }
                 for (path in labelFolders(context)) {
                     val folderDoc = traverseSubfolder(context, tree, path) ?: continue
                     for (child in queryChildren(context, vaultUri, folderDoc.uri, strict = true)) {
                         if (child.name.startsWith(".") || !child.name.endsWith(".md", true)) continue
+                        // Empty also stands for a card that could not be read; readNote says which it is.
+                        val known = if (remembered) NotePreviewCache.get(context, child.uri, child.lastModified, child.size) else null
+                        if (!known.isNullOrEmpty() && !hasLabel(known)) continue
                         val note = readNote(context, child.uri)
                         // Eén geparkeerde notitie mag de rest niet halverwege laten staan; daarna melden.
                         val error = note.exceptionOrNull()
@@ -1823,7 +1833,11 @@ object Storage {
                         }
                         val current = note.getOrThrow()
                         val meta = FrontmatterParser.parse(current).meta
-                        if (meta.labels.none { it.equals(old, true) }) continue
+                        if (meta.labels.none { it.equals(old, true) }) {
+                            // Saved with the next list. With JotDrop Cloud nothing else remembers the notes in Trash.
+                            if (current.isNotEmpty()) NotePreviewCache.put(context, child.uri, child.lastModified, child.size, current)
+                            continue
+                        }
                         val labels = meta.labels.mapNotNull { if (it.equals(old, true)) new else it }
                             .distinctBy { it.lowercase() }
                         updateNote(context, child.uri, FrontmatterWriter.applyLabels(current, labels)).getOrThrow()
