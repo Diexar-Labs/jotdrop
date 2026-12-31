@@ -66,7 +66,7 @@ object Storage {
     // Journaal v2: magic + uri + separator + inhoud + CRC32. Oude journalen beginnen met "content:".
     private val JOURNAL_MAGIC = "JDJ2".toByteArray(Charsets.US_ASCII)
     private const val PARKED_JOURNAL_DIR = "note-write-parked"
-    // Geparkeerde notities niet bij elke aanroep opnieuw proberen: listLabels leest elke notitie.
+    // Geparkeerde notities niet bij elke aanroep opnieuw proberen: listLabels leest de eerste keer elke notitie.
     private const val PARKED_RETRY_MS = 30_000L
     @Volatile private var parkedRetryAt = 0L
     const val DEFAULT_SUBFOLDER = "Mini Notes"
@@ -1669,14 +1669,22 @@ object Storage {
                 currentCoroutineContext().ensureActive()
                 if (child.name.startsWith(".") || !child.name.endsWith(".md", true)) continue
                 if (cloud && (child.name.contains(".cloud-conflict-") || child.name.contains(".cloud-recovery-"))) continue
-                val note = readNote(context, child.uri)
-                // Eén geparkeerde notitie mag het verversen niet blokkeren; bestaande labels blijven in het register.
-                if (note.exceptionOrNull() is ParkedSaveException || cloud && note.isFailure) continue
-                FrontmatterParser.parse(note.getOrThrow()).meta.labels.takeIf { it.isNotEmpty() }?.let { labels[child.uri] = it }
+                // The board and the archive were read just before this: opening every note again took 2 minutes with 3,300 notes.
+                var text = NotePreviewCache.get(context, child.uri, child.lastModified, child.size)
+                // Empty also stands for a card that could not be read; readNote says which it is.
+                if (text.isNullOrEmpty()) {
+                    val note = readNote(context, child.uri)
+                    // Eén geparkeerde notitie mag het verversen niet blokkeren; bestaande labels blijven in het register.
+                    if (note.exceptionOrNull() is ParkedSaveException || cloud && note.isFailure) continue
+                    text = note.getOrThrow()
+                    if (text.isNotEmpty()) NotePreviewCache.put(context, child.uri, child.lastModified, child.size, text)
+                }
+                if (!ArchiveInLabel.mayHaveLabel(text)) continue
+                FrontmatterParser.parse(text).meta.labels.takeIf { it.isNotEmpty() }?.let { labels[child.uri] = it }
             }
         }
         labels
-    }
+    }.also { NotePreviewCache.save(context) }
 
     /**
      * Slaat labels persistent op via SharedPreferences. Retourneert Result<Unit>
