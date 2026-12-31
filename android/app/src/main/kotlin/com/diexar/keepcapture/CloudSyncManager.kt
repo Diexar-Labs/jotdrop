@@ -242,14 +242,10 @@ object CloudSyncManager {
         emptyList()
     }
 
-    private fun holdMessage(limit: Int?): String = "Sync is on hold on this phone. " +
-        (if (limit != null) "Your plan syncs $limit devices, and this phone is not one of them. " else "") +
-        "Changes you make here stay on this phone and go up once it syncs again. Choose your devices under Devices."
-
     /** This phone is on hold: say so once, and remember when the cloud was last asked. */
     private fun hold(store: CloudPreviewStore, settings: JSONObject, plan: CloudSyncPlan) {
         keepPlan(settings, plan)
-        settings.put("holdCheckedAt", System.currentTimeMillis()).put("message", holdMessage(plan.limit))
+        settings.put("holdCheckedAt", System.currentTimeMillis()).put("message", CloudSyncHold.message(plan.limit))
         store.saveSettings(settings)
         changed.value++
     }

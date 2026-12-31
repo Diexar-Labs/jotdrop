@@ -51,6 +51,11 @@ object CloudSyncHold {
     /** How many devices the plan syncs, in every sentence that says it. */
     fun count(devices: Int): String = if (devices == 1) "1 device" else "$devices devices"
 
+    /** The status line in the Sync card while this phone is on hold; a refusal does not say the limit. */
+    fun message(limit: Int?): String = "Sync is on hold on this phone. " +
+        (if (limit == null) "" else "Your plan syncs ${count(limit)}, and " + (if (limit == 1) "that is another one. " else "this phone is not one of them. ")) +
+        "Changes you make here stay on this phone and go up once it syncs again. Choose your ${if (limit == 1) "device" else "devices"} under Devices."
+
     /**
      * The devices ticked when the choice opens. "Sync here instead" ticks this phone ([here]) first, so you only untick the
      * device that makes room; on a plan of one device that is a swap, with nothing to untick.

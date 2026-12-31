@@ -71,6 +71,10 @@ fun main() {
     check(CloudSyncHold.startingChoice(setOf("a"), "c", 1) == setOf("c"))
     check(CloudSyncHold.startingChoice(setOf("a"), "a", 1) == setOf("a"))
     check(CloudSyncHold.count(1) == "1 device" && CloudSyncHold.count(2) == "2 devices")
+    val stays = "Changes you make here stay on this phone and go up once it syncs again."
+    check(CloudSyncHold.message(1) == "Sync is on hold on this phone. Your plan syncs 1 device, and that is another one. $stays Choose your device under Devices.")
+    check(CloudSyncHold.message(2) == "Sync is on hold on this phone. Your plan syncs 2 devices, and this phone is not one of them. $stays Choose your devices under Devices.")
+    check(CloudSyncHold.message(null) == "Sync is on hold on this phone. $stays Choose your devices under Devices.")
     val one = CloudSyncHold.plan(1, "limited", at(-day), "paused", null)!!
     check(CloudSyncHold.onHold(one) && CloudSyncHold.choosing(one))
     checkPlanWall()
