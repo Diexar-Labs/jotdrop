@@ -1,6 +1,6 @@
-Labels are updated much faster.
+Renaming or deleting a label is much faster.
 
-• Each time you opened the app, JotDrop read every note again to look for labels, in the background. Now it only reads what is new or changed. With thousands of notes that can save minutes.
-• Also new since 0.28.108: an archived note stays in its label, at the bottom under "Archive".
+• JotDrop opened every note for that. Now it skips the notes it knows do not have the label. With thousands of notes that often takes seconds instead of more than a minute.
+• Also new since 0.28.108: labels are updated much faster when you open the app, and an archived note stays in its label, at the bottom under "Archive".
 
-The first time you open this version, JotDrop may read your archive in the background. With thousands of notes that can take a few minutes. You can use your notes meanwhile.
+The first time you open this version, JotDrop may read your archive in the background. You can use your notes meanwhile.
