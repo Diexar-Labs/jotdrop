@@ -1,7 +1,7 @@
-Coming from Google Keep? JotDrop can now bring your notes over.
+An archived note now stays in its label.
 
-• Ask Google for your notes at Google Takeout and open the .zip file under Settings, Import from Google Keep. A new install also offers it on the first screen.
-• Colors, pins, labels, checklists, photos, recordings and archived notes come along. You don't need an account.
-• Importing again adds nothing twice, and an import that stopped halfway continues where it was.
+• Open a label and its archived notes are at the bottom, under "Archive". Open one and it says "Note in Archive".
+• Archived cards can no longer be dragged.
+• More than 5,000 notes? JotDrop now remembers what it has read, so it does not read them all again each time.
 
-Reminders are not in Google's file.
+The first time you open this version, JotDrop reads your archive in the background. With thousands of notes that can take a few minutes. You can use your notes meanwhile.
