@@ -20,6 +20,10 @@ const scanAt = refresh.indexOf('listLabels(');
 assert(scanAt >= 0 && scanAt < refresh.indexOf('noteWriteMutex.withLock'), 'Scan labels before taking noteWriteMutex, only the save is locked');
 const scan = storage.slice(storage.indexOf('private suspend fun listLabels('), storage.indexOf('private fun saveLabels('));
 assert(scan.includes('ensureActive()'), 'A cancelled reload must stop its label scan, or scans pile up');
+// Opening every note again after each load took 2 minutes with 3,300 notes (30 Dec 2026).
+assert(scan.includes('NotePreviewCache.get(') && scan.indexOf('NotePreviewCache.get(') < scan.indexOf('readNote('), 'An unchanged note must not be opened again for its labels');
+assert(scan.indexOf('NotePreviewCache.put(') > scan.indexOf('readNote(') && !/cachedPreview\(|readPreview\(/.test(scan), 'Remember a note only after a read that worked: a preview hides an error');
+assert(/\}\.also \{ NotePreviewCache\.save\(context\) \}/.test(scan), 'Keep what a stopped scan has read');
 const rename = storage.slice(storage.indexOf('suspend fun renameLabel('), storage.indexOf('// ── Einde labels'));
 assert(rename.includes('labelRemovals++'), 'Rename/delete must invalidate scans that started before it');
 assert(refresh.includes('labelRemovals'), 'An older scan must not bring back a renamed or deleted label');
