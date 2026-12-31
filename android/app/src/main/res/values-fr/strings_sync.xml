@@ -8,8 +8,10 @@
     <string name="sync_hold_devices">Appareils</string>
     <string name="sync_hold_check">Vérifier à nouveau</string>
     <string name="sync_ending_text">Ton offre synchronise %1$d appareils. À partir du %2$s, la synchronisation se met en attente sur : %3$s. Tes notes y restent.</string>
+    <string name="sync_ending_text_one">Ton offre synchronise 1 appareil. À partir du %1$s, la synchronisation se met en attente sur : %2$s. Tes notes y restent.</string>
     <string name="sync_ending_some">certains de tes appareils</string>
     <string name="sync_ending_choose">Choisir les appareils</string>
+    <string name="sync_ending_choose_one">Choisir l\'appareil</string>
     <string name="sync_ending_later">Pas maintenant</string>
     <string name="sync_this_phone">ce téléphone</string>
     <string name="sync_device_app">%1$s (%2$s)</string>

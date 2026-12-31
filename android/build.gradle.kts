@@ -188,9 +188,10 @@ tasks.register<JavaExec>("checkOpenReader") {
     mainClass.set("com.diexar.keepcapture.PaddleLinesCheckKt")
 }
 
-// Sync on hold above the plan's devices: when this phone stops trying, and when the board says so.
+// Sync on hold above the plan's devices: when this phone stops trying, when the board says so, and what a full account shows.
 val syncHoldClasses = layout.buildDirectory.dir("sync-hold-check")
-val syncHoldSources = files("app/src/main/kotlin/com/diexar/keepcapture/CloudSyncHold.kt", "checks/CloudSyncHoldCheck.kt")
+val syncHoldSources = files("app/src/main/kotlin/com/diexar/keepcapture/CloudSyncHold.kt", "checks/CloudSyncHoldCheck.kt",
+    "app/src/main/kotlin/com/diexar/keepcapture/CloudPlanWall.kt", "checks/CloudPlanWallCheck.kt")
 val syncHoldCompile = tasks.register<JavaExec>("syncHoldCompile") {
     inputs.files(syncHoldSources)
     outputs.dir(syncHoldClasses)

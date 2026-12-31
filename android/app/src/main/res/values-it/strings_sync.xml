@@ -8,8 +8,10 @@
     <string name="sync_hold_devices">Dispositivi</string>
     <string name="sync_hold_check">Controlla di nuovo</string>
     <string name="sync_ending_text">Il tuo piano sincronizza %1$d dispositivi. Dal %2$s la sincronizzazione va in attesa su: %3$s. Le tue note restano lì.</string>
+    <string name="sync_ending_text_one">Il tuo piano sincronizza 1 dispositivo. Dal %1$s la sincronizzazione va in attesa su: %2$s. Le tue note restano lì.</string>
     <string name="sync_ending_some">alcuni dei tuoi dispositivi</string>
     <string name="sync_ending_choose">Scegli i dispositivi</string>
+    <string name="sync_ending_choose_one">Scegli il dispositivo</string>
     <string name="sync_ending_later">Non ora</string>
     <string name="sync_this_phone">questo telefono</string>
     <string name="sync_device_app">%1$s (%2$s)</string>

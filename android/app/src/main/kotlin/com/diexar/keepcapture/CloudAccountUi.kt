@@ -59,6 +59,8 @@ internal object CloudAccountFlow {
     var attach by mutableStateOf<CloudSignup?>(null)
     var recoveryCode by mutableStateOf<String?>(null)
     var deviceChoice by mutableStateOf<CloudDeviceChoice?>(null)
+    /** The device chosen on the wall when the authenticator code had run out: the new code goes on with that choice. */
+    var replaces by mutableStateOf<String?>(null)
     /** Google or GitHub is open in the browser; `providerReturn` is the jotdrop-cloud://oauth link it comes back with. */
     var waitingFor by mutableStateOf<String?>(null)
     var providerReturn by mutableStateOf<Uri?>(null)
@@ -82,21 +84,41 @@ internal object CloudAccountFlow {
     var accountChanged by mutableStateOf(0)
     /** Starting the cloud over has to wait 7 days: from when it can be finished, for the screen that says so. */
     var restartWaits by mutableStateOf<String?>(null)
-    fun clear() { signup = null; login = null; reset = null; approval = null; deviceChoice = null; waitingFor = null; waitingForPerson = false; provider = null; totpSetup = null; restartWaits = null }
+    fun clear() { signup = null; login = null; reset = null; approval = null; deviceChoice = null; replaces = null; waitingFor = null; waitingForPerson = false; provider = null; totpSetup = null; restartWaits = null }
 }
 
-/** The free plan's device limit was reached: the person picks the device this phone replaces, and `retry` repeats the same sign-in. */
-internal class CloudDeviceChoice(val message: String, val devices: List<CloudDeviceInfo>, val retry: suspend (String) -> Unit)
+/** The account is full (the wall, [CloudPlanWall]): the person picks the device this phone replaces, and `retry` repeats the same sign-in. */
+internal class CloudDeviceChoice(val full: CloudRequestException, val retry: suspend (String) -> Unit)
 
-/** Runs a sign-in; at the device limit it asks which device to replace instead of failing. The server kept the code, so the retry reuses it. */
-private suspend fun withDeviceChoice(connect: suspend (String?) -> Unit) {
-    try { connect(null) }
-    catch (failure: CloudRequestException) {
-        if (failure.code != "device-limit" || failure.devices.isEmpty()) throw failure
-        CloudAccountFlow.deviceChoice = CloudDeviceChoice(failure.serverMessage ?: "This cloud has reached its device limit.", failure.devices) {
-            CloudAccount.takeHeldBySignIn()
-            connect(it)
-            CloudAccountFlow.heldBySignIn = CloudAccount.takeHeldBySignIn()
+/** Half a minute after a code was typed the authenticator app shows another one, and until then the server still takes it. */
+private const val CODE_FRESH_MS = 30_000L
+
+/**
+ * Runs a sign-in; a full account asks which device to replace instead of failing. The server kept the code, so the retry reuses it.
+ * [newCode], only with a code from an authenticator app: such a code runs out while the choice is made, so then it empties the
+ * field and the next code goes on with the same choice.
+ */
+private suspend fun withDeviceChoice(newCode: (() -> Unit)? = null, connect: suspend (String?) -> Unit) {
+    val typedAt = System.currentTimeMillis()
+    suspend fun replace(id: String) {
+        CloudAccount.takeHeldBySignIn()
+        connect(id)
+        CloudAccountFlow.heldBySignIn = CloudAccount.takeHeldBySignIn()
+    }
+    val chosen = CloudAccountFlow.replaces
+    try { if (chosen == null) connect(null) else replace(chosen) }
+    catch (full: CloudRequestException) {
+        if (full.code != "device-limit" || full.devices.isEmpty()) throw full
+        CloudAccountFlow.replaces = null
+        CloudAccountFlow.deviceChoice = CloudDeviceChoice(full) { id ->
+            // The server counts a code that ran out as a wrong guess, so such a code is not sent.
+            val signedIn = if (newCode != null && System.currentTimeMillis() - typedAt > CODE_FRESH_MS) false
+                else try { replace(id); true } catch (failure: CloudRequestException) { if (newCode == null || failure.status != 401) throw failure; false }
+            if (!signedIn) {
+                CloudAccountFlow.replaces = id
+                newCode?.invoke()
+                throw IllegalStateException("That code has expired. Enter the new code from your authenticator app to go on.")
+            }
         }
     }
 }
@@ -126,18 +148,34 @@ private fun localMoment(value: String): String = runCatching {
     DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(ZoneId.systemDefault()).format(Instant.parse(value))
 }.getOrDefault(value)
 
+/**
+ * The wall (Hand-off/ontwerp-free-een-apparaat.md, deel 5): JotDrop Plus in the words of this version of the app, or this phone in
+ * the place of another device, with a question first. No price and nothing to pay with here (check:android-play-policy).
+ */
 @Composable
 private fun DeviceChoiceDialog(choice: CloudDeviceChoice, busy: Boolean, run: (suspend () -> Unit) -> Unit) {
+    val devices = choice.full.devices
+    var asked by remember(choice) { mutableStateOf<CloudDeviceInfo?>(null) }
+    asked?.let { device ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) asked = null },
+            title = { Text("Sign out ${device.name}?") },
+            text = { Text(CloudPlanWall.question(device.name, device.app)) },
+            confirmButton = { TextButton(onClick = { run { committed { CloudAccountFlow.deviceChoice = null; choice.retry(device.id) } } }, enabled = !busy) { Text("Sign out that device") } },
+            dismissButton = { TextButton(onClick = { asked = null }, enabled = !busy) { Text("Cancel") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) CloudAccountFlow.deviceChoice = null },
-        title = { Text("Choose a device to sign out") },
+        title = { Text(CloudPlanWall.title(choice.full.deviceLimit)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text("${choice.message} This phone takes the place of the device you choose; that device is signed out.")
-                choice.devices.forEach { device ->
-                    OutlinedButton(onClick = { run { committed { CloudAccountFlow.deviceChoice = null; choice.retry(device.id) } } },
-                        enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Sign out ${device.name}\nLast used ${localDate(device.lastSeenAt)}")
+                Text(devices[0].let { CloudPlanWall.inUse(devices.size, it.name, it.app, localDate(it.lastSeenAt)) })
+                if (choice.full.subscribed) Text(CloudPlanWall.UNPAID) else PlusLine(R.string.plus_devices)
+                devices.forEach { device ->
+                    OutlinedButton(onClick = { asked = device }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(CloudPlanWall.choice(devices.size, device.name, device.app, localDate(device.lastSeenAt)))
                     }
                 }
             }
@@ -183,6 +221,16 @@ internal fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, label: Stri
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .toggleable(value = checked, onValueChange = onChange, enabled = enabled, role = Role.Checkbox)) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(label, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+/** One choice out of several: the whole row chooses. */
+@Composable
+internal fun RadioRow(selected: Boolean, onSelect: () -> Unit, label: String, enabled: Boolean = true) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .selectable(selected = selected, onClick = onSelect, enabled = enabled, role = Role.RadioButton)) {
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
         Text(label, modifier = Modifier.padding(start = 12.dp))
     }
 }
@@ -357,7 +405,7 @@ internal fun CloudSignIn(welcome: Boolean, busy: Boolean, run: (suspend () -> Un
                 Text(if (login.secondFactor == "totp") "Open your authenticator app and enter the 6-digit code for JotDrop."
                     else "We sent a 6-digit code to $email. It is valid for 15 minutes.")
                 CodeField(code, { code = it }, !busy)
-                Button(onClick = { run { committed { withDeviceChoice { replace ->
+                Button(onClick = { run { committed { withDeviceChoice(if (login.secondFactor == "totp") ({ code = "" }) else null) { replace ->
                     val client = io { CloudAccount.confirmLogin(login, code, replace) }
                     CloudSyncManager.connectAccount(context, client)
                     startAgain()

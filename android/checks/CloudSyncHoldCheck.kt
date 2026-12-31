@@ -63,5 +63,16 @@ fun main() {
     check(CloudSyncHold.choosing(limited) && CloudSyncHold.choosing(ending))
     check(!CloudSyncHold.choosing(null))
     check(!CloudSyncHold.choosing(CloudSyncHold.plan(null, "limited", null, "paused", null)))
+
+    // "Sync here instead": this phone too, or in the place of the only device that syncs.
+    check(CloudSyncHold.startingChoice(setOf("a", "b"), null, 2) == setOf("a", "b"))
+    check(CloudSyncHold.startingChoice(setOf("a", "b"), "c", 2) == setOf("a", "b", "c"))
+    check(CloudSyncHold.startingChoice(setOf("a"), null, 1) == setOf("a"))
+    check(CloudSyncHold.startingChoice(setOf("a"), "c", 1) == setOf("c"))
+    check(CloudSyncHold.startingChoice(setOf("a"), "a", 1) == setOf("a"))
+    check(CloudSyncHold.count(1) == "1 device" && CloudSyncHold.count(2) == "2 devices")
+    val one = CloudSyncHold.plan(1, "limited", at(-day), "paused", null)!!
+    check(CloudSyncHold.onHold(one) && CloudSyncHold.choosing(one))
+    checkPlanWall()
     println("Sync on hold checks passed")
 }

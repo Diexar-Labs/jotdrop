@@ -8,8 +8,10 @@
     <string name="sync_hold_devices">Apparaten</string>
     <string name="sync_hold_check">Opnieuw kijken</string>
     <string name="sync_ending_text">Je abonnement synchroniseert %1$d apparaten. Vanaf %2$s staat synchroniseren in de wacht op: %3$s. Je notities blijven daar staan.</string>
+    <string name="sync_ending_text_one">Je abonnement synchroniseert 1 apparaat. Vanaf %1$s staat synchroniseren in de wacht op: %2$s. Je notities blijven daar staan.</string>
     <string name="sync_ending_some">een paar van je apparaten</string>
     <string name="sync_ending_choose">Apparaten kiezen</string>
+    <string name="sync_ending_choose_one">Apparaat kiezen</string>
     <string name="sync_ending_later">Niet nu</string>
     <string name="sync_this_phone">deze telefoon</string>
     <string name="sync_device_app">%1$s (%2$s)</string>

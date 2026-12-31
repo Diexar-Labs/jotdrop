@@ -37,12 +37,14 @@ data class CloudCredentials(val url: String, val vaultId: String, val deviceId: 
 
 /** [serverMessage] is the server's own short error text, shown by the account screens. */
 /** A device the server lists when a free cloud is at its device limit. */
-class CloudDeviceInfo(val id: String, val name: String, val lastSeenAt: String)
+class CloudDeviceInfo(val id: String, val name: String, val lastSeenAt: String, val app: String? = null)
 /** A v2 upload whose missing pieces need the file, which changed or went away since; the newer local file wins. */
 class CloudSourceMissingException : IllegalStateException("The file is needed to finish this upload. The encrypted draft was kept.")
 /** `code` names a plan limit: "device-limit" comes with the active `devices` to choose from, "plus-required" with none. */
-/** [readyAt]: with code "restart-waiting", from when starting the cloud over can be finished. */
-class CloudRequestException(val status: Int, val serverMessage: String? = null, val code: String? = null, val devices: List<CloudDeviceInfo> = emptyList(), val readyAt: String? = null) : Exception(if (status == 409) "A newer cloud version exists. Your local draft was kept; refresh and compare before saving." else "Cloud request failed ($status). Your local draft was kept.")
+/** [readyAt]: with code "restart-waiting", from when starting the cloud over can be finished. [deviceLimit]: with "device-limit", how many devices the plan
+ *  syncs (an older server leaves it out), and [subscribed] when there is a subscription already, waiting for its payment. */
+class CloudRequestException(val status: Int, val serverMessage: String? = null, val code: String? = null, val devices: List<CloudDeviceInfo> = emptyList(), val readyAt: String? = null,
+    val deviceLimit: Int? = null, val subscribed: Boolean = false) : Exception(if (status == 409) "A newer cloud version exists. Your local draft was kept; refresh and compare before saving." else "Cloud request failed ($status). Your local draft was kept.")
 
 /** Encrypted HTTPS transport; local vault access belongs to the sync adapter. */
 class CloudClient(val credentials: CloudCredentials) {
@@ -348,11 +350,12 @@ class CloudClient(val credentials: CloudCredentials) {
             val devices = (0 until (list?.length() ?: 0)).mapNotNull { index ->
                 val device = list?.optJSONObject(index) ?: return@mapNotNull null
                 val name = plainText(device.optString("name"), 80) ?: return@mapNotNull null
-                device.optString("id").takeIf(::validId)?.let { CloudDeviceInfo(it, name, device.optString("lastSeenAt")) }
+                device.optString("id").takeIf(::validId)?.let { CloudDeviceInfo(it, name, device.optString("lastSeenAt"), plainText(device.optString("app"), 40)) }
             }
             // The server's own words can run to a few sentences (why a new device cannot be approved yet).
             return CloudRequestException(status, plainText(error?.optString("error"), 500), plainText(error?.optString("code"), 40), devices,
-                plainText(error?.optString("readyAt"), 40)?.takeIf { CloudStartOver.time(it) != null })
+                plainText(error?.optString("readyAt"), 40)?.takeIf { CloudStartOver.time(it) != null },
+                error?.optInt("deviceLimit")?.takeIf { it > 0 }, error?.optBoolean("subscribed") == true)
         }
         private fun utf8(bytes: ByteArray): String = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()

@@ -70,7 +70,8 @@ internal fun SyncHoldLine() {
         val names = shown.goingOnHold.map { device ->
             if (device.here) stringResource(R.string.sync_this_phone) else appName(device.app)?.let { stringResource(R.string.sync_device_app, device.name, stringResource(it)) } ?: device.name
         }
-        stringResource(R.string.sync_ending_text, shown.limit ?: 2, day(shown.pauseAt), names.joinToString(", ").ifEmpty { stringResource(R.string.sync_ending_some) })
+        val going = names.joinToString(", ").ifEmpty { stringResource(R.string.sync_ending_some) }
+        if (shown.limit == 1) stringResource(R.string.sync_ending_text_one, day(shown.pauseAt), going) else stringResource(R.string.sync_ending_text, shown.limit ?: 2, day(shown.pauseAt), going)
     }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -100,7 +101,7 @@ internal fun SyncHoldLine() {
                         }
                     }) { Text(stringResource(R.string.sync_hold_check)) }
                 } else {
-                    TextButton(onClick = { devices(false) }) { Text(stringResource(R.string.sync_ending_choose)) }
+                    TextButton(onClick = { devices(false) }) { Text(stringResource(if (shown.limit == 1) R.string.sync_ending_choose_one else R.string.sync_ending_choose)) }
                     TextButton(onClick = {
                         skipped = shown.pauseAt
                         context.getSharedPreferences(HOLD_PREFS, Context.MODE_PRIVATE).edit().putString(NOTICE_SKIPPED, shown.pauseAt).apply()
