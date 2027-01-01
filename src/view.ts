@@ -1490,7 +1490,7 @@ export class JotDropView extends ItemView {
     if (cloud && plan && cloud.onHold) {
       const wait = waitUntil(plan, now);
       icon = "cloud-off";
-      text = [t("hold_status"), plan.limit ? t("hold_limit", String(plan.limit)) : "", t("hold_stays"), wait ? t("hold_wait", new Date(wait).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })) : ""].filter(Boolean).join(" ");
+      text = [t("hold_status"), plan.limit === 1 ? t("hold_limit_one") : plan.limit ? t("hold_limit", String(plan.limit)) : "", t("hold_stays"), wait ? t("hold_wait", new Date(wait).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })) : ""].filter(Boolean).join(" ");
       actions = [
         ...(wait ? [] : [{ label: t("hold_here"), run: () => this.openCloudSettings({ here: true }), cta: true }]),
         { label: t("hold_devices"), run: () => this.openCloudSettings({ here: false }) },
@@ -1509,9 +1509,9 @@ export class JotDropView extends ItemView {
         return device.app && HOLD_APPS.includes(device.app) ? t("hold_device_app", device.name, t(`hold_app_${device.app}`)) : device.name;
       });
       icon = "clock";
-      text = t("ending_text", String(plan.limit), new Date(plan.pauseAt).toLocaleDateString(), names.join(", ") || t("ending_some"));
+      text = t(plan.limit === 1 ? "ending_text_one" : "ending_text", String(plan.limit), new Date(plan.pauseAt).toLocaleDateString(), names.join(", ") || t("ending_some"));
       actions = [
-        { label: t("ending_choose"), run: () => this.openCloudSettings({ here: false }), cta: true },
+        { label: t(plan.limit === 1 ? "ending_choose_one" : "ending_choose"), run: () => this.openCloudSettings({ here: false }), cta: true },
         plus,
         { label: t("ending_later"), run: () => { void cloud.skipHoldNotice(); } },
       ];
@@ -1573,13 +1573,19 @@ export class JotDropView extends ItemView {
       .addEventListener("click", () => new MissingReviewModal(this.app, cloud).open());
   }
 
+  /** On Free with one device the phone needs JotDrop Plus: then the card says that, with the way to get it. Built again only when that changes. */
   private buildPhoneCard(el: HTMLElement): void {
+    const plus = this.plugin.cloud?.plusForMore ?? null, key = plus ? `plus|${plus.buy}` : "free";
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    el.empty();
     setIcon(el.createSpan({ cls: "jotdrop-hold-bar-icon", attr: { "aria-hidden": "true" } }), "smartphone");
     const text = el.createSpan({ cls: "jotdrop-hold-bar-text" });
     text.createEl("strong", { text: t("phone_card_title") });
-    text.appendText(` ${t("phone_card_text")}`);
+    text.appendText(` ${t(plus ? "phone_card_text_plus" : "phone_card_text")}`);
     const buttons = el.createDiv({ cls: "jotdrop-hold-bar-actions" });
-    buttons.createEl("button", { text: t("phone_card_get"), cls: "mod-cta" }).addEventListener("click", () => { window.open(ANDROID_APP, "_blank"); });
+    if (plus?.buy) buttons.createEl("button", { text: t("hold_plus"), cls: "mod-cta" }).addEventListener("click", () => { window.open(plus.website, "_blank"); });
+    buttons.createEl("button", { text: t("phone_card_get"), cls: plus?.buy ? "" : "mod-cta" }).addEventListener("click", () => { window.open(ANDROID_APP, "_blank"); });
     buttons.createEl("button", { text: t("phone_card_close") }).addEventListener("click", () => this.closePhoneCard());
   }
 
@@ -1600,6 +1606,7 @@ export class JotDropView extends ItemView {
       void (cloud?.connectedApps() ?? Promise.resolve(new Set<string>())).then((apps) => {
         if (apps?.has("android") && !settings.phoneCardClosed) { this.closePhoneCard(); return; }
         const wanted = !!apps && !apps.has("android");
+        if (this.phoneCardEl) this.buildPhoneCard(this.phoneCardEl);
         if (wanted === this.phoneCardWanted) return;
         this.phoneCardWanted = wanted;
         this.showPhoneCard();

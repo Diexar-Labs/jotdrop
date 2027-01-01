@@ -175,6 +175,8 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     // When the 14 days of Plus every new account starts with end; null outside a trial.
     var trialEnds by remember { mutableStateOf<java.time.Instant?>(null) }
     var mailStatus by remember { mutableStateOf<JSONObject?>(null) }
+    // Free with one device: another device needs JotDrop Plus, and the list of other devices says so.
+    var oneDevice by remember { mutableStateOf(false) }
     // Devices: this phone's own entry, and "Sync here instead" from the board ticks it first.
     var hereId by remember { mutableStateOf<String?>(null) }
     var chooseHere by rememberSaveable { mutableStateOf(false) }
@@ -277,6 +279,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
             catch (_: Exception) { null }
         trialEnds = fetched?.let { trialEndsOf(it) }
         mailStatus = fetched?.optJSONObject("mail")
+        oneDevice = fetched?.let { oneDeviceOf(it) } ?: false
     }
     // Just signed in here: an empty notes folder starts syncing at once, a folder with files asks first (Eric).
     var wasConnected by remember { mutableStateOf<Boolean?>(null) }
@@ -386,7 +389,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                     }
                 } else if (tab == 2) {
                     if (devices.isEmpty()) item { Text("Tap Refresh to see the devices connected to your cloud.") }
-                    else item(key = "other-devices") { OtherDevicesCard(status!!.server, devices.map { it.optString("app") }.toSet(), open = devices.count { !it.optBoolean("revoked") } == 1) }
+                    else item(key = "other-devices") { OtherDevicesCard(status!!.server, devices.map { it.optString("app") }.toSet(), open = devices.count { !it.optBoolean("revoked") } == 1, oneDevice) }
                     // Who syncs shows only while the plan syncs fewer devices than are signed in.
                     val choosing = status?.plan?.takeIf(CloudSyncHold::choosing)
                     items(devices, key = { it.getString("id") }) { device ->
@@ -404,7 +407,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
                     }
                     if (choosing != null && devices.isNotEmpty()) item(key = "sync-choice") {
                         SyncChoice(choosing, devices, hereId, chooseHere, busy, ::saveSyncChoice)
-                        if (choiceSaved) Text("Saved. The devices you chose sync from now on.", style = MaterialTheme.typography.bodyMedium)
+                        if (choiceSaved) Text(if (choosing.limit == 1) "Saved. The device you chose syncs from now on." else "Saved. The devices you chose sync from now on.", style = MaterialTheme.typography.bodyMedium)
                     }
                     item {
                         Text("Add a device with a pairing code", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
@@ -536,7 +539,7 @@ private fun CloudScreen(welcome: Boolean, onCompare: (String) -> Unit, onBack: (
     }
     CloudRecoveryDialog()
     CloudSecureOfferDialog { cloud() }
-    status?.takeIf { it.connected }?.let { OtherDevicesDialog(it.server) }
+    status?.takeIf { it.connected }?.let { OtherDevicesDialog(it.server, oneDevice) }
     CloudAccountFlow.heldBySignIn?.let { name -> AlertDialog(onDismissRequest = { CloudAccountFlow.heldBySignIn = null }, title = { Text("Sync runs on this phone") },
         text = { Text("Sync now runs on this phone, and $name is on hold. Your notes stay on it. You can change that under Devices.") },
         confirmButton = { TextButton(onClick = { CloudAccountFlow.heldBySignIn = null }) { Text("OK") } }) }
@@ -699,8 +702,6 @@ private data class TimeMoment(val at: String, val then: List<CloudMomentFile>, v
 internal fun momentLabel(at: String): String = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(at))
 private fun dayLabel(at: String?): String = at?.let { runCatching { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.parse(it)) }.getOrNull() } ?: "soon"
 
-private val APP_NAMES = mapOf("android" to "Android app", "web" to "web app", "obsidian" to "Obsidian", "joplin" to "Joplin", "clipper" to "Web Clipper", "mcp" to "AI agent")
-
 /** Which app, when it was last used, and, while the plan syncs fewer devices than are signed in, whether it syncs: words and a sign, never colour alone. */
 private fun deviceLine(device: JSONObject, plan: CloudSyncPlan?): String {
     if (device.optBoolean("revoked")) return "Access revoked"
@@ -710,34 +711,40 @@ private fun deviceLine(device: JSONObject, plan: CloudSyncPlan?): String {
 }
 
 /** The plan line in "Your cloud" while the plan syncs fewer devices than are signed in. */
-private fun planLine(plan: CloudSyncPlan): String = when {
-    CloudSyncHold.onHold(plan) -> "Sync is on hold on this phone. Your plan syncs ${plan.limit} devices; choose them under Devices."
-    plan.state == "limited" -> "Your plan syncs ${plan.limit} devices. ✓ This phone syncs."
-    plan.thisDevice == "paused" -> "Your plan syncs ${plan.limit} devices. From ${dayLabel(plan.pauseAt)} sync goes on hold on this phone; choose your devices under Devices."
-    else -> "Your plan syncs ${plan.limit} devices. ✓ This phone keeps syncing."
+private fun planLine(plan: CloudSyncPlan): String {
+    val limit = plan.limit ?: return ""
+    val syncs = "Your plan syncs ${CloudSyncHold.count(limit)}"
+    return when {
+        CloudSyncHold.onHold(plan) -> "Sync is on hold on this phone. $syncs" + if (limit == 1) ", and that is another one. Choose it under Devices." else "; choose them under Devices."
+        plan.state == "limited" -> "$syncs. ✓ This phone syncs."
+        plan.thisDevice == "paused" -> "$syncs. From ${dayLabel(plan.pauseAt)} sync goes on hold on this phone; choose your ${if (limit == 1) "device" else "devices"} under Devices."
+        else -> "$syncs. ✓ This phone keeps syncing."
+    }
 }
 
 /**
  * Devices that sync, exactly as many as the plan syncs (Hand-off/ontwerp-sync-pauzeren-boven-free.md, deel 8).
- * "Sync here instead" ticks this phone first, so you only untick the device that makes room.
+ * "Sync here instead" ticks this phone first, so you only untick the device that makes room. On a plan of one device
+ * choosing another one is a swap, so there it is one choice out of several and there is nothing to untick.
  */
 @Composable
 private fun SyncChoice(plan: CloudSyncPlan, devices: List<JSONObject>, hereId: String?, here: Boolean, busy: Boolean, onSave: (List<String>) -> Unit) {
     val active = devices.filter { !it.optBoolean("revoked") }
     val limit = plan.limit ?: return
     var picked by remember(devices, hereId, here) {
-        mutableStateOf(active.filter { it.optBoolean("syncing", true) }.map { it.getString("id") }.toSet() + listOfNotNull(hereId?.takeIf { here }))
+        mutableStateOf(CloudSyncHold.startingChoice(active.filter { it.optBoolean("syncing", true) }.map { it.getString("id") }.toSet(), hereId?.takeIf { here }, limit))
     }
     val wait = CloudSyncHold.waitUntil(plan, System.currentTimeMillis())
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 8.dp)) {
-        Text("Devices that sync", style = MaterialTheme.typography.titleMedium)
+        Text(if (limit == 1) "Device that syncs" else "Devices that sync", style = MaterialTheme.typography.titleMedium)
         val about = if (plan.state == "ending") "From ${dayLabel(plan.pauseAt)} the others go on hold." else "The others are on hold. After a change you can change again a day later."
-        Text("Your plan syncs $limit devices. Choose which ones. $about Notes stay on every device." + (wait?.let { " You can change your devices again from ${momentLabel(it.toString())}." } ?: ""),
+        Text("Your plan syncs ${CloudSyncHold.count(limit)}. Choose which ${if (limit == 1) "one" else "ones"}. $about Notes stay on every device." + (wait?.let { " You can change your devices again from ${momentLabel(it.toString())}." } ?: ""),
             style = MaterialTheme.typography.bodyMedium)
         for (device in active) {
             val id = device.getString("id")
             val label = device.getString("name") + (APP_NAMES[device.optString("app")]?.let { " ($it)" } ?: "") + if (id == hereId) ", this phone" else ""
-            CheckRow(id in picked, { picked = if (it) picked + id else picked - id }, label, enabled = !busy && wait == null)
+            if (limit == 1) RadioRow(id in picked, { picked = setOf(id) }, label, enabled = !busy && wait == null)
+            else CheckRow(id in picked, { picked = if (it) picked + id else picked - id }, label, enabled = !busy && wait == null)
         }
         val extra = picked.size - limit
         if (extra != 0) Text(if (extra > 0) "${picked.size} chosen: untick ${if (extra == 1) "the device that makes" else "$extra devices that make"} room." else "${picked.size} of $limit chosen.",
@@ -769,6 +776,9 @@ private fun CloudCard(icon: ImageVector, title: String, content: @Composable Col
         }
     }
 }
+
+/** Free with one device for this account, a promise included; not with Plus or in the trial, because then every device syncs. */
+private fun oneDeviceOf(status: JSONObject): Boolean = status.optJSONObject("plan")?.let { it.optString("name") != "plus" && it.optInt("freeDevices") == 1 } ?: false
 
 /** The end of a running sign-up trial from `/status`, or null: the server only sends `trialEnds` while the trial is what gives Plus. */
 internal fun trialEndsOf(status: JSONObject): java.time.Instant? =

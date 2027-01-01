@@ -132,6 +132,19 @@ for (const file of ["CloudSyncHold.kt", "CloudSyncHoldUi.kt", "CloudSyncManager.
   if (file.startsWith("CloudSyncHold")) check(!/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|LocalUriHandler/.test(code), `${file} must not open or show a link`);
 }
 
+// The wall (Hand-off/ontwerp-free-een-apparaat.md deel 5): signing in while the plan is full. Until the app itself sells JotDrop
+// Plus, it says so in PlusLine only: no price, no link, and the server is never asked for a payment page.
+const planWall = read("android/app/src/main/kotlin/com/diexar/keepcapture/CloudPlanWall.kt");
+check(!/https?:\/\/|www\.|link\.com|Uri\.parse|ACTION_VIEW|uriHandler|startActivity/.test(planWall), "CloudPlanWall must not name or open a link");
+const accountUi = read("android/app/src/main/kotlin/com/diexar/keepcapture/CloudAccountUi.kt").replace(/\r\n/g, "\n");
+const wallDialog = /private fun DeviceChoiceDialog\([^]*?\n\}\n/.exec(accountUi)?.[0] ?? "";
+check(wallDialog.includes("PlusLine(R.string.plus_devices)"), "the wall names JotDrop Plus in PlusLine");
+check(wallDialog.includes("CloudPlanWall.question("), "the wall asks before it signs a device out");
+check(wallDialog && !/https?:\/\/|Uri\.parse|ACTION_VIEW|uriHandler|startActivity/.test(wallDialog), "the wall must not open or show a link");
+for (const [name, code] of [["CloudPlanWall.kt", planWall], ["CloudAccountUi.kt", accountUi], ["CloudAccount.kt", read("android/app/src/main/kotlin/com/diexar/keepcapture/CloudAccount.kt")], ["CloudClient.kt", read("android/app/src/main/kotlin/com/diexar/keepcapture/CloudClient.kt")]]) {
+  check(!/€|\$\d|\bEUR\b|\bUSD\b|per month|per year|checkout|stripe|founderPrice/i.test(code), `${name} must not name a price or ask for a payment page`);
+}
+
 // JotDrop on your other devices (25 Dec 2026): where else JotDrop runs, in words. The web app sells Plus, so its address is
 // text to copy: no link, no price, and no word about upgrading next to it.
 const otherDevices = read("android/app/src/main/kotlin/com/diexar/keepcapture/OtherDevices.kt");

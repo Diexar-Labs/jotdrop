@@ -71,7 +71,7 @@ export async function request(url, path, { method = 'GET', body, headers = {}, f
   // with `readyAt`, the moment from which starting over can be finished. 'device-limit' also says the limit, and when
   // signing in `checkout` if JotDrop Plus can be bought right there, with which prices, or `subscribed` if there is a
   // subscription already, waiting for its payment.
-  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt, deviceLimit: result.deviceLimit, checkout: result.checkout, founderPrice: result.founderPrice, familyCheckout: result.familyCheckout, subscribed: result.subscribed });
+  if (!response.ok) throw Object.assign(new CloudError(typeof result.error === 'string' ? result.error : 'Cloud request failed.', response.status, result.currentRevision), { code: result.code, devices: result.devices, readyAt: result.readyAt, deviceLimit: result.deviceLimit, checkout: result.checkout, founderPrice: result.founderPrice, familyCheckout: result.familyCheckout, prices: result.prices, subscribed: result.subscribed });
   return result;
 }
 

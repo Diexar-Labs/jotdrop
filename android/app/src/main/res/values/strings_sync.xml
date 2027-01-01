@@ -8,8 +8,10 @@
     <string name="sync_hold_devices">Devices</string>
     <string name="sync_hold_check">Check again</string>
     <string name="sync_ending_text">Your plan syncs %1$d devices. From %2$s sync goes on hold on: %3$s. Your notes stay on them.</string>
+    <string name="sync_ending_text_one">Your plan syncs 1 device. From %1$s sync goes on hold on: %2$s. Your notes stay there.</string>
     <string name="sync_ending_some">some of your devices</string>
     <string name="sync_ending_choose">Choose devices</string>
+    <string name="sync_ending_choose_one">Choose device</string>
     <string name="sync_ending_later">Not now</string>
     <string name="sync_this_phone">this phone</string>
     <string name="sync_device_app">%1$s (%2$s)</string>

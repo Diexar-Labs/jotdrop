@@ -4,11 +4,12 @@ import { ConfirmModal } from "./confirmModal";
 import { accountInfo, approveDevice, changePassword, deleteAccount, disableTotp, enableTotp, listApprovals, newRecoveryCode, rejectDevice, setupTotp } from "../cloud/shared/account.mjs";
 import { type Envelope, decryptEnvelope, encryptEnvelope } from "../cloud/shared/crypto.mjs";
 import { addressHash, mailAddress, mailKeyPair, senderHash } from "../cloud/shared/mail.mjs";
+import { deviceCount } from "./planWall";
 import { APP_NAMES, type HoldDevice, type SyncPlan, choosing, readSyncPlan, startingChoice, waitUntil } from "./syncHold";
 
 type Device = HoldDevice;
 type Approval = { id: string; publicKey: string; words: string[] };
-type Plan = { name: string; plusUntil?: string; trialEnds?: string | null; deviceLimit: number; historyDays: number; subscribed?: boolean; supporter?: boolean; sync?: unknown };
+type Plan = { name: string; plusUntil?: string; trialEnds?: string | null; deviceLimit: number; freeDevices?: number; historyDays: number; subscribed?: boolean; supporter?: boolean; sync?: unknown };
 type Status = { usedBytes: number; quotaBytes: number; plan: Plan; restart?: unknown };
 
 // Every new account starts with 14 days of Plus; the plan line counts down like the website.
@@ -55,7 +56,7 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
       cloud.learnRestart(status.restart);
       const days = trialDays(p);
       const name = days && p.trialEnds ? `JotDrop Plus trial: ${days === 1 ? "1 day" : `${days} days`} left, until ${new Date(p.trialEnds).toLocaleDateString()}. After that you are on Free and nothing is deleted`
-        : p.name === "plus" && p.plusUntil ? `JotDrop Plus until ${new Date(p.plusUntil).toLocaleDateString()}` : `Free plan: ${p.deviceLimit} devices, ${p.historyDays} days of history`;
+        : p.name === "plus" && p.plusUntil ? `JotDrop Plus until ${new Date(p.plusUntil).toLocaleDateString()}` : `Free plan: ${deviceCount(p.freeDevices ?? p.deviceLimit)}, ${p.historyDays} days of history`;
       const origin = client.credentials.url;
       new Setting(plan).setName("Plan").setDesc(`${name}.${syncLine(readSyncPlan(p.sync))}${p.supporter ? " ★ Plus supporter." : ""} ${(status.usedBytes / 1048576).toFixed(1)} of ${(status.quotaBytes / 1048576).toFixed(0)} MiB encrypted storage used.`)
         .addButton((button) => button.setButtonText(p.name === "plus" && !days ? "Open the website" : "JotDrop Plus on the website").onClick(() => window.open(origin, "_blank")));
@@ -201,15 +202,16 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
     } catch (error) { devices.empty(); devices.createEl("p", { text: errorText(error) }); }
   };
 
-  /** Which devices sync, chosen here: exactly as many as the plan syncs. "Sync here instead" ticks this device first. */
+  /** Which devices sync, chosen here: exactly as many as the plan syncs. "Sync here instead" ticks this device first; on a plan of one device choosing another one is a swap. */
   const showChoice = (sync: SyncPlan, active: Device[], own: string, here: boolean): HTMLElement => {
     const box = devices.createDiv({ cls: "jotdrop-sync-choice" });
     const limit = sync.limit as number;
-    const picked = startingChoice(active, here ? own : null);
+    const single = limit === 1;
+    const picked = startingChoice(active, here ? own : null, limit);
     const wait = waitUntil(sync, Date.now());
-    new Setting(box).setName("Devices that sync").setHeading();
+    new Setting(box).setName(single ? "Device that syncs" : "Devices that sync").setHeading();
     const about = sync.state === "ending" && sync.pauseAt ? `From ${shortDate(sync.pauseAt)} the others go on hold.` : "The others are on hold. After a change you can change again a day later.";
-    box.createEl("p", { text: `Your plan syncs ${limit} devices. Choose which ones. ${about} Notes stay on every device.${wait ? ` You can change your devices again from ${shortTime(wait)}.` : ""}` });
+    box.createEl("p", { text: `Your plan syncs ${deviceCount(limit)}. Choose which ${single ? "one" : "ones"}. ${about} Notes stay on every device.${wait ? ` You can change your devices again from ${shortTime(wait)}.` : ""}` });
     let save: ButtonComponent | undefined;
     const count = createEl("p", { cls: "jotdrop-sync-choice-count" });
     const update = () => {
@@ -218,9 +220,18 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
       count.setText(over === 0 ? "" : over > 0 ? `${picked.size} chosen: untick ${over === 1 ? "the device" : `${over} devices`} that ${over === 1 ? "makes" : "make"} room.` : `${picked.size} of ${limit} chosen.`);
     };
     for (const device of active) {
-      new Setting(box).setName(`${device.name}${device.id === own ? " (this device)" : ""}`)
-        .setDesc([device.app ? APP_NAMES[device.app] : "", device.lastSeenAt ? `last used ${shortDate(device.lastSeenAt)}` : ""].filter(Boolean).join(", "))
-        .addToggle((toggle) => toggle.setValue(picked.has(device.id)).setDisabled(!!wait).onChange((on) => {
+      const name = `${device.name}${device.id === own ? " (this device)" : ""}`;
+      const row = new Setting(box).setName(name)
+        .setDesc([device.app ? APP_NAMES[device.app] : "", device.lastSeenAt ? `last used ${shortDate(device.lastSeenAt)}` : ""].filter(Boolean).join(", "));
+      if (single) {
+        const radio = row.controlEl.createEl("input", { type: "radio", attr: { name: "jotdrop-sync-device", "aria-label": name } });
+        radio.checked = picked.has(device.id);
+        radio.disabled = !!wait;
+        const choose = () => { picked.clear(); picked.add(device.id); update(); };
+        radio.addEventListener("change", choose);
+        // The whole row chooses, as a label does.
+        row.settingEl.addEventListener("click", (event) => { if (event.target !== radio && !radio.disabled && !radio.checked) { radio.checked = true; choose(); } });
+      } else row.addToggle((toggle) => toggle.setValue(picked.has(device.id)).setDisabled(!!wait).onChange((on) => {
           if (on) picked.add(device.id); else picked.delete(device.id);
           update();
         }));
@@ -232,7 +243,7 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
         try {
           await client.setSyncDevices([...picked]);
           cloud.resetHoldDevices();
-          new Notice("Saved. The devices you chose sync from now on.");
+          new Notice(single ? "Saved. The device you chose syncs from now on." : "Saved. The devices you chose sync from now on.");
         } catch (error) { new Notice(errorText(error)); }
         // This device may sync again now, or be on hold: one sync says so.
         await cloud.syncNow().catch(() => {});

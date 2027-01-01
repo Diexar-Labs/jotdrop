@@ -99,6 +99,8 @@ Stand gemeten op `ee57d58` (feature-branch), bijgewerkt met elke afgeronde funct
 | Apparaten bekijken en intrekken | ja | ja | ja |
 | Sync op pauze boven het aantal apparaten van het plan ("on hold"): balk voor de pauze, vaste regel tijdens de pauze, kiezen welke apparaten doorgaan, "Check again" (ontwerp `Hand-off/ontwerp-sync-pauzeren-boven-free.md`) | ja (op pauze alleen-lezen) | ja (bewerken blijft kunnen) | ja (bewerken blijft kunnen) |
 | Dezelfde pauze in Joplin, Web Clipper en jotdrop-mcp: alleen een eigen pauzetekst, geen apparatenlijst; kiezen doe je in de web-app, Android of Obsidian | n.v.t. | n.v.t. | n.v.t. |
+| Inloggen op een volle account ("the wall"): JotDrop Plus kopen zonder apparaatplek, of dit apparaat in de plaats van een ander, met een vraag vooraf (ontwerp `Hand-off/ontwerp-free-een-apparaat.md` deel 5) | ja | ja (betaalpagina in de browser, daarna "I have paid"; de bedragen komen van de server) | ja (JotDrop Plus alleen in woorden, zonder prijs; de open versie met een knop naar jotdrop.net) |
+| Een plan van 1 apparaat: enkelvoud in de teksten, kiezen uit één, en de tekst over andere apparaten noemt JotDrop Plus | ja | ja | ja |
 | Koppelcode maken | ja | ja | ja |
 | Nieuw apparaat goedkeuren (4 woorden) | ja | ja (goedkeuren en zelf laten goedkeuren) | ja |
 | Automatisch synchroniseren | ja | ja (notitiemap met Archive/Trash + bijlagen, zelfde regels als Android; stopt bij Syncthing, en bij gekoppelde Obsidian Sync zolang die de JotDrop-mappen op dat apparaat niet uitsluit) | ja |

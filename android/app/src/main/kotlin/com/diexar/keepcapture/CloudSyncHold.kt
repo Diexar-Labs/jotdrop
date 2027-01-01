@@ -48,6 +48,20 @@ object CloudSyncHold {
     /** Whether the device list shows who syncs and lets you choose: only while the plan limits something. */
     fun choosing(plan: CloudSyncPlan?): Boolean = plan != null && plan.state != "all" && plan.limit != null
 
+    /** How many devices the plan syncs, in every sentence that says it. */
+    fun count(devices: Int): String = if (devices == 1) "1 device" else "$devices devices"
+
+    /** The status line in the Sync card while this phone is on hold; a refusal does not say the limit. */
+    fun message(limit: Int?): String = "Sync is on hold on this phone. " +
+        (if (limit == null) "" else "Your plan syncs ${count(limit)}, and " + (if (limit == 1) "that is another one. " else "this phone is not one of them. ")) +
+        "Changes you make here stay on this phone and go up once it syncs again. Choose your ${if (limit == 1) "device" else "devices"} under Devices."
+
+    /**
+     * The devices ticked when the choice opens. "Sync here instead" ticks this phone ([here]) first, so you only untick the
+     * device that makes room; on a plan of one device that is a swap, with nothing to untick.
+     */
+    fun startingChoice(syncing: Set<String>, here: String?, limit: Int?): Set<String> = if (here == null) syncing else if (limit == 1) setOf(here) else syncing + here
+
     /** Only the values the server sends; anything else reads as "everything syncs". */
     fun plan(limit: Int?, state: String?, pauseAt: String?, thisDevice: String?, changeAt: String?, goingOnHold: List<CloudHoldDevice> = emptyList()): CloudSyncPlan? {
         if (state !in setOf("ending", "limited") || thisDevice !in setOf("syncing", "paused")) return null

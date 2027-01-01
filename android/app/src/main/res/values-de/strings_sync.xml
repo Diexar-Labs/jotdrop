@@ -8,8 +8,10 @@
     <string name="sync_hold_devices">Geräte</string>
     <string name="sync_hold_check">Erneut prüfen</string>
     <string name="sync_ending_text">Dein Tarif synchronisiert %1$d Geräte. Ab %2$s ruht die Synchronisierung auf: %3$s. Deine Notizen bleiben dort.</string>
+    <string name="sync_ending_text_one">Dein Tarif synchronisiert 1 Gerät. Ab %1$s ruht die Synchronisierung auf: %2$s. Deine Notizen bleiben dort.</string>
     <string name="sync_ending_some">einigen deiner Geräte</string>
     <string name="sync_ending_choose">Geräte wählen</string>
+    <string name="sync_ending_choose_one">Gerät wählen</string>
     <string name="sync_ending_later">Nicht jetzt</string>
     <string name="sync_this_phone">diesem Telefon</string>
     <string name="sync_device_app">%1$s (%2$s)</string>
