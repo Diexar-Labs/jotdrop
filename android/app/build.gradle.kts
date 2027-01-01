@@ -19,8 +19,8 @@ android {
         applicationId = "com.diexar.keepcapture"
         minSdk = 26
         targetSdk = 36
-        versionCode = 164
-        versionName = "0.28.110"
+        versionCode = 165
+        versionName = "0.28.111"
         // F-Droid needs another version code for each of them: ours with 1, 2 or 3 behind it. A phone gets the highest one it can run.
         if (fdroidAbi != null) {
             check(fdroidAbi in fdroidAbis) { "Unknown kind of phone: $fdroidAbi" }

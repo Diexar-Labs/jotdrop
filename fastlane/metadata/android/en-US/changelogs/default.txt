@@ -1,6 +1,8 @@
-Renaming or deleting a label is much faster.
+A clearer screen when you sign in to JotDrop Cloud and all the devices of your plan are in use.
 
-• JotDrop opened every note for that. Now it skips the notes it knows do not have the label. With thousands of notes that often takes seconds instead of more than a minute.
-• Also new since 0.28.108: labels are updated much faster when you open the app, and an archived note stays in its label, at the bottom under "Archive".
+• Every device is listed with its app and when it was last used.
+• Before a device is signed out, JotDrop asks first and says what happens to the notes.
+• "Cancel" changes nothing.
+• If a code from your authenticator app gets too old while you choose, JotDrop asks for a new one and keeps your choice.
 
-The first time you open this version, JotDrop may read your archive in the background. You can use your notes meanwhile.
+Without a JotDrop Cloud account nothing changes in this version.
