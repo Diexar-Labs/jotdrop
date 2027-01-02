@@ -880,7 +880,7 @@ export function renderAiSettings(el: HTMLElement, plugin: JotDropPlugin): void {
       .addButton((button) => button.setButtonText("Remove key and turn off").setWarning().setDisabled(busy || !saved.provider).onClick(() => void remove()));
     // A key the other devices use too: the user says where it goes.
     if (choosing) {
-      new Setting(el).setName("Your other devices use this key too. Where do you want to remove it?")
+      new Setting(el).setName("Your other devices use this key too. Where do you want to remove it?").setClass("jotdrop-button-row")
         .addButton((button) => button.setButtonText("On all my devices").setWarning().setDisabled(busy).onClick(() => void removeAll()))
         .addButton((button) => button.setButtonText("On this device only").setDisabled(busy).onClick(() => void removeHere("Ask JotDrop is off, and the key is removed from this device. Your other devices keep it.")))
         .addButton((button) => button.setButtonText("Cancel").onClick(() => { choosing = false; render(); }));

@@ -56,7 +56,7 @@ export class ConflictReviewModal extends Modal {
         try { await this.cloud.resolve(path, keepLocal); await this.next(); }
         catch (error) { message.setText(errorText(error)); for (const button of buttons) button.setDisabled(false); }
       };
-      new Setting(el)
+      new Setting(el).setClass("jotdrop-button-row")
         .addButton((button) => { buttons.push(button); button.setButtonText("Not now").onClick(() => this.close()); })
         .addButton((button) => { buttons.push(button); button.setButtonText("Use the cloud version").onClick(choose(false)); })
         .addButton((button) => { buttons.push(button); button.setButtonText("Keep this vault's version").setCta().onClick(choose(true)); });
