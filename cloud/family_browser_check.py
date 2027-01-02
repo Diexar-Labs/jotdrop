@@ -48,7 +48,7 @@ def check_family(browser, url, codes, database):
         return page
 
     ana = sign_up("ana@example.com")
-    ana.locator("#family-offer").filter(has_text="€6.99 per month").wait_for()
+    ana.locator("#family-offer").filter(has_text="€3.99 per month").wait_for()
     assert ana.locator("#buy-family-year").inner_text() == "€45 per year (founder price)"
     assert ana.locator("#open-family").is_hidden()
 
@@ -124,12 +124,12 @@ def check_family(browser, url, codes, database):
     dan_page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
     dan_page.on("pageerror", lambda error: errors.append(str(error)))
     dan_page.goto(url + "/?plan=family&billing=year", wait_until="networkidle")
-    dan_page.locator("#access-choice").filter(has_text="You chose JotDrop Family, €59 per year.").wait_for()
+    dan_page.locator("#access-choice").filter(has_text="You chose JotDrop Family, €39 per year.").wait_for()
     assert "plan=" not in dan_page.url, dan_page.url
     dan_page.context.close()
     dan = sign_up("dan@example.com", "/?plan=family&billing=year")
     offer = dan.locator("#plan-dialog")
-    offer.filter(has_text="€59 per year").wait_for()
+    offer.filter(has_text="€39 per year").wait_for()
     assert "up to 5 others" in offer.inner_text()
     checkout = []
     dan.route("**/account/checkout", lambda route: (checkout.append(route.request.post_data_json), route.fulfill(status=200, content_type="application/json", body='{"url": "%s/?plus=welcome"}' % url)))
@@ -137,7 +137,7 @@ def check_family(browser, url, codes, database):
         offer.get_by_role("button", name="Continue to payment").click()
     assert checkout == [{"interval": "year", "plan": "family", "currency": "eur"}], checkout
     eve = sign_up("eve@example.com", "/?plan=plus&billing=month")
-    eve.locator("#plan-dialog").filter(has_text="€3.99 per month").wait_for()
+    eve.locator("#plan-dialog").filter(has_text="€1.99 per month").wait_for()
     eve.get_by_role("button", name="Not now").click()
     assert eve.locator("#plan-dialog").is_hidden()
     assert eve.evaluate("sessionStorage.getItem('jotdrop-plan-choice')") is None, "Not now forgets the choice"
@@ -145,7 +145,7 @@ def check_family(browser, url, codes, database):
     us_page = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="America/Chicago").new_page()
     us_page.on("pageerror", lambda error: errors.append(str(error)))
     us_page.goto(url + "/?plan=plus&billing=year", wait_until="networkidle")
-    us_page.locator("#access-choice").filter(has_text="You chose JotDrop Plus, $39 per year.").wait_for()
+    us_page.locator("#access-choice").filter(has_text="You chose JotDrop Plus, $19 per year.").wait_for()
     us_page.context.close()
     fay = eve
     fay.goto(url + "/?plan=family&billing=month&currency=usd", wait_until="networkidle")
@@ -156,10 +156,10 @@ def check_family(browser, url, codes, database):
         fay.locator('#login-form button[type="submit"]').click()
         fay.locator("#code-input").fill(code("login"))
         fay.locator('#code-form button[type="submit"]').click()
-    fay.locator("#plan-dialog").filter(has_text="$6.99 per month").wait_for()
+    fay.locator("#plan-dialog").filter(has_text="$3.99 per month").wait_for()
     assert "Sales tax is added at checkout" in fay.locator("#plan-dialog").inner_text()
-    assert fay.locator("#buy-month").text_content() == "$3.99 per month", fay.locator("#buy-month").text_content()
-    assert fay.locator("#buy-family-month").text_content() == "$6.99 per month"
+    assert fay.locator("#buy-month").text_content() == "$1.99 per month", fay.locator("#buy-month").text_content()
+    assert fay.locator("#buy-family-month").text_content() == "$3.99 per month"
     checkout.clear()
     fay.route("**/account/checkout", lambda route: (checkout.append(route.request.post_data_json), route.fulfill(status=200, content_type="application/json", body='{"url": "%s/?plus=welcome"}' % url)))
     with fay.expect_navigation(url=re.compile(r".*[?]plus=welcome$")):

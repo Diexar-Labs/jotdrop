@@ -25,7 +25,7 @@ from browser_check import use_markdown_editor  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PASSWORD = "synthetic device wall passphrase"
 DAY_MS = 24 * 60 * 60 * 1000
-MONTH, YEAR = "Get JotDrop Plus, €3.99 per month", "Get JotDrop Plus, €29 per year (founder price)"
+MONTH, YEAR = "Get JotDrop Plus, €1.99 per month", "Get JotDrop Plus, €29 per year (founder price)"
 HERE, CANCEL = "Use JotDrop Cloud here instead", "Cancel"
 WAITING = ["I have paid", "Open the payment page again", CANCEL]
 

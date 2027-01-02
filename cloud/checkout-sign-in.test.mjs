@@ -107,7 +107,7 @@ test('the wall of a full account can sell Plus: a payment page, no device, and t
   assert.equal(refused.status, 403);
   assert.deepEqual([refused.body.code, refused.body.checkout, refused.body.founderPrice, refused.body.familyCheckout], ['device-limit', true, true, true]);
   // The amounts come along, for the apps that are installed: they never carry a price of their own.
-  assert.deepEqual(refused.body.prices, { month: 3.99, year: 29 });
+  assert.deepEqual(refused.body.prices, { month: 1.99, year: 29 });
 
   const paying = await verify({ checkout: MONTH });
   assert.deepEqual([paying.status, paying.body], [200, { url: 'https://checkout.stripe.com/c/pay/cs_1' }]);
