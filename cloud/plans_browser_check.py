@@ -63,7 +63,7 @@ def check_plans(browser, url, codes, database):
     nudge = phone.locator("#plus-nudge")
     assert nudge.is_hidden() and phone.get_by_role("button", name=TRIAL).count() == 0
     # Buy buttons only; a click would contact Stripe with the synthetic settings below.
-    phone.locator("#plus-offer").filter(has_text="€3.99 per month").wait_for()
+    phone.locator("#plus-offer").filter(has_text="€1.99 per month").wait_for()
     assert phone.locator("#buy-year").inner_text() == "€29 per year (founder price)"
     assert phone.locator("#plus-manage").is_hidden()
 

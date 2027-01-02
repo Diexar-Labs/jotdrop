@@ -2054,11 +2054,11 @@ async function showPlan(activeClient, activeGeneration) {
   storageShare = plan.name === 'plus' ? 0 : status.usedBytes / status.quotaBytes;
   showPlusNudge();
   $('plus-offer').hidden = !plan.checkout || plan.subscribed || (plan.family === 'member' && plan.name === 'plus');
-  $('buy-month').textContent = `${money(3.99)} per month`;
-  $('buy-year').textContent = plan.founderPrice ? FOUNDER_PRICES['plus-year'] : `${money(39)} per year`;
+  $('buy-month').textContent = `${money(1.99)} per month`;
+  $('buy-year').textContent = plan.founderPrice ? FOUNDER_PRICES['plus-year'] : `${money(19)} per year`;
   $('family-offer').hidden = !plan.familyCheckout;
-  $('buy-family-month').textContent = `${money(6.99)} per month`;
-  $('buy-family-year').textContent = plan.founderPrice ? FOUNDER_PRICES['family-year'] : `${money(59)} per year`;
+  $('buy-family-month').textContent = `${money(3.99)} per month`;
+  $('buy-family-year').textContent = plan.founderPrice ? FOUNDER_PRICES['family-year'] : `${money(39)} per year`;
   $('open-family').hidden = !plan.family;
   $('supporter-badge').hidden = !plan.supporter;
   $('plus-manage').hidden = !plan.subscribed;
@@ -5299,10 +5299,10 @@ function money(amount) { return `${payCurrency() === 'usd' ? '$' : '€'}${amoun
 function salesTax() { return payCurrency() === 'usd' ? ' Sales tax is added at checkout where it applies.' : ''; }
 // A plan chosen on jotdrop.net (?plan=family&billing=year) is shown before signing in and offered right after.
 const planChoices = {
-  'plus-month': { title: 'JotDrop Plus', price: () => `${money(3.99)} per month`, text: () => 'Room for your photos and files, all your devices and your whole history.' },
-  'plus-year': { title: 'JotDrop Plus', price: () => `${money(39)} per year`, text: () => `That is ${money(3.25)} a month. Room for your photos and files, all your devices and your whole history.` },
-  'family-month': { title: 'JotDrop Family', price: () => `${money(6.99)} per month`, text: () => "JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's." },
-  'family-year': { title: 'JotDrop Family', price: () => `${money(59)} per year`, text: () => `That is ${money(4.92)} a month for up to 6 people. JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's.` },
+  'plus-month': { title: 'JotDrop Plus', price: () => `${money(1.99)} per month`, text: () => 'Room for your photos and files, all your devices and your whole history.' },
+  'plus-year': { title: 'JotDrop Plus', price: () => `${money(19)} per year`, text: () => `That is ${money(1.58)} a month. Room for your photos and files, all your devices and your whole history.` },
+  'family-month': { title: 'JotDrop Family', price: () => `${money(3.99)} per month`, text: () => "JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's." },
+  'family-year': { title: 'JotDrop Family', price: () => `${money(39)} per year`, text: () => `That is ${money(3.25)} a month for up to 6 people. JotDrop Plus for you and up to 5 others. After paying you invite them with a link. Everyone keeps their own notes, and nobody can read anyone else's.` },
 };
 // The founder price is in euros only.
 const FOUNDER_PRICES = { 'plus-year': '€29 per year (founder price)', 'family-year': '€45 per year (founder price)' };

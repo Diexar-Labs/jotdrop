@@ -596,7 +596,7 @@ export async function createCloudServer({ dataDir, enrollmentToken, mailer, news
   const founderPrice = () => Boolean(stripe?.founderYearPrice) && one('SELECT COUNT(DISTINCT vaultId) AS count FROM subscriptions WHERE paidUntil>0').count < (stripe.founderLimit ?? 500);
   // What JotDrop Plus costs, for an app that sells it on the wall: an installed app must not carry an amount that can change
   // here. The same numbers in euros and in dollars, except the founder price, which is in euros only. As in web/app.js.
-  const plusPrices = () => ({ month: 3.99, year: founderPrice() ? 29 : 39 });
+  const plusPrices = () => ({ month: 1.99, year: founderPrice() ? 29 : 19 });
   const stripeCall = (path, init = {}, timeout = 15000) => fetcher(`https://api.stripe.com/v1${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${stripe.secretKey}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(timeout) });
   function checkoutChoice(value) {
     requireValue(value && typeof value === 'object' && ['month', 'year'].includes(value.interval) && [undefined, 'plus', 'family'].includes(value.plan) && [undefined, 'eur', 'usd'].includes(value.currency), 'Choose a monthly or yearly plan');
