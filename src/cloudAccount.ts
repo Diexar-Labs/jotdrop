@@ -224,6 +224,7 @@ export function renderCloudAccount(app: App, el: HTMLElement, cloud: CloudContro
       const row = new Setting(box).setName(name)
         .setDesc([device.app ? APP_NAMES[device.app] : "", device.lastSeenAt ? `last used ${shortDate(device.lastSeenAt)}` : ""].filter(Boolean).join(", "));
       if (single) {
+        row.setClass("mod-toggle"); // Obsidian's own class for a switch: on a phone it stays next to the name
         const radio = row.controlEl.createEl("input", { type: "radio", attr: { name: "jotdrop-sync-device", "aria-label": name } });
         radio.checked = picked.has(device.id);
         radio.disabled = !!wait;

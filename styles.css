@@ -2370,6 +2370,10 @@ button.jotdrop-provider-github:not(.clickable-icon):hover { background: #32383f;
 /* The wall: signing in while the plan is full. One choice per line, and a long one wraps on a phone. */
 .jotdrop-wall { display: grid; gap: 8px; }
 .jotdrop-wall button { width: 100%; height: auto; min-height: var(--input-height); padding-block: 8px; white-space: normal; }
+/* On a phone Obsidian makes every field and every button in a setting as wide as the row. A round choice keeps its own size, and a row of buttons goes on to the next line instead of off the screen. */
+.is-phone .modal .jotdrop-sync-choice .setting-item-control input[type="radio"] { width: var(--checkbox-size); }
+.is-phone .modal .jotdrop-button-row .setting-item-control { flex-wrap: wrap; }
+.is-phone .modal .jotdrop-button-row .setting-item-control button:not(.clickable-icon) { flex: 1 1 auto; width: auto; }
 
 /* Playful details from design A (Eric, 27 Oct), as on the website: paper cards a little askew,
    a folded corner like the logo, tape on pinned notes, a pen line through done tasks, a new note

@@ -1987,7 +1987,7 @@ export class SharedGroupsModal extends Modal {
   private async drawGroup(el: HTMLElement, space: KnownSpace): Promise<void> {
     if (space.gone || space.frozen) {
       el.createEl("p", { text: space.gone ? "You can no longer reach this group. This device still has a copy of its notes." : "Ask the owner for a new link. This group goes away after 30 days. What you changed and could not send is in your own notes, named \"Not sent\"." });
-      new Setting(el).addButton((button) => button.setButtonText("Keep a copy in my notes").onClick(() => this.act(() => this.cloud.release(space, true))))
+      new Setting(el).setClass("jotdrop-button-row").addButton((button) => button.setButtonText("Keep a copy in my notes").onClick(() => this.act(() => this.cloud.release(space, true))))
         .addButton((button) => button.setButtonText("Remove from this device").setWarning().onClick(() => this.confirmThen(`The notes of "${space.name}" are removed from this device.`, () => this.cloud.release(space, false))));
       if (space.gone) return;
     }
@@ -2005,7 +2005,7 @@ export class SharedGroupsModal extends Modal {
       if (owner && !me && !details.frozen) row.addButton((button) => button.setButtonText("Remove").setWarning().onClick(() => this.confirmThen(`${member.name || "This person"} loses access right away to all notes in this group. What they already downloaded stays with them.`, () => this.cloud.removePerson(space, member.accountId))));
     }
     for (const invite of (details.invites ?? []).filter((item: { claimed: boolean }) => !item.claimed)) new Setting(el).setName("Link not used yet").addButton((button) => button.setButtonText("Withdraw").onClick(() => this.act(() => this.cloud.withdraw(space.id, invite.id))));
-    const actions = new Setting(el);
+    const actions = new Setting(el).setClass("jotdrop-button-row");
     if (owner && !details.frozen) actions.addButton((button) => button.setButtonText("Invite someone").setCta().onClick(() => this.act(async () => {
       const link = await this.cloud.invite(space.id, mine);
       await navigator.clipboard.writeText(link);
@@ -2181,7 +2181,7 @@ class CloudSignInModal extends Modal {
     void availableProviders(this.url, { fetcher: cloudFetch }).then((list: string[]) => {
       const known = list.filter((name) => PROVIDER_NAMES[name]);
       if (!known.length || !providers.isConnected) return;
-      const row = new Setting(providers);
+      const row = new Setting(providers).setClass("jotdrop-button-row");
       for (const name of known) row.addButton((button) => {
         button.setButtonText(`Continue with ${PROVIDER_NAMES[name]}`).setClass(`jotdrop-provider-${name}`).onClick(() => this.busy(button.buttonEl, async () => {
           window.open(await this.cloud.startProvider(this.url, name));
@@ -2197,7 +2197,7 @@ class CloudSignInModal extends Modal {
     if (this.signup) this.field(el, "Repeat password", "password", "new-password", (value) => { confirm = value; });
     if (this.signup) this.newsletter(el, (value) => { newsletter = value; });
     this.message = el.createEl("p", { attr: { role: "status" } });
-    const actions = new Setting(el);
+    const actions = new Setting(el).setClass("jotdrop-button-row");
     if (!this.signup) actions.addButton((button) => button.setButtonText("Forgot password?").onClick(() => this.forgot(email)));
     actions
       .addButton((button) => button.setButtonText(this.signup ? "I have an account" : "Create an account").onClick(() => { this.signup = !this.signup; this.form(); }))
